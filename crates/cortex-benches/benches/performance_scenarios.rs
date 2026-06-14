@@ -109,7 +109,7 @@ fn bench_scenario_cache_hierarchy(c: &mut Criterion) {
             for i in 0..1000 {
                 let key = format!("key_{i}");
                 cache.put(
-                    black_box(key),
+                    black_box(key.clone()),
                     black_box(format!("value_{i}")),
                     black_box("rev1".to_string()),
                 );
