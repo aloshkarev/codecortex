@@ -1,0 +1,3 @@
+## 2024-06-15 - HashMap Insertion Optimizations in Rust
+**Learning:** Using `HashMap::entry(key.clone()).or_insert(...)` on hot paths (like TF-IDF term frequency counters) causes unnecessary memory allocations due to `key.clone()`, even when the key already exists in the map.
+**Action:** When updating values in a `HashMap` on a hot path, check for existence using `if let Some(val) = map.get_mut(&key)` first, and fallback to `map.insert(key.clone(), ...)` only when the key does not exist. This avoids the allocation penalty of `.clone()` for existing keys. When querying with a borrowed string from a `HashSet<&String>`, remember to use `.get_mut(term.as_str())`.
