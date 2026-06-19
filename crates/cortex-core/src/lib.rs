@@ -54,24 +54,37 @@
 //!
 //! ## Feature Flags
 //!
-//! - **`exact-tokens`** (default): enables `tiktoken-rs` cl100k_base counting. When disabled,
+//! - **`full`** (default): config, git, ignore walking, project state, MCP/A2A config, token helpers.
+//! - **`exact-tokens`** (default, requires `full`): enables `tiktoken-rs` cl100k_base counting. When disabled,
 //!   [`count_tokens`] uses a chars/4 heuristic only (faster builds, no BPE dependency).
 
-pub mod a2a_blackboard;
-pub mod a2a_config;
 pub mod complexity;
-pub mod config;
 pub mod error;
-pub mod git;
-pub mod ignore;
-pub mod index_scope;
 pub mod language;
-pub mod mcp_config;
 pub mod model;
+
+#[cfg(feature = "full")]
+pub mod a2a_blackboard;
+#[cfg(feature = "full")]
+pub mod a2a_config;
+#[cfg(feature = "full")]
+pub mod config;
+#[cfg(feature = "full")]
+pub mod git;
+#[cfg(feature = "full")]
+pub mod ignore;
+#[cfg(feature = "full")]
+pub mod index_scope;
+#[cfg(feature = "full")]
+pub mod mcp_config;
+#[cfg(feature = "full")]
 pub mod project;
+#[cfg(feature = "full")]
 pub mod tokens;
 
+#[cfg(feature = "full")]
 pub use a2a_blackboard::{A2aBlackboard, AgentInsightRecord, insight_id};
+#[cfg(feature = "full")]
 pub use a2a_config::{
     A2aBlackboardConfig, A2aConfig, A2aConsensusReviewConfig, A2aRoleConfig, A2aRoleMode,
     A2aServerConfig, A2aTaskStoreKind, A2aValidateConfig, A2aWorkflowsConfig, ValidateBuildPlan,
@@ -79,32 +92,40 @@ pub use a2a_config::{
 pub use complexity::{
     ComplexityRating, compute_cognitive_complexity, compute_cyclomatic_complexity,
 };
+#[cfg(feature = "full")]
 pub use config::{
     CortexConfig, DEFAULT_INDEXER_PARSE_BATCH_SIZE, IndexingProfile, IndexingSettings, LlmConfig,
     PoolConfig, RerankWeightsConfig, VectorConfig, active_indexing_profile_from_env,
     default_write_pool_size, indexing_settings, migrate_config_file, validate_falkordb_uri,
 };
 pub use error::{CortexError, Result};
+#[cfg(feature = "full")]
 pub use git::{
     BlameLine, BranchDiff, CommitInfo, FileChangeType, FileDiff, GitError, GitOperations,
 };
+#[cfg(feature = "full")]
 pub use ignore::CollectFilesResult;
+#[cfg(feature = "full")]
 pub use ignore::{
     CORTEXIGNORE_FILENAME, CortexIgnoreOptions, CortexIgnoreWalker,
     DEFAULT_GLOBAL_CORTEXIGNORE_REL, default_global_cortexignore_path,
     ensure_cortexignore_template, is_policy_excluded,
 };
+#[cfg(feature = "full")]
 pub use index_scope::{
     canonical_display_path, find_git_repository_root, graph_repository_path_for_index,
 };
 pub use language::Language;
+#[cfg(feature = "full")]
 pub use mcp_config::{McpConfig, McpNetworkConfig, McpProfileKind, McpToolsConfig};
 pub use model::{
     CodeEdge, CodeNode, EdgeKind, EntityKind, FreshnessReport, IndexFreshness, IndexedFile,
     Repository, SearchKind,
 };
+#[cfg(feature = "full")]
 pub use project::{
     BranchIndexInfo, BranchInfo, GitInfo, ProjectConfig, ProjectRef, ProjectState, ProjectStatus,
     ProjectSummary, SyncResult,
 };
+#[cfg(feature = "full")]
 pub use tokens::{count_tokens, estimate_baseline_from_sample, tokenizer_name};

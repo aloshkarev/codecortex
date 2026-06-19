@@ -50,3 +50,29 @@ let result = parser.parse("fn main() {}");
 ```bash
 cargo test -p cortex-parser -- --test-threads=1
 ```
+
+## Features
+
+Default build includes all languages (`full`). For a smaller dependency graph, disable defaults and enable only what you need:
+
+```toml
+cortex-parser = { path = "../cortex-parser", default-features = false, features = ["lang-rust", "lang-python"] }
+```
+
+| Feature | Grammar |
+|---------|---------|
+| `lang-rust` | Rust |
+| `lang-python` | Python |
+| `lang-go` | Go |
+| `lang-typescript` | TypeScript |
+| `lang-javascript` | JavaScript |
+| `lang-c` | C |
+| `lang-cpp` | C++ |
+| `lang-java` | Java |
+| `lang-php` | PHP |
+| `lang-ruby` | Ruby |
+| `lang-kotlin` | Kotlin |
+| `lang-swift` | Swift |
+| `lang-json` | JSON |
+| `lang-shell` | Shell (bash) |
+| `full` | All of the above |

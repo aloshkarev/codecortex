@@ -39,7 +39,8 @@
 //!
 //! ## Feature Flags
 //!
-//! This crate has no feature flags - all languages are always available.
+//! - **`full`** (default): all language grammars.
+//! - **`lang-*`**: enable individual languages (e.g. `lang-rust`, `lang-python`) for smaller builds.
 
 pub mod languages;
 mod parse_pool;
