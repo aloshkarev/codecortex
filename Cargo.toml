@@ -26,7 +26,7 @@ description = "CodeCortex is a Rust code-graph service and AI productivity toolk
 [workspace.dependencies]
 anyhow = "1"
 async-trait = "0.1"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 clap = { version = "4", features = ["derive"] }
 dashmap = "6"
 dialoguer = "0.12"
@@ -58,6 +58,7 @@ tree-sitter-typescript = "0.23"
 rmcp = { version = "1.1.0", features = ["server", "transport-io", "transport-streamable-http-server-session", "transport-streamable-http-server", "schemars"] }
 schemars = "1.0"
 tempfile = "3"
+toml = "1"
 testcontainers = "0.27.1"
 dotenvy = "0.15"
 

@@ -54,7 +54,8 @@
 //!
 //! ## Feature Flags
 //!
-//! This crate has no feature flags - all functionality is always available.
+//! - **`exact-tokens`** (default): enables `tiktoken-rs` cl100k_base counting. When disabled,
+//!   [`count_tokens`] uses a chars/4 heuristic only (faster builds, no BPE dependency).
 
 pub mod a2a_config;
 pub mod complexity;
