@@ -7,11 +7,12 @@ authors.workspace = true
 
 [features]
 default = ["full", "exact-tokens"]
-full = ["dep:ignore", "dep:toml", "dep:chrono", "dep:async-trait"]
+full = ["dep:ignore", "dep:toml", "dep:chrono", "dep:async-trait", "dep:globset"]
 exact-tokens = ["full", "dep:tiktoken-rs"]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
+globset = { workspace = true, optional = true }
 ignore = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true

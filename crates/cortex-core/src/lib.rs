@@ -78,6 +78,8 @@ pub mod index_scope;
 #[cfg(feature = "full")]
 pub mod mcp_config;
 #[cfg(feature = "full")]
+pub mod path_scope;
+#[cfg(feature = "full")]
 pub mod project;
 #[cfg(feature = "full")]
 pub mod tokens;
@@ -115,6 +117,8 @@ pub use ignore::{
 pub use index_scope::{
     canonical_display_path, find_git_repository_root, graph_repository_path_for_index,
 };
+#[cfg(feature = "full")]
+pub use path_scope::AnalyzePathFilters;
 pub use language::Language;
 #[cfg(feature = "full")]
 pub use mcp_config::{McpConfig, McpNetworkConfig, McpProfileKind, McpToolsConfig};

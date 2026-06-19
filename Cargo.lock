@@ -1392,7 +1392,6 @@ version = "1.0.1"
 dependencies = [
  "cortex-core",
  "cortex-graph",
- "glob",
  "serde",
  "serde_json",
 ]
@@ -1433,7 +1432,6 @@ dependencies = [
  "cortex-watcher",
  "dialoguer",
  "futures-util",
- "glob",
  "httpmock",
  "indicatif",
  "owo-colors",
@@ -1453,6 +1451,7 @@ version = "1.0.1"
 dependencies = [
  "async-trait",
  "chrono",
+ "globset",
  "ignore",
  "serde",
  "serde_json",
