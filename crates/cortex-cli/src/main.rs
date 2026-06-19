@@ -63,6 +63,7 @@ mod setup_wizard;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{Shell, generate};
+#[cfg(feature = "rich-formats")]
 use comfy_table::{Cell, Color, ContentArrangement, Table, presets::UTF8_FULL};
 use cortex_analyzer::{
     AnalyzePathFilters, Analyzer, ApiSurfaceComparison, CodeSmell, CrossProjectAnalyzer,
@@ -84,8 +85,11 @@ use cortex_mcp::{
 use cortex_watcher::WatchSession;
 use indicatif::{ProgressBar, ProgressStyle};
 use owo_colors::OwoColorize;
+#[cfg(feature = "gitlab")]
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue};
+#[cfg(feature = "interactive")]
 use rustyline::DefaultEditor;
+#[cfg(feature = "interactive")]
 use rustyline::error::ReadlineError;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -1015,7 +1019,14 @@ async fn main() -> anyhow::Result<()> {
         Commands::Jobs { command } => run_jobs(command, format)?,
         Commands::Debug { command } => run_debug(&config, command, format).await?,
         Commands::Completion { shell } => run_completion(shell),
-        Commands::Interactive => run_interactive(&config).await?,
+        Commands::Interactive => {
+            #[cfg(feature = "interactive")]
+            run_interactive(&config).await?;
+            #[cfg(not(feature = "interactive"))]
+            anyhow::bail!(
+                "interactive mode requires the `interactive` feature (enabled by default via `full`)"
+            );
+        }
         Commands::Capsule { symbol, max_items } => {
             run_capsule(&config, &symbol, max_items, format).await?
         }
@@ -2511,6 +2522,7 @@ fn branch_head_commit(repo_path: &Path, branch: &str) -> Option<String> {
     }
 }
 
+#[cfg_attr(not(feature = "gitlab"), allow(unused_variables))]
 async fn run_analyze_review(
     config: &CortexConfig,
     base: Option<&str>,
@@ -2537,17 +2549,27 @@ async fn run_analyze_review(
     let (base_ref, head_ref, files, local_repo_path) = if gitlab_project.is_some()
         || mr_iid.is_some()
     {
-        let project = gitlab_project
-            .ok_or_else(|| anyhow::anyhow!("--gitlab-project is required in GitLab review mode"))?;
-        let iid =
-            mr_iid.ok_or_else(|| anyhow::anyhow!("--mr-iid is required in GitLab review mode"))?;
-        let token = gitlab_token
-            .map(str::to_string)
-            .or_else(|| std::env::var("GITLAB_TOKEN").ok())
-            .ok_or_else(|| anyhow::anyhow!("--gitlab-token or GITLAB_TOKEN is required"))?;
-        let (base_ref, head_ref, files) =
-            load_gitlab_review_inputs(api_base, &token, project, iid, filters).await?;
-        (base_ref, head_ref, files, None)
+        #[cfg(not(feature = "gitlab"))]
+        {
+            anyhow::bail!(
+                "GitLab review requires the `gitlab` feature (enabled by default via `full`)"
+            );
+        }
+        #[cfg(feature = "gitlab")]
+        {
+            let project = gitlab_project.ok_or_else(|| {
+                anyhow::anyhow!("--gitlab-project is required in GitLab review mode")
+            })?;
+            let iid =
+                mr_iid.ok_or_else(|| anyhow::anyhow!("--mr-iid is required in GitLab review mode"))?;
+            let token = gitlab_token
+                .map(str::to_string)
+                .or_else(|| std::env::var("GITLAB_TOKEN").ok())
+                .ok_or_else(|| anyhow::anyhow!("--gitlab-token or GITLAB_TOKEN is required"))?;
+            let (base_ref, head_ref, files) =
+                load_gitlab_review_inputs(api_base, &token, project, iid, filters).await?;
+            (base_ref, head_ref, files, None)
+        }
     } else {
         let repo_input_path = resolve_analysis_repo_path(path)?;
         let repo_path =
@@ -2639,6 +2661,7 @@ fn load_local_review_inputs(
     Ok(files)
 }
 
+#[cfg(feature = "gitlab")]
 async fn load_gitlab_review_inputs(
     api_base: &str,
     token: &str,
@@ -2736,6 +2759,7 @@ async fn load_gitlab_review_inputs(
     Ok((target_branch, source_branch, files))
 }
 
+#[cfg(feature = "gitlab")]
 async fn fetch_gitlab_file_raw(
     client: &reqwest::Client,
     api_base: &str,
@@ -2802,6 +2826,7 @@ fn parse_unified_diff_changed_ranges(patch: &str) -> HashMap<String, Vec<ReviewL
     out
 }
 
+#[cfg(any(test, feature = "gitlab"))]
 fn parse_hunk_ranges(patch: &str) -> Vec<ReviewLineRange> {
     patch.lines().filter_map(parse_hunk_range).collect()
 }
@@ -2830,6 +2855,7 @@ fn parse_hunk_range(line: &str) -> Option<ReviewLineRange> {
     })
 }
 
+#[cfg(feature = "gitlab")]
 fn encode_path_component(input: &str) -> String {
     input
         .bytes()
@@ -3747,6 +3773,7 @@ fn run_completion(shell: Shell) {
     generate(shell, &mut cmd, name, &mut io::stdout());
 }
 
+#[cfg(feature = "interactive")]
 async fn run_interactive(config: &CortexConfig) -> anyhow::Result<()> {
     println!("{}", "CodeCortex Interactive Mode".green().bold());
     println!("Type 'help' for commands, 'exit' to quit.\n");
@@ -3993,6 +4020,7 @@ async fn run_interactive(config: &CortexConfig) -> anyhow::Result<()> {
 }
 
 /// Session context for interactive mode
+#[cfg(feature = "interactive")]
 #[derive(Debug, Default)]
 struct SessionContext {
     /// Current repository filter
@@ -4005,6 +4033,7 @@ struct SessionContext {
     format: OutputFormat,
 }
 
+#[cfg(feature = "interactive")]
 impl SessionContext {
     fn new() -> Self {
         Self {
@@ -4084,6 +4113,7 @@ impl SessionContext {
     }
 }
 
+#[cfg(feature = "interactive")]
 async fn run_interactive_search(
     analyzer: &Analyzer,
     query: &str,
@@ -4096,6 +4126,7 @@ async fn run_interactive_search(
     Ok(results)
 }
 
+#[cfg(feature = "interactive")]
 async fn run_interactive_memory(
     _client: &GraphClient,
     action: &str,
@@ -4129,6 +4160,7 @@ async fn run_interactive_memory(
     }
 }
 
+#[cfg(any(test, feature = "interactive"))]
 #[derive(Debug)]
 enum InteractiveCommand {
     Help,
@@ -4196,6 +4228,7 @@ enum InteractiveCommand {
     Unknown(String),
 }
 
+#[cfg(any(test, feature = "interactive"))]
 fn parse_interactive_command(input: &str) -> InteractiveCommand {
     let parts: Vec<&str> = input.split_whitespace().collect();
     if parts.is_empty() {
@@ -4378,6 +4411,7 @@ fn parse_interactive_command(input: &str) -> InteractiveCommand {
     }
 }
 
+#[cfg(feature = "interactive")]
 fn print_interactive_help() {
     println!("{}", "Available Commands:".green().bold());
     println!();
@@ -4509,6 +4543,7 @@ fn print_interactive_help() {
     println!();
 }
 
+#[cfg(feature = "interactive")]
 fn print_interactive_results(results: &[serde_json::Value]) {
     if results.is_empty() {
         println!("{}", "No results found.".yellow());
@@ -4554,16 +4589,27 @@ fn print_formatted(format: OutputFormat, value: &serde_json::Value) -> anyhow::R
             println!("{}", serde_json::to_string_pretty(value)?);
         }
         OutputFormat::Yaml => {
-            println!("{}", serde_yaml::to_string(value)?);
+            #[cfg(feature = "rich-formats")]
+            println!("{}", serde_yml::to_string(value)?);
+            #[cfg(not(feature = "rich-formats"))]
+            anyhow::bail!(
+                "YAML output requires the `rich-formats` feature (enabled by default via `full`)"
+            );
         }
         OutputFormat::Table => {
+            #[cfg(feature = "rich-formats")]
             print_as_table(value)?;
+            #[cfg(not(feature = "rich-formats"))]
+            anyhow::bail!(
+                "table output requires the `rich-formats` feature (enabled by default via `full`)"
+            );
         }
     }
     Ok(())
 }
 
 /// Try to print JSON value as a table. Falls back to pretty JSON if not tabular.
+#[cfg(feature = "rich-formats")]
 fn print_as_table(value: &serde_json::Value) -> anyhow::Result<()> {
     match value {
         serde_json::Value::Array(items) if !items.is_empty() => {
@@ -4607,6 +4653,7 @@ fn print_as_table(value: &serde_json::Value) -> anyhow::Result<()> {
 }
 
 /// Print an array of objects as a table
+#[cfg(feature = "rich-formats")]
 fn print_objects_as_table(items: &[serde_json::Value]) -> anyhow::Result<()> {
     let mut table = Table::new();
     table.load_preset(UTF8_FULL);
@@ -6545,6 +6592,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "rich-formats")]
     fn test_print_formatted_yaml_mode() {
         let value = serde_json::json!({"test": "value", "nested": {"key": 123}});
         let result = print_formatted(OutputFormat::Yaml, &value);
@@ -6552,6 +6600,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "rich-formats")]
     fn test_print_formatted_table_mode() {
         let value =
             serde_json::json!([{"name": "test", "value": 123}, {"name": "test2", "value": 456}]);
@@ -7675,6 +7724,7 @@ index 123..456 100644
     }
 
     #[test]
+    #[cfg(any(test, feature = "gitlab"))]
     fn test_parse_hunk_ranges_gitlab_style_diff() {
         let diff = r#"
 @@ -8,0 +9,2 @@ fn a() {
@@ -7693,6 +7743,7 @@ index 123..456 100644
     }
 
     #[test]
+    #[cfg(feature = "gitlab")]
     fn test_encode_path_component() {
         assert_eq!(encode_path_component("group/repo"), "group%2Frepo");
         assert_eq!(encode_path_component("src/lib.rs"), "src%2Flib.rs");
@@ -7700,6 +7751,7 @@ index 123..456 100644
     }
 
     #[tokio::test]
+    #[cfg(feature = "gitlab")]
     async fn test_load_gitlab_review_inputs_happy_path() {
         let server = MockServer::start_async().await;
         let mr_path = "/projects/42/merge_requests/7";
@@ -7763,6 +7815,7 @@ index 123..456 100644
     }
 
     #[tokio::test]
+    #[cfg(feature = "gitlab")]
     async fn test_load_gitlab_review_inputs_applies_filters_and_skips_deleted() {
         let server = MockServer::start_async().await;
         let mr_path = "/projects/42/merge_requests/9";

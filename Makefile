@@ -1,4 +1,4 @@
-.PHONY: all build install clean test release run-mcp run-falkordb stop-falkordb status help mcp-bootstrap mcp-smoke mcp-semantic-audit mcp-semantic-pr mcp-vector-semantic-pr retrieval-eval retrieval-eval-strict perf-regression mcp-audit-all cortexignore-git-oracle measure-init measure-session-start measure-session-end measure-report measure-mcp-capture measure-bootstrap fmt lint check nix-build nix-check
+.PHONY: all build install clean test release run-mcp run-falkordb stop-falkordb status help mcp-bootstrap mcp-smoke mcp-semantic-audit mcp-semantic-pr mcp-vector-semantic-pr retrieval-eval retrieval-eval-strict perf-regression mcp-audit-all cortexignore-git-oracle measure-init measure-session-start measure-session-end measure-report measure-mcp-capture measure-bootstrap fmt lint check cortex-cli-minimal nix-build nix-check
 
 # Directories
 BIN_DIR := $(HOME)/.local/bin
@@ -252,7 +252,11 @@ lint:
 	fi
 
 # Run all checks (fmt, lint, test)
-check: fmt lint test
+check: fmt lint test cortex-cli-minimal
+
+# Ensure cortex-cli builds without optional features
+cortex-cli-minimal:
+	cargo check -p cortex-cli --no-default-features
 
 # Explicit Nix build/check helpers
 nix-build:
@@ -304,5 +308,5 @@ help:
 	@echo "  status       Show installation status"
 	@echo "  fmt          Format code"
 	@echo "  lint         Run clippy linter"
-	@echo "  check        Run fmt, lint, and test"
+	@echo "  check        Run fmt, lint, test, and cortex-cli minimal check"
 	@echo "  setup        Full development setup"

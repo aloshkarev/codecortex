@@ -6,8 +6,8 @@
 //! - Git-aware incremental indexing
 //! - File modification time optimization
 
+use crate::hash::file_hash;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -278,9 +278,7 @@ impl IncrementalIndexer {
 
     /// Calculate the hash of file content
     pub fn hash_content(content: &str) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(content.as_bytes());
-        format!("{:x}", hasher.finalize())
+        file_hash(content)
     }
 
     /// Check if a file has changed since last indexing

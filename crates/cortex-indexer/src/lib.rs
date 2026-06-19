@@ -107,6 +107,7 @@
 pub mod build_detector;
 mod clones;
 mod edge_spill;
+mod hash;
 pub mod incremental;
 mod indexer;
 pub mod parallel;
@@ -120,6 +121,7 @@ pub use build_detector::{
 pub use clones::{
     CloneAccumulator, clear_similar_to_edges, compute_clone_pairs, write_clone_edges_to_graph,
 };
+pub use hash::file_hash;
 pub use incremental::{
     ChangeStatus, FileIndexState, FileIndexStatus, GitAwareIncremental, HashEntry,
     IncrementalIndexer, IncrementalStats, IndexChangePlan, IndexRunMode, PlannedFileChange,
@@ -137,6 +139,4 @@ pub use reach::{
 pub use report_analysis::{
     IndexDerivedKpis, IndexHeuristics, IndexReportAnalysis, PhaseRow, analyze_report, derived_kpis,
 };
-pub use skeleton::{
-    PrecomputedSkeleton, SkeletonBuilder, SkeletonCache, build_skeleton, file_hash, file_hash_fast,
-};
+pub use skeleton::{PrecomputedSkeleton, SkeletonBuilder, SkeletonCache, build_skeleton};
