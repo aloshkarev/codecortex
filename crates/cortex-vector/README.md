@@ -34,7 +34,7 @@ use cortex_vector::{LanceStore, VectorStore, MetadataValue};
 use std::collections::HashMap;
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> Result<(), cortex_vector::VectorError> {
     let store = LanceStore::open("./vectors").await?;
     let mut meta = HashMap::new();
     meta.insert("name".to_string(), MetadataValue::from("authenticate"));

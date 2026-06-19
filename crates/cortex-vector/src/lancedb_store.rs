@@ -176,7 +176,7 @@ impl LanceStore {
         }
 
         // Create embedding FixedSizeListArray
-        let embedding_array = Self::create_embedding_array(&documents)?;
+        let embedding_array = Self::create_embedding_array(documents)?;
 
         let id_array: ArrayRef = Arc::new(StringArray::from(ids));
         let content_array: ArrayRef = Arc::new(StringArray::from(contents));
@@ -437,9 +437,9 @@ impl LanceStore {
 
     /// Helper to collect RecordBatch stream results
     async fn collect_stream(
-        stream: impl futures::Stream<Item = Result<RecordBatch, lancedb::error::Error>> + Send,
+        stream: impl futures_util::Stream<Item = Result<RecordBatch, lancedb::error::Error>> + Send,
     ) -> Result<Vec<RecordBatch>, VectorError> {
-        use futures::StreamExt;
+        use futures_util::StreamExt;
         let mut results = Vec::new();
         let mut stream = std::pin::pin!(stream);
 
@@ -580,7 +580,7 @@ impl VectorStore for LanceStore {
                 if let Some(doc) = Self::row_to_document(&batch, row_idx) {
                     let score = distances
                         .get(row_idx)
-                        .map(|d| 1.0 - (d / 2.0).min(1.0).max(0.0)) // Convert distance to similarity
+                        .map(|d| 1.0 - (d / 2.0).clamp(0.0, 1.0)) // Convert distance to similarity
                         .unwrap_or(1.0);
 
                     search_results.push(SearchResult {
@@ -651,7 +651,7 @@ impl VectorStore for LanceStore {
                 if let Some(doc) = Self::row_to_document(&batch, row_idx) {
                     let score = distances
                         .get(row_idx)
-                        .map(|d| 1.0 - (d / 2.0).min(1.0).max(0.0))
+                        .map(|d| 1.0 - (d / 2.0).clamp(0.0, 1.0))
                         .unwrap_or(1.0);
 
                     search_results.push(SearchResult {
@@ -781,7 +781,7 @@ impl VectorStore for LanceStore {
         })?;
 
         let mut count = 0usize;
-        use futures::StreamExt;
+        use futures_util::StreamExt;
         while let Some(batch_result) = stream.next().await {
             let batch = batch_result
                 .map_err(|e| VectorError::DatabaseError(format!("Failed to read batch: {}", e)))?;

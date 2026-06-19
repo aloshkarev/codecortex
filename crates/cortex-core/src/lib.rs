@@ -71,7 +71,7 @@ pub mod model;
 pub mod project;
 pub mod tokens;
 
-pub use a2a_blackboard::{AgentInsightRecord, A2aBlackboard, insight_id};
+pub use a2a_blackboard::{A2aBlackboard, AgentInsightRecord, insight_id};
 pub use a2a_config::{
     A2aBlackboardConfig, A2aConfig, A2aConsensusReviewConfig, A2aRoleConfig, A2aRoleMode,
     A2aServerConfig, A2aTaskStoreKind, A2aValidateConfig, A2aWorkflowsConfig, ValidateBuildPlan,

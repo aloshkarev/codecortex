@@ -1580,7 +1580,6 @@ dependencies = [
  "cortex-core",
  "cortex-graph",
  "cortex-parser",
- "cortex-vector",
  "serde",
  "serde_json",
  "tokio",
@@ -1592,12 +1591,10 @@ dependencies = [
 name = "cortex-vector"
 version = "1.0.1"
 dependencies = [
- "anyhow",
  "arrow-array",
  "arrow-schema",
  "async-trait",
- "chrono",
- "futures",
+ "futures-util",
  "lancedb",
  "reqwest 0.13.4",
  "serde",

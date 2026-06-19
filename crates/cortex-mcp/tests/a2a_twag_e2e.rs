@@ -37,17 +37,16 @@ async fn build_twag_hub(task_store_path: PathBuf) -> A2aHub {
         ..McpToolsConfig::default()
     };
 
-    let blackboard: Option<Arc<dyn cortex_core::A2aBlackboard>> =
-        if config.a2a.blackboard.enabled {
-            GraphClient::connect(&config).await.ok().map(|client| {
-                Arc::new(cortex_graph::BlackboardWriter::new(
-                    client,
-                    config.a2a.blackboard_write_batch_size(64),
-                )) as Arc<dyn cortex_core::A2aBlackboard>
-            })
-        } else {
-            None
-        };
+    let blackboard: Option<Arc<dyn cortex_core::A2aBlackboard>> = if config.a2a.blackboard.enabled {
+        GraphClient::connect(&config).await.ok().map(|client| {
+            Arc::new(cortex_graph::BlackboardWriter::new(
+                client,
+                config.a2a.blackboard_write_batch_size(64),
+            )) as Arc<dyn cortex_core::A2aBlackboard>
+        })
+    } else {
+        None
+    };
 
     A2aHub::with_options(
         config.a2a.clone(),

@@ -16,7 +16,7 @@ cortex-graph = { path = "../cortex-graph" }
 cortex-indexer = { path = "../cortex-indexer" }
 cortex-a2a = { path = "../cortex-a2a" }
 cortex-mcp = { path = "../cortex-mcp" }
-cortex-vector = { path = "../cortex-vector" }
+cortex-vector = { path = "../cortex-vector", default-features = true }
 cortex-watcher = { path = "../cortex-watcher" }
 dialoguer.workspace = true
 glob = "0.3"
