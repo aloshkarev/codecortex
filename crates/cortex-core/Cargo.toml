@@ -5,14 +5,18 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["exact-tokens"]
+exact-tokens = ["dep:tiktoken-rs"]
+
 [dependencies]
 ignore.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-toml = "1"
-chrono = { version = "0.4", features = ["serde"] }
-tiktoken-rs.workspace = true
+toml.workspace = true
+chrono.workspace = true
+tiktoken-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
-tempfile = "3"
+tempfile.workspace = true

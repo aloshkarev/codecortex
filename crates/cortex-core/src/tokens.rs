@@ -1,14 +1,29 @@
 //! Token counting helpers for MCP response budgeting and savings measurement.
 
+#[cfg(feature = "exact-tokens")]
 use std::sync::OnceLock;
+#[cfg(feature = "exact-tokens")]
 use tiktoken_rs::CoreBPE;
 
+#[cfg(feature = "exact-tokens")]
 static CL100K: OnceLock<Option<CoreBPE>> = OnceLock::new();
 
+#[cfg(feature = "exact-tokens")]
 fn cl100k_base() -> Option<&'static CoreBPE> {
     CL100K
         .get_or_init(|| tiktoken_rs::cl100k_base().ok())
         .as_ref()
+}
+
+fn exact_tokenizer_loaded() -> bool {
+    #[cfg(feature = "exact-tokens")]
+    {
+        cl100k_base().is_some()
+    }
+    #[cfg(not(feature = "exact-tokens"))]
+    {
+        false
+    }
 }
 
 /// Active tokenizer label for envelope metadata.
@@ -20,13 +35,13 @@ pub fn tokenizer_name(exact: bool) -> &'static str {
 /// falling back to a chars/4 heuristic because the tokenizer failed to load.
 pub fn count_tokens(text: &str) -> (usize, bool) {
     if text.is_empty() {
-        return (0, cl100k_base().is_some());
+        return (0, exact_tokenizer_loaded());
     }
+    #[cfg(feature = "exact-tokens")]
     if let Some(bpe) = cl100k_base() {
-        (bpe.encode_with_special_tokens(text).len(), true)
-    } else {
-        (chars_div4(text.chars().count()), false)
+        return (bpe.encode_with_special_tokens(text).len(), true);
     }
+    (chars_div4(text.chars().count()), false)
 }
 
 /// Estimate how many tokens a full source payload would consume by extrapolating
@@ -91,7 +106,11 @@ mod tests {
         let (baseline, estimated) = estimate_baseline_from_sample(text.chars().count(), text);
         let (direct, _) = count_tokens(text);
         assert_eq!(baseline, direct);
-        assert!(!estimated);
+        if exact_tokenizer_loaded() {
+            assert!(!estimated);
+        } else {
+            assert!(estimated);
+        }
     }
 
     #[test]
@@ -107,5 +126,12 @@ mod tests {
     fn tokenizer_name_reflects_exactness() {
         assert_eq!(tokenizer_name(true), "cl100k_base");
         assert_eq!(tokenizer_name(false), "chars/4");
+    }
+
+    #[cfg(not(feature = "exact-tokens"))]
+    #[test]
+    fn count_tokens_uses_heuristic_without_exact_tokens() {
+        let (_, exact) = count_tokens("hello world");
+        assert!(!exact);
     }
 }
