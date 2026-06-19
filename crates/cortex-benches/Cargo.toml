@@ -13,7 +13,7 @@ cortex-pipeline = { path = "../cortex-pipeline" }
 cortex-watcher = { path = "../cortex-watcher" }
 cortex-vector = { path = "../cortex-vector", default-features = true }
 cortex-core = { path = "../cortex-core" }
-criterion = { version = "0.8", features = ["html_reports"] }
+criterion = { workspace = true, features = ["html_reports"] }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 tempfile = "3"

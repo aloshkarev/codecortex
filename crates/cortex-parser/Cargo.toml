@@ -5,27 +5,60 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["full"]
+full = [
+    "lang-rust",
+    "lang-c",
+    "lang-cpp",
+    "lang-python",
+    "lang-go",
+    "lang-typescript",
+    "lang-javascript",
+    "lang-java",
+    "lang-php",
+    "lang-ruby",
+    "lang-kotlin",
+    "lang-swift",
+    "lang-json",
+    "lang-shell",
+]
+lang-rust = ["dep:tree-sitter-rust"]
+lang-c = ["dep:tree-sitter-c"]
+lang-cpp = ["dep:tree-sitter-cpp"]
+lang-python = ["dep:tree-sitter-python"]
+lang-go = ["dep:tree-sitter-go"]
+lang-typescript = ["dep:tree-sitter-typescript"]
+lang-javascript = ["dep:tree-sitter-javascript"]
+lang-java = ["dep:tree-sitter-java"]
+lang-php = ["dep:tree-sitter-php"]
+lang-ruby = ["dep:tree-sitter-ruby"]
+lang-kotlin = ["dep:tree-sitter-kotlin-ng"]
+lang-swift = ["dep:tree-sitter-swift"]
+lang-json = ["dep:tree-sitter-json"]
+lang-shell = ["dep:tree-sitter-bash"]
+
 [dependencies]
-cortex-core = { path = "../cortex-core" }
+cortex-core = { path = "../cortex-core", default-features = false }
 serde.workspace = true
 tree-sitter.workspace = true
-tree-sitter-bash = "0.25.1"
-tree-sitter-c.workspace = true
-tree-sitter-cpp.workspace = true
-tree-sitter-go.workspace = true
-tree-sitter-java = "0.23"
-tree-sitter-javascript.workspace = true
-tree-sitter-json = "0.24.8"
-tree-sitter-kotlin-ng = "1.1.0"
-tree-sitter-php = "0.24"
-tree-sitter-python.workspace = true
-tree-sitter-ruby = "0.23"
-tree-sitter-rust.workspace = true
-tree-sitter-swift = "0.7.1"
-tree-sitter-typescript.workspace = true
+tree-sitter-bash = { workspace = true, optional = true }
+tree-sitter-c = { workspace = true, optional = true }
+tree-sitter-cpp = { workspace = true, optional = true }
+tree-sitter-go = { workspace = true, optional = true }
+tree-sitter-java = { workspace = true, optional = true }
+tree-sitter-javascript = { workspace = true, optional = true }
+tree-sitter-json = { workspace = true, optional = true }
+tree-sitter-kotlin-ng = { workspace = true, optional = true }
+tree-sitter-php = { workspace = true, optional = true }
+tree-sitter-python = { workspace = true, optional = true }
+tree-sitter-ruby = { workspace = true, optional = true }
+tree-sitter-rust = { workspace = true, optional = true }
+tree-sitter-swift = { workspace = true, optional = true }
+tree-sitter-typescript = { workspace = true, optional = true }
 
 [dev-dependencies]
-criterion = "0.8"
+criterion.workspace = true
 
 [[bench]]
 name = "indexing_throughput"

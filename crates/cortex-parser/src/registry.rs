@@ -12,34 +12,54 @@ pub struct ParserRegistry {
 impl ParserRegistry {
     pub fn new() -> Self {
         let mut parsers: HashMap<Language, Arc<dyn Parser>> = HashMap::new();
-        for lang in [
-            Language::Rust,
-            Language::C,
-            Language::Cpp,
-            Language::Python,
-            Language::Go,
-            Language::TypeScript,
-            Language::JavaScript,
-            Language::Java,
-            Language::Php,
-            Language::Ruby,
-            Language::Kotlin,
-            Language::Swift,
-            Language::Json,
-            Language::Shell,
-        ] {
-            parsers.insert(lang, Arc::new(TreeSitterParser::new(lang)));
+        macro_rules! register {
+            ($feature:literal, $lang:expr) => {
+                #[cfg(feature = $feature)]
+                parsers.insert($lang, Arc::new(TreeSitterParser::new($lang)));
+            };
         }
+        register!("lang-rust", Language::Rust);
+        register!("lang-c", Language::C);
+        register!("lang-cpp", Language::Cpp);
+        register!("lang-python", Language::Python);
+        register!("lang-go", Language::Go);
+        register!("lang-typescript", Language::TypeScript);
+        register!("lang-javascript", Language::JavaScript);
+        register!("lang-java", Language::Java);
+        register!("lang-php", Language::Php);
+        register!("lang-ruby", Language::Ruby);
+        register!("lang-kotlin", Language::Kotlin);
+        register!("lang-swift", Language::Swift);
+        register!("lang-json", Language::Json);
+        register!("lang-shell", Language::Shell);
         Self { parsers }
     }
 
     pub fn parser_for_path(&self, path: &Path) -> Result<Arc<dyn Parser>> {
         let language = Language::from_path(path)
             .ok_or_else(|| CortexError::UnsupportedLanguage(path.display().to_string()))?;
-        self.parsers
-            .get(&language)
-            .cloned()
-            .ok_or_else(|| CortexError::UnsupportedLanguage(path.display().to_string()))
+        self.parsers.get(&language).cloned().ok_or_else(|| {
+            let feature = match language {
+                Language::Rust => "lang-rust",
+                Language::C => "lang-c",
+                Language::Cpp => "lang-cpp",
+                Language::Python => "lang-python",
+                Language::Go => "lang-go",
+                Language::TypeScript => "lang-typescript",
+                Language::JavaScript => "lang-javascript",
+                Language::Java => "lang-java",
+                Language::Php => "lang-php",
+                Language::Ruby => "lang-ruby",
+                Language::Kotlin => "lang-kotlin",
+                Language::Swift => "lang-swift",
+                Language::Json => "lang-json",
+                Language::Shell => "lang-shell",
+            };
+            CortexError::UnsupportedLanguage(format!(
+                "{language:?} parser not enabled for {}; enable `cortex-parser/{feature}`",
+                path.display()
+            ))
+        })
     }
 }
 
@@ -57,7 +77,6 @@ mod tests {
     #[test]
     fn parser_registry_new() {
         let registry = ParserRegistry::new();
-        // Registry should have parsers for all supported languages
         assert!(!registry.parsers.is_empty());
     }
 
@@ -67,6 +86,7 @@ mod tests {
         assert_eq!(registry.parsers.len(), ParserRegistry::new().parsers.len());
     }
 
+    #[cfg(feature = "lang-rust")]
     #[test]
     fn parser_for_path_rust() {
         let registry = ParserRegistry::new();
@@ -75,6 +95,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    #[cfg(feature = "lang-python")]
     #[test]
     fn parser_for_path_python() {
         let registry = ParserRegistry::new();
@@ -83,6 +104,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    #[cfg(feature = "lang-go")]
     #[test]
     fn parser_for_path_go() {
         let registry = ParserRegistry::new();
@@ -91,6 +113,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    #[cfg(feature = "lang-typescript")]
     #[test]
     fn parser_for_path_typescript() {
         let registry = ParserRegistry::new();
@@ -103,6 +126,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    #[cfg(feature = "lang-javascript")]
     #[test]
     fn parser_for_path_javascript() {
         let registry = ParserRegistry::new();
@@ -115,6 +139,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    #[cfg(feature = "lang-c")]
     #[test]
     fn parser_for_path_c() {
         let registry = ParserRegistry::new();
@@ -123,6 +148,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    #[cfg(feature = "lang-cpp")]
     #[test]
     fn parser_for_path_cpp() {
         let registry = ParserRegistry::new();
@@ -155,10 +181,10 @@ mod tests {
     fn parser_registry_clone() {
         let registry = ParserRegistry::new();
         let cloned = registry.clone();
-        // Both should have the same number of parsers
         assert_eq!(registry.parsers.len(), cloned.parsers.len());
     }
 
+    #[cfg(feature = "lang-typescript")]
     #[test]
     fn parser_for_path_with_complex_path() {
         let registry = ParserRegistry::new();

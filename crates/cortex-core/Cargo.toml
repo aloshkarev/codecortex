@@ -6,16 +6,17 @@ license.workspace = true
 authors.workspace = true
 
 [features]
-default = ["exact-tokens"]
-exact-tokens = ["dep:tiktoken-rs"]
+default = ["full", "exact-tokens"]
+full = ["dep:ignore", "dep:toml", "dep:chrono", "dep:async-trait"]
+exact-tokens = ["full", "dep:tiktoken-rs"]
 
 [dependencies]
-async-trait.workspace = true
-ignore.workspace = true
+async-trait = { workspace = true, optional = true }
+ignore = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
-toml.workspace = true
-chrono.workspace = true
+toml = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
 tiktoken-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
