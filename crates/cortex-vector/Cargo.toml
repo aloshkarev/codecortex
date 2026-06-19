@@ -6,25 +6,27 @@ license.workspace = true
 authors.workspace = true
 description = "Vector storage and embedding providers for CodeCortex"
 
+[features]
+default = ["lancedb"]
+lancedb = ["dep:lancedb", "dep:arrow-array", "dep:arrow-schema", "dep:futures-util"]
+
 [dependencies]
-anyhow.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-chrono.workspace = true
 
 # HTTP client for embedding APIs
 reqwest.workspace = true
 
-# LanceDB - embedded vector database
-lancedb = "0.26"
+# LanceDB - embedded vector database (optional via `lancedb` feature)
+lancedb = { workspace = true, optional = true }
 # Keep Arrow aligned with LanceDB's major to avoid RecordBatch type mismatches.
-arrow-array = "57.3"
-arrow-schema = "57.3"
-futures = "0.3"
+arrow-array = { workspace = true, optional = true }
+arrow-schema = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

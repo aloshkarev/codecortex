@@ -29,7 +29,7 @@
 //! use cortex_vector::{JsonStore, OpenAIEmbedder, HybridSearch, Embedder, VectorStore};
 //!
 //! #[tokio::main]
-//! async fn main() -> anyhow::Result<()> {
+//! async fn main() -> Result<(), cortex_vector::VectorError> {
 //!     // Create vector store
 //!     let store = JsonStore::open("./vectors.db").await?;
 //!
@@ -51,6 +51,7 @@
 pub mod embedder;
 pub mod hybrid;
 pub mod json_store;
+#[cfg(feature = "lancedb")]
 pub mod lancedb_store;
 pub mod schema;
 pub mod static_embedder;
@@ -60,6 +61,7 @@ pub use embedder::{
 };
 pub use hybrid::{HybridResult, HybridSearch, SearchType};
 pub use json_store::JsonStore;
+#[cfg(feature = "lancedb")]
 pub use lancedb_store::LanceStore;
 pub use schema::{VectorDocument, VectorMetadata};
 pub use static_embedder::{FallbackEmbedder, StaticEmbedder};
