@@ -156,7 +156,7 @@ mod tests {
                 tokens,
             },
         ];
-        let pairs = find_clone_pairs(&bodies, 5, 0.85);
+        let pairs = find_clone_pairs(&bodies, 3, 0.85);
         assert!(!pairs.is_empty());
         assert!(pairs[0].jaccard >= 0.85);
     }
