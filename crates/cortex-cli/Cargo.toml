@@ -22,7 +22,7 @@ dialoguer.workspace = true
 glob = "0.3"
 indicatif.workspace = true
 owo-colors.workspace = true
-reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls"] }
+reqwest.workspace = true
 rustyline = "17"
 serde_json.workspace = true
 serde_yaml = "0.9"
@@ -34,4 +34,4 @@ cortex-a2a = { path = "../cortex-a2a" }
 futures-util = "0.3"
 httpmock = "0.7"
 tokio-tungstenite = "0.29"
-uuid = { version = "1", features = ["v4"] }
+uuid.workspace = true

@@ -426,24 +426,25 @@ impl A2aServices for McpA2aServices {
 async fn build_a2a_hub_inner(config: &CortexConfig) -> Arc<cortex_a2a::A2aHub> {
     let repo_root = Some(PathBuf::from(crate::handler::default_repo_path()));
 
-    let blackboard = if config.a2a.blackboard.enabled {
-        match GraphClient::connect(config).await {
-            Ok(client) => {
-                let writer = Arc::new(cortex_graph::BlackboardWriter::new(
-                    client,
-                    config.a2a.blackboard_write_batch_size(64),
-                ));
-                let _ = writer.ensure_schema().await;
-                Some(writer)
+    let blackboard: Option<Arc<dyn cortex_core::A2aBlackboard>> =
+        if config.a2a.blackboard.enabled {
+            match GraphClient::connect(config).await {
+                Ok(client) => {
+                    let writer = cortex_graph::BlackboardWriter::new(
+                        client,
+                        config.a2a.blackboard_write_batch_size(64),
+                    );
+                    let _ = writer.ensure_schema().await;
+                    Some(Arc::new(writer) as Arc<dyn cortex_core::A2aBlackboard>)
+                }
+                Err(e) => {
+                    tracing::warn!("a2a blackboard unavailable: {e}");
+                    None
+                }
             }
-            Err(e) => {
-                tracing::warn!("a2a blackboard unavailable: {e}");
-                None
-            }
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
 
     Arc::new(cortex_a2a::A2aHub::with_options(
         config.a2a.clone(),

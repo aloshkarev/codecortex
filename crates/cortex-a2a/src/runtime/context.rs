@@ -24,7 +24,7 @@ pub struct RoleContext {
     pub target_branch: Option<String>,
     pub mode: Option<String>,
     pub repo_root: Option<PathBuf>,
-    pub blackboard: Option<Arc<cortex_graph::BlackboardWriter>>,
+    pub blackboard: Option<Arc<dyn cortex_core::A2aBlackboard>>,
     /// When true, `RoleGateway::dispatch_sync` runs in-process runners (hub workflows).
     pub force_in_process: bool,
 }

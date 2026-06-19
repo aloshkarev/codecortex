@@ -18,14 +18,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.extern_path(".google.protobuf.Value", "::prost_types::Value");
     config.compile_protos(&[proto], &[docs])?;
 
-    // pbjson serde types generated for contract drift detection (not included in proto.rs until WKT serde unifies).
-    let descriptor_set = std::fs::read(descriptor_path)?;
-    let _ = pbjson_build::Builder::new()
-        .register_descriptors(&descriptor_set)?
-        .extern_path(".google.protobuf.Struct", "::pbjson_types::Struct")
-        .extern_path(".google.protobuf.Timestamp", "::pbjson_types::Timestamp")
-        .extern_path(".google.protobuf.Value", "::pbjson_types::Value")
-        .build(&[".lf.a2a.v1"]);
-
     Ok(())
 }

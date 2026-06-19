@@ -7,6 +7,7 @@ authors.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-trait.workspace = true
 chrono.workspace = true
 cortex-core = { path = "../cortex-core" }
 rmp-serde.workspace = true
@@ -27,4 +28,4 @@ cortex-parser = { path = "../cortex-parser" }
 tempfile.workspace = true
 testcontainers.workspace = true
 tokio = { workspace = true, features = ["full"] }
-uuid = { version = "1", features = ["v4"] }
+uuid.workspace = true

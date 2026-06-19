@@ -1,4 +1,4 @@
-//! Conversions between internal [`wire`] types and normative [`proto`] types (JSON via pbjson).
+//! Conversions between internal [`wire`] types and normative [`proto`] types.
 
 use crate::proto::lf::a2a::v1::{
     ListTasksResponse, SendMessageConfiguration, SendMessageRequest, SendMessageResponse,
