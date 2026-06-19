@@ -115,7 +115,7 @@ pub struct A2aHub {
     pub manifests: Arc<RoleManifestRegistry>,
     gateway: RoleGateway,
     services: SharedA2aServices,
-    blackboard: Option<Arc<cortex_graph::BlackboardWriter>>,
+    blackboard: Option<Arc<dyn cortex_core::A2aBlackboard>>,
     repo_root: Option<PathBuf>,
     push: PushDelivery,
     task_events: TaskEventHub,
@@ -131,7 +131,7 @@ impl A2aHub {
     pub fn with_options(
         config: A2aConfig,
         services: SharedA2aServices,
-        blackboard: Option<Arc<cortex_graph::BlackboardWriter>>,
+        blackboard: Option<Arc<dyn cortex_core::A2aBlackboard>>,
         repo_root: Option<PathBuf>,
     ) -> Self {
         let manifests = Arc::new(RoleManifestRegistry::load(&config, repo_root.as_deref()));
@@ -220,7 +220,7 @@ impl A2aHub {
         &self.services
     }
 
-    pub fn blackboard(&self) -> Option<&Arc<cortex_graph::BlackboardWriter>> {
+    pub fn blackboard(&self) -> Option<&Arc<dyn cortex_core::A2aBlackboard>> {
         self.blackboard.as_ref()
     }
 

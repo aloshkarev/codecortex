@@ -26,7 +26,7 @@ impl BusSupervisor {
         services: SharedA2aServices,
         manifests: Arc<RoleManifestRegistry>,
         repo_root: Option<PathBuf>,
-        blackboard: Option<Arc<cortex_graph::BlackboardWriter>>,
+        blackboard: Option<Arc<dyn cortex_core::A2aBlackboard>>,
         role_receivers: HashMap<AgentRole, mpsc::Receiver<Arc<A2aEnvelope>>>,
     ) {
         let runners: HashMap<AgentRole, Arc<dyn RoleRunner>> =
@@ -83,7 +83,7 @@ fn role_context_from_envelope(
     services: SharedA2aServices,
     manifests: Arc<RoleManifestRegistry>,
     repo_root: Option<PathBuf>,
-    blackboard: Option<Arc<cortex_graph::BlackboardWriter>>,
+    blackboard: Option<Arc<dyn cortex_core::A2aBlackboard>>,
     force_in_process: bool,
 ) -> RoleContext {
     let task_id = env.task_id.unwrap_or_else(Uuid::new_v4);

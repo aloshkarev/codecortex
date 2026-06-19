@@ -10,6 +10,7 @@ default = ["exact-tokens"]
 exact-tokens = ["dep:tiktoken-rs"]
 
 [dependencies]
+async-trait.workspace = true
 ignore.workspace = true
 serde.workspace = true
 thiserror.workspace = true

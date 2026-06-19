@@ -17,7 +17,7 @@ tracing.workspace = true
 chrono.workspace = true
 
 # HTTP client for embedding APIs
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+reqwest.workspace = true
 
 # LanceDB - embedded vector database
 lancedb = "0.26"

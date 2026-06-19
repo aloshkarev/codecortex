@@ -1,35 +1,10 @@
 //! A2A blackboard nodes (`AgentInsight`, `A2aSession`) on the code graph.
 
 use crate::GraphClient;
-use chrono::{DateTime, Utc};
-use cortex_core::Result;
-use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-
-/// Agent insight posted to the shared graph blackboard.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentInsightRecord {
-    pub id: String,
-    pub session_id: String,
-    pub conversation_id: String,
-    pub role: String,
-    pub summary: String,
-    pub target_qualified_name: String,
-    pub risk_level: String,
-    pub suggested_action: String,
-    pub created_at: DateTime<Utc>,
-}
-
-/// Compute stable insight id for idempotent writes.
-pub fn insight_id(session_id: &str, role: &str, target: &str, summary: &str) -> String {
-    let mut h = DefaultHasher::new();
-    session_id.hash(&mut h);
-    role.hash(&mut h);
-    target.hash(&mut h);
-    summary.hash(&mut h);
-    format!("insight:{:016x}", h.finish())
-}
+use async_trait::async_trait;
+use chrono::Utc;
+use cortex_core::{A2aBlackboard, Result};
+pub use cortex_core::{AgentInsightRecord, insight_id};
 
 pub struct BlackboardWriter {
     client: GraphClient,
@@ -173,7 +148,7 @@ impl BlackboardWriter {
             let created_at = row
                 .get("created_at")
                 .and_then(|v| v.as_str())
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                 .map(|dt| dt.with_timezone(&Utc))
                 .unwrap_or_else(Utc::now);
             out.push(AgentInsightRecord {
@@ -262,5 +237,46 @@ impl BlackboardWriter {
             .and_then(|r| r.get("c"))
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as usize)
+    }
+}
+
+#[async_trait]
+impl A2aBlackboard for BlackboardWriter {
+    async fn upsert_session(
+        &self,
+        session_id: &str,
+        conversation_id: &str,
+        state: &str,
+    ) -> Result<()> {
+        BlackboardWriter::upsert_session(self, session_id, conversation_id, state).await
+    }
+
+    async fn write_insight(&self, insight: &AgentInsightRecord) -> Result<()> {
+        BlackboardWriter::write_insight(self, insight).await
+    }
+
+    async fn write_mutation_hint(
+        &self,
+        session_id: &str,
+        conversation_id: &str,
+        file_path: &str,
+        event_type: &str,
+    ) -> Result<()> {
+        BlackboardWriter::write_mutation_hint(
+            self,
+            session_id,
+            conversation_id,
+            file_path,
+            event_type,
+        )
+        .await
+    }
+
+    async fn prune_session_insights(&self, session_id: &str, ttl_secs: u64) -> Result<usize> {
+        BlackboardWriter::prune_session_insights(self, session_id, ttl_secs).await
+    }
+
+    async fn list_insights(&self, session_id: &str) -> Result<Vec<AgentInsightRecord>> {
+        BlackboardWriter::list_insights(self, session_id).await
     }
 }

@@ -61,6 +61,13 @@ tempfile = "3"
 toml = "1"
 testcontainers = "0.27.1"
 dotenvy = "0.15"
+prost = "0.14"
+prost-types = "0.14"
+prost-build = "0.14"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+uuid = { version = "1", default-features = false, features = ["v4", "serde"] }
+hmac = "0.12"
+sha2 = "0.10"
 
 [profile.dev]
 incremental = false

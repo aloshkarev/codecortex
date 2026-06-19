@@ -57,6 +57,7 @@
 //! - **`exact-tokens`** (default): enables `tiktoken-rs` cl100k_base counting. When disabled,
 //!   [`count_tokens`] uses a chars/4 heuristic only (faster builds, no BPE dependency).
 
+pub mod a2a_blackboard;
 pub mod a2a_config;
 pub mod complexity;
 pub mod config;
@@ -70,6 +71,7 @@ pub mod model;
 pub mod project;
 pub mod tokens;
 
+pub use a2a_blackboard::{AgentInsightRecord, A2aBlackboard, insight_id};
 pub use a2a_config::{
     A2aBlackboardConfig, A2aConfig, A2aConsensusReviewConfig, A2aRoleConfig, A2aRoleMode,
     A2aServerConfig, A2aTaskStoreKind, A2aValidateConfig, A2aWorkflowsConfig, ValidateBuildPlan,

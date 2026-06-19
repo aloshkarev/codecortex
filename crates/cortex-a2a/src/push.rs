@@ -12,6 +12,17 @@ use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
 
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0xf) as usize] as char);
+    }
+    s
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskPushNotificationConfig {
@@ -104,7 +115,7 @@ impl PushDelivery {
             let signature = signing_secret.as_ref().and_then(|secret| {
                 let mut mac = HmacSha256::new_from_slice(secret).ok()?;
                 mac.update(&body);
-                Some(hex::encode(mac.finalize().into_bytes()))
+                Some(hex_encode(&mac.finalize().into_bytes()))
             });
             for cfg in configs {
                 for attempt in 0..max_attempts {

@@ -332,7 +332,7 @@ impl A2aServices for NullA2aServices {
 
 /// Record an envelope on the blackboard when a writer is available.
 pub async fn blackboard_from_envelope(
-    writer: Option<&cortex_graph::BlackboardWriter>,
+    writer: Option<&dyn cortex_core::A2aBlackboard>,
     session_id: &str,
     envelope: &A2aEnvelope,
 ) -> Result<()> {
@@ -340,7 +340,7 @@ pub async fn blackboard_from_envelope(
         return Ok(());
     };
     use chrono::Utc;
-    use cortex_graph::{AgentInsightRecord, insight_id};
+    use cortex_core::{AgentInsightRecord, insight_id};
 
     match &envelope.payload {
         crate::payload::A2aPayload::GraphMutationSignal {
