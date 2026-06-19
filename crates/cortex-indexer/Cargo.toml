@@ -8,7 +8,6 @@ authors.workspace = true
 [dependencies]
 cortex-analyzer = { path = "../cortex-analyzer" }
 cortex-core = { path = "../cortex-core" }
-dirs = "5"
 cortex-graph = { path = "../cortex-graph" }
 cortex-parser = { path = "../cortex-parser" }
 rayon.workspace = true
@@ -16,11 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 rmp-serde.workspace = true
 sled.workspace = true
-tokio.workspace = true
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync"] }
 tracing.workspace = true
 sha2.workspace = true
-blake3 = "1.5"
-tempfile = "3"
-
-[dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true

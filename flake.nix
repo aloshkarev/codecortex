@@ -182,6 +182,9 @@
           integrationFixtureGuard =
             mkCheck "codecortex-integration-fixture-guard"
               "cargo test -p cortex-cli --test language_matrix_integration fixtures_are_complete_and_pinned -- --nocapture";
+          cortexCliMinimal =
+            mkCheck "codecortex-cli-minimal"
+              "cargo check -p cortex-cli --no-default-features --locked";
         };
       }
     );

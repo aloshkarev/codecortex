@@ -5,11 +5,18 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["full"]
+full = ["gitlab", "interactive", "rich-formats"]
+gitlab = ["dep:reqwest"]
+interactive = ["dep:rustyline"]
+rich-formats = ["dep:comfy-table", "dep:serde_yml"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-clap_complete = "4"
-comfy-table = "7"
+clap_complete.workspace = true
+comfy-table = { workspace = true, optional = true }
 cortex-analyzer = { path = "../cortex-analyzer" }
 cortex-core = { path = "../cortex-core" }
 cortex-graph = { path = "../cortex-graph" }
@@ -21,15 +28,14 @@ cortex-watcher = { path = "../cortex-watcher" }
 dialoguer.workspace = true
 indicatif.workspace = true
 owo-colors.workspace = true
-reqwest.workspace = true
-rustyline = "17"
+reqwest = { workspace = true, optional = true }
+rustyline = { workspace = true, optional = true }
 serde_json.workspace = true
-serde_yaml = "0.9"
+serde_yml = { workspace = true, optional = true }
 tokio.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-cortex-a2a = { path = "../cortex-a2a" }
 futures-util = "0.3"
 httpmock = "0.7"
 tokio-tungstenite = "0.29"

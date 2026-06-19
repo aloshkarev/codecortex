@@ -14,6 +14,26 @@ It runs indexing, queries, analysis, project operations, vector workflows, and M
 - mcp: `mcp start`, `mcp tools`
 - ops: `doctor`, `config`, `jobs`, `debug`, `daemon`, `interactive`
 
+## Cargo features
+
+Default builds enable everything (`full` = `gitlab` + `interactive` + `rich-formats`):
+
+- `gitlab` — GitLab MR review (`reqwest` + rustls)
+- `interactive` — `cortex interactive` REPL (`rustyline`)
+- `rich-formats` — `--format yaml` and `--format table` (`serde_yml`, `comfy-table`)
+
+Minimal build (no optional HTTP/TLS, REPL, or rich output):
+
+```bash
+cargo build -p cortex-cli --no-default-features
+```
+
+Restore full CLI:
+
+```bash
+cargo build -p cortex-cli --features full
+```
+
 ## Scope behavior
 
 - Inside a known project: defaults to single-project scope.

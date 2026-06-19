@@ -1,4 +1,5 @@
 use crate::build_detector::{BuildDetector, ProjectConfig};
+use crate::hash::{file_hash, path_hash_watermark};
 use crate::incremental::{IndexChangePlan, IndexRunMode};
 use cortex_core::{
     CodeEdge, CodeNode, CortexError, CortexIgnoreOptions, CortexIgnoreWalker, EdgeKind, EntityKind,
@@ -638,10 +639,8 @@ impl Indexer {
 
     /// Default sled hash cache path when [`IndexConfig::hash_cache_path`] is unset.
     pub fn default_hash_cache_path() -> PathBuf {
-        dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".cortex")
-            .join("hashes.db")
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(home).join(".cortex").join("hashes.db")
     }
 
     /// Index a path without branch awareness (backward compatible)
@@ -2059,35 +2058,19 @@ pub fn collect_discoverable_source_files(
 
 #[allow(dead_code)]
 fn file_hash_watermark(files: &[IndexedFile]) -> String {
-    let mut pairs: Vec<_> = files
-        .iter()
-        .map(|file| (file.path.as_str(), file.content_hash.as_str()))
-        .collect();
-    pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
-    let mut hasher = Sha256::new();
-    for (path, hash) in pairs {
-        hasher.update(path.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(hash.as_bytes());
-        hasher.update(b"\0");
-    }
-    format!("{:x}", hasher.finalize())
+    path_hash_watermark(
+        files
+            .iter()
+            .map(|file| (file.path.as_str(), file.content_hash.as_str())),
+    )
 }
 
 fn file_hash_watermark_pairs(files: &[(String, String)]) -> String {
-    let mut pairs: Vec<_> = files
-        .iter()
-        .map(|(path, hash)| (path.as_str(), hash.as_str()))
-        .collect();
-    pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
-    let mut hasher = Sha256::new();
-    for (path, hash) in pairs {
-        hasher.update(path.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(hash.as_bytes());
-        hasher.update(b"\0");
-    }
-    format!("{:x}", hasher.finalize())
+    path_hash_watermark(
+        files
+            .iter()
+            .map(|(path, hash)| (path.as_str(), hash.as_str())),
+    )
 }
 
 fn worktree_hash_from_plan(plan: &IndexChangePlan, commit_hash: &str) -> String {
@@ -2146,12 +2129,6 @@ fn directory_chain(root: &Path, file_path: &Path) -> Vec<PathBuf> {
         }
     }
     chain
-}
-
-pub fn file_hash(source: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(source.as_bytes());
-    format!("{:x}", hasher.finalize())
 }
 
 #[cfg(test)]
@@ -2226,6 +2203,8 @@ mod tests {
 
     #[test]
     fn test_file_hash() {
+        use crate::hash::file_hash;
+
         let hash1 = file_hash("test content");
         let hash2 = file_hash("test content");
         let hash3 = file_hash("different content");
