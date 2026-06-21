@@ -1,0 +1,28 @@
+project_name = "python-ml"
+language_overrides = ["python"]
+
+[targets]
+cursor = true
+zed = true
+cli = true
+codex = true
+
+[activation]
+mcp_servers = ["context7", "codecortex"]
+skills = ["python-pro", "ml-pipeline", "code-reviewer"]
+agents = ["code-reviewer"]
+
+[project_profile]
+enabled = true
+description = "Python ML profile with experimentation and productionization loops."
+structure = ["ml", "pipeline", "notebooks"]
+tasks = ["analysis", "experimentation", "code_review"]
+language_hints = ["python"]
+
+[memory_bank]
+enabled = true
+path = ".cursor/rules/init_memory_bank.mdc"
+preserve_overrides = true
+
+[provisioning]
+strategy = "copy"

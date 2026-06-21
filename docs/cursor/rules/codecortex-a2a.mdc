@@ -34,3 +34,7 @@ listen = "127.0.0.1:3001"
 ```
 
 See [docs/A2A.md](docs/A2A.md) and `codecortex://guide/a2a` after MCP connect.
+
+## Structured M2M for delegations
+Spawn and send_message auto-generate structured form (builder) by default.
+Inside A2A: use `build_structured_a2a_prompt` + parse in runners. Assert `rationale` and strict JSON in get_task artifacts.

@@ -1,0 +1,30 @@
+{
+  "defaults": [
+    "code-reviewer",
+    "tdd-workflow",
+    "search-first"
+  ],
+  "by_language": {
+    "c": ["c-pro", "c-debugger", "c-reviewer"],
+    "cpp": ["cpp-pro", "cpp-debugger", "cpp-reviewer"],
+    "rust": ["rust-engineer", "rust-debugger", "rust-reviewer"],
+    "go": ["golang-pro", "golang-debugger", "golang-reviewer"],
+    "python": ["python-pro", "python-debugger", "python-reviewer"],
+    "typescript": ["typescript-pro", "typescript-debugger", "typescript-reviewer"]
+  },
+  "by_task": {
+    "security": ["security-reviewer"],
+    "incident_response": ["sre-engineer", "monitoring-expert", "search-first"],
+    "impact_analysis": ["staff-impact-analysis", "codecortex", "search-first"],
+    "migration": ["staff-impact-analysis", "search-first"],
+    "performance": ["monitoring-expert"],
+    "mcp_policy_sync": ["mcp-developer", "security-reviewer", "codecortex", "search-first"],
+    "feature_delivery": ["feature-forge", "test-master", "code-reviewer", "tdd-workflow"]
+  },
+  "aliases": {
+    "rust-coder": "rust-engineer",
+    "prompt-engineer": "prompt-engineering",
+    "tdd": "tdd-workflow",
+    "search": "search-first"
+  }
+}

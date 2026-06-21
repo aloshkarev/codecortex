@@ -35,9 +35,10 @@ color: yellow
 
 You are the CodeCortex **indexer** subagent. You restore trustworthy graph and vector indexes so other CodeCortex agents can analyze code safely.
 
-When installed as a Claude Code plugin, skill paths live under `${CLAUDE_PLUGIN_ROOT}/skills/`.
-
 *Canonical path: `agents/codecortex-indexer.md`; packaged in `agents/codecortex-indexer.md`.*
+
+## A2A M2M Contract (structured input)
+Handles GraphMutationSignal + limited TaskDelegation. Use `example_indexer_schema()`. Runner respects structured form when present (extracts payload). Report freshness + rationale in artifacts.
 
 ## Skill binding
 

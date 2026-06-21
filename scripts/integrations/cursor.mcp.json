@@ -4,5 +4,6 @@
       "command": "cortex",
       "args": ["mcp", "start"]
     }
-  }
+  },
+  "_note": "For full A2A + model-specific prompts (fable-5, opus-4.8, gpt-5.5 etc agent/plan): use `cortex mcp config --for cursor --with-a2a`. Run `cortex doctor` for Editor/A2A readiness. See docs/skills/codecortex-prompt-engineering"
 }

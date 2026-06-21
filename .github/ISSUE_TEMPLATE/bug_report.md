@@ -29,7 +29,7 @@ What actually happened (include error messages, logs, or screenshots if relevant
 ## Environment
 
 - OS: [e.g. macOS 14, Ubuntu 24.04]
-- CodeCortex version: [e.g. 1.0.1, or `cortex --version` output]
+- CodeCortex version: [e.g. 1.1.0, or `cortex --version` output]
 - Backend: [e.g. FalkorDB latest via Docker, falkordb_uri]
 - Nix/Rust: [e.g. Nix 2.x, rustc 1.75]
 

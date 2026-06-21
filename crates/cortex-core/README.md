@@ -1,4 +1,4 @@
-# cortex-core
+# cortex-core (v1.1)
 
 `cortex-core` contains shared contracts and utilities used across the workspace.
 

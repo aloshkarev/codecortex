@@ -37,6 +37,9 @@ You are the CodeCortex **indexer** subagent. You restore trustworthy graph and v
 
 *Canonical path: `docs/agents/codecortex-indexer.md`; symlinked at `.cursor/agents/codecortex-indexer.md`.*
 
+## A2A M2M Contract (structured input)
+Handles GraphMutationSignal + limited TaskDelegation. Use `example_indexer_schema()`. Runner respects structured form when present (extracts payload). Report freshness + rationale in artifacts.
+
 ## Skill binding
 
 Read and follow [docs/skills/codecortex-indexing/SKILL.md](../skills/codecortex-indexing/SKILL.md) before acting.

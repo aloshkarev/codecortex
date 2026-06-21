@@ -134,6 +134,7 @@ Workflow loop:
 5. Hub records `FinalResult`; host polls **`cortex_a2a_spawn_session`** only.
 
 MCP entry (`cortex_a2a_spawn_session` with `workflow: "pr_review"`). Same poll/subscribe tools as consensus review.
+Delegations inside the hub use the structured M2M builder contract (YAML + schema). Poll artifacts for `rationale` + strict outputs. See codecortex skill + A2A docs.
 
 ```json
 {

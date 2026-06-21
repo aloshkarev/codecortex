@@ -105,6 +105,9 @@ pub struct SpawnSessionResponse {
     pub suggested_next_tools: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact_count: Option<usize>,
+    /// Smarter: rationale from hub for choosing this spawn/workflow (A2A orchestration intelligence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
 }
 
 /// Shared A2A orchestration hub (in-process bus + task store + role gateway).
@@ -363,6 +366,42 @@ impl A2aHub {
         for delegation in delegations {
             self.append_cooperation_artifact(&task_id, delegation, true);
         }
+
+        // Smarter A2A: create initial planning artifact with rationale on spawn.
+        // This makes the hub provide "why this workflow / what to expect" immediately to the host.
+        let initial_rationale = format!(
+            "A2A hub selected workflow '{}' for the given task. This enables sub-agent collaboration via blackboard, isolation from host context, and automatic handoff of suggested_next_tools + intelligence packs back to the MCP host. Prefer this for multi-step, review, or high-risk work.",
+            req.workflow
+        );
+        let initial_plan = CooperationArtifact {
+            artifact_kind: "planning".to_string(),
+            artifact_id: format!("{}/planning/initial", task_id),
+            name: Some("a2a_smart_initial_plan".to_string()),
+            description: Some(
+                "Lightweight planning rationale and initial scope from A2A hub".to_string(),
+            ),
+            data: json!({
+                "workflow": req.workflow,
+                "task": req.task,
+                "include_paths": req.include_paths,
+                "budget_tokens": req.budget_tokens,
+            }),
+            mcp_tool_id: None,
+            freshness: "unknown".to_string(),
+            suggested_next_tools: spawn_tool_hints(&req.workflow),
+            budget_tokens: Some(req.budget_tokens),
+            estimated_tokens: None,
+            source_policy: None,
+            capsule_uri: None,
+            agent_card_url: None,
+            role: None,
+            scope: None,
+            extensions: vec![crate::cooperation::EXTENSION_INTELLIGENCE_COOPERATION.to_string()],
+            rationale: Some(initial_rationale),
+            confidence: Some("medium".to_string()),
+        };
+        self.append_cooperation_artifact(&task_id, initial_plan, true);
+
         self.emit_task_wire(&task_id);
 
         let hub = self.clone_for_spawn();
@@ -381,6 +420,10 @@ impl A2aHub {
             }
         });
 
+        let hub_rationale = Some(format!(
+            "A2A hub spawned {} workflow. Smarter default: host should follow suggested_next_tools from artifacts; sub-agents collaborate on blackboard. Rationale: complex tasks benefit from isolation and multi-role orchestration.",
+            req.workflow
+        ));
         Ok(SpawnSessionResponse {
             task_id: task_id.to_string(),
             context_id: context_id.to_string(),
@@ -392,6 +435,7 @@ impl A2aHub {
             warnings: Vec::new(),
             suggested_next_tools: spawn_tool_hints(&req.workflow),
             artifact_count: Some(0),
+            rationale: hub_rationale,
         })
     }
 
@@ -408,6 +452,9 @@ impl A2aHub {
                 resp.status = Some(format!("{:?}", wire.status.state).to_lowercase());
                 resp.result = primary_workflow_artifact(&wire.artifacts);
                 resp.artifact_count = Some(wire.artifacts.len());
+                if resp.rationale.is_none() {
+                    resp.rationale = Some("Completed workflow; see artifacts for detailed intelligence and next steps.".to_string());
+                }
                 if let Some(tools) = resp
                     .result
                     .as_ref()
@@ -729,7 +776,24 @@ impl A2aHub {
                 AgentRole::PatchPlanner,
                 if round == 0 {
                     A2aPayload::TaskDelegation {
-                        task_description: req.task.clone(),
+                        task_description: crate::services::build_structured_a2a_prompt(
+                            &task_id.to_string(),
+                            "patch_planner_v2",
+                            &[
+                                "PARSE <input_payload> for the edit request and scope.",
+                                "DETERMINE required symbols using capsule.",
+                                "PLAN minimal edit steps.",
+                                "EVALUATE risks and suggest tests.",
+                            ],
+                            &[
+                                "NO_CONVERSATIONAL_PADDING",
+                                "OUTPUT_ONLY_VALID_JSON_PER_SCHEMA",
+                                "IF data missing SET to null. DO NOT GUESS OR APOLOGIZE.",
+                                "MAINTAIN_ORIGINAL_DATA_TYPES",
+                            ],
+                            crate::services::example_patch_plan_schema(),
+                            &format!("task: {}\nscope: {:?}", req.task, req.include_paths),
+                        ),
                         context_capsule_uri: format!("codecortex://session/{session_id}/capsule"),
                     }
                 } else {
@@ -911,12 +975,33 @@ impl A2aHub {
             .get_api_contract(ctx.target_path().as_str(), req.budget_tokens.min(4000))
             .await?;
 
+        // Structured A2A M2M per contract (builder + YAML+XML + 5 principles)
         let planner_env = A2aEnvelope::new(
             context_id,
             AgentRole::Gateway,
             AgentRole::PatchPlanner,
             A2aPayload::TaskDelegation {
-                task_description: req.task.clone(),
+                task_description: crate::services::build_structured_a2a_prompt(
+                    &task_id.to_string(),
+                    "patch_planner",
+                    &[
+                        "PARSE <input_payload> for the edit request and scope.",
+                        "DETERMINE required symbols and contracts from capsule.",
+                        "PLAN minimal edit steps within budget.",
+                        "EVALUATE risks and suggest tests.",
+                    ],
+                    &[
+                        "NO_CONVERSATIONAL_PADDING",
+                        "OUTPUT_ONLY_VALID_JSON_PER_SCHEMA",
+                        "IF data missing SET to null. DO NOT GUESS OR APOLOGIZE.",
+                        "MAINTAIN_ORIGINAL_DATA_TYPES",
+                    ],
+                    crate::services::example_patch_plan_schema(),
+                    &format!(
+                        "task: {}\ninclude_paths: {:?}\ncapsule: {}",
+                        req.task, req.include_paths, capsule.capsule_uri
+                    ),
+                ),
                 context_capsule_uri: capsule.capsule_uri.clone(),
             },
         )
@@ -1043,12 +1128,33 @@ impl A2aHub {
             None
         };
 
+        // Structured A2A M2M per contract (builder + YAML+XML + 5 principles)
         let reviewer_env = A2aEnvelope::new(
             context_id,
             AgentRole::Gateway,
             AgentRole::PrReviewer,
             A2aPayload::TaskDelegation {
-                task_description: req.task.clone(),
+                task_description: crate::services::build_structured_a2a_prompt(
+                    &task_id.to_string(),
+                    "pr_reviewer",
+                    &[
+                        "PARSE <input_payload> for the PR review task.",
+                        "USE get_delta_context + get_impact_graph from capsule.",
+                        "EVALUATE blast radius and cycle risks.",
+                        "DETERMINE accept/reject with rationale.",
+                    ],
+                    &[
+                        "NO_CONVERSATIONAL_PADDING",
+                        "OUTPUT_ONLY_VALID_JSON_PER_SCHEMA",
+                        "IF data missing SET to null.",
+                        "MAINTAIN_ORIGINAL_DATA_TYPES",
+                    ],
+                    crate::services::example_pr_reviewer_schema(),
+                    &format!(
+                        "task: {}\ninclude: {:?}\nsource: {:?} target: {:?}",
+                        req.task, req.include_paths, req.source_branch, req.target_branch
+                    ),
+                ),
                 context_capsule_uri: capsule.capsule_uri.clone(),
             },
         )

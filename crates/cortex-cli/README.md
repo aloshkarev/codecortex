@@ -1,8 +1,8 @@
-# cortex-cli
+# cortex-cli (v1.1)
 
 `cortex-cli` is the main command-line interface for CodeCortex.
 
-It runs indexing, queries, analysis, project operations, vector workflows, and MCP server startup.
+It runs indexing, queries, analysis, project operations, vector workflows, and MCP server startup. Includes `cortex workspace bootstrap` (and `mcp config`) for profile-driven autoconfig (get_project_profile + shared recommended_activation from catalogs for .ai-sync + guidance + pack). Preflights and get_patch_context emphasized for quality.
 
 ## Command areas
 

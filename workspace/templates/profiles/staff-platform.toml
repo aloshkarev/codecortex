@@ -1,0 +1,28 @@
+project_name = "staff-platform"
+language_overrides = ["rust", "go", "python"]
+
+[targets]
+cursor = true
+zed = true
+cli = true
+codex = true
+
+[activation]
+mcp_servers = ["context7", "docker_mcp", "codecortex"]
+skills = ["staff-impact-analysis", "security-reviewer", "code-reviewer"]
+agents = ["code-reviewer", "rust-code-reviewer", "rust-code-debugger"]
+
+[project_profile]
+enabled = true
+description = "Staff-level platform profile for multi-language operational systems."
+structure = ["platform", "services", "shared-infra"]
+tasks = ["impact_analysis", "migration", "incident_response"]
+language_hints = ["rust", "go", "python", "typescript"]
+
+[memory_bank]
+enabled = true
+path = ".cursor/rules/init_memory_bank.mdc"
+preserve_overrides = true
+
+[provisioning]
+strategy = "hybrid"

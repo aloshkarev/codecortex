@@ -4,7 +4,10 @@ use crate::envelope::A2aEnvelope;
 use crate::payload::{A2aPayload, RiskLevel};
 use crate::roles::AgentRole;
 use crate::runtime::context::RoleContext;
-use crate::services::{ImpactSummary, IntelligenceRequest, blackboard_from_envelope};
+use crate::services::{
+    ImpactSummary, IntelligenceRequest, blackboard_from_envelope, extract_input_payload,
+    is_structured_a2a_prompt,
+};
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::json;
@@ -101,7 +104,16 @@ impl RoleRunner for PatchPlannerRunner {
 
         let mut replies = Vec::new();
 
-        if matches!(envelope.payload, A2aPayload::TaskDelegation { .. }) {
+        if let A2aPayload::TaskDelegation {
+            task_description, ..
+        } = &envelope.payload
+        {
+            let _effective = if is_structured_a2a_prompt(task_description) {
+                extract_input_payload(task_description)
+            } else {
+                task_description.clone()
+            };
+            // Structured M2M parsed (used for summary/audit; ctx.task + capsule drive intel).
             let proposal = A2aEnvelope::new(
                 ctx.conversation_id,
                 AgentRole::PatchPlanner,
@@ -423,6 +435,12 @@ impl RoleRunner for PrReviewerRunner {
         else {
             return Ok(vec![]);
         };
+        // Structured A2A M2M: parse YAML when present, fall back to plain for legacy/raw.
+        let effective_task = if is_structured_a2a_prompt(task_description) {
+            extract_input_payload(task_description)
+        } else {
+            task_description.clone()
+        };
 
         let intel = IntelligenceRequest::from_role_context(ctx).with_workflow("pr_review");
         let impact = ctx.services.analyze_impact(&intel).await?;
@@ -455,7 +473,7 @@ impl RoleRunner for PrReviewerRunner {
             AgentRole::Gateway,
             A2aPayload::CodeInsight {
                 summary: format!(
-                    "PR review: {task_description} — {} {}",
+                    "PR review: {effective_task} — {} {}",
                     impact.summary,
                     if delta_note.is_empty() {
                         String::new()

@@ -60,6 +60,12 @@ pub struct CooperationArtifact {
     pub scope: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<String>,
+    /// Smarter metadata: why this artifact / role / step was chosen (for host agents and blackboard).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    /// Optional confidence or priority for this step (0-1 or low/med/high).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<String>,
 }
 
 impl CooperationArtifact {
@@ -102,6 +108,11 @@ impl CooperationArtifact {
             role: None,
             scope: None,
             extensions: vec![EXTENSION_INTELLIGENCE_COOPERATION.to_string()],
+            rationale: Some(format!(
+                "Intelligence from MCP tool {} for current workflow step",
+                mcp_tool_id
+            )),
+            confidence: Some("high".to_string()),
         }
     }
 
@@ -139,6 +150,11 @@ impl CooperationArtifact {
             role: Some(role.to_string()),
             scope: Some(scope),
             extensions: vec![EXTENSION_INTELLIGENCE_COOPERATION.to_string()],
+            rationale: Some(format!(
+                "Tool delegation to role {} (A2A external or in-process)",
+                role
+            )),
+            confidence: Some("medium".to_string()),
         }
     }
 
@@ -189,6 +205,11 @@ impl CooperationArtifact {
             role: None,
             scope: None,
             extensions: vec![EXTENSION_INTELLIGENCE_COOPERATION.to_string()],
+            rationale: Some(format!(
+                "Final result of {} workflow with suggested follow-ups",
+                workflow
+            )),
+            confidence: Some("high".to_string()),
         }
     }
 
@@ -224,6 +245,8 @@ impl CooperationArtifact {
                 "agentCardUrl": self.agent_card_url,
                 "role": self.role,
                 "scope": self.scope,
+                "rationale": self.rationale,
+                "confidence": self.confidence,
             })),
             extensions: if self.extensions.is_empty() {
                 vec![EXTENSION_INTELLIGENCE_COOPERATION.to_string()]
@@ -253,6 +276,8 @@ fn legacy_from_value(v: &Value) -> CooperationArtifact {
             .get("mcp_tool_id")
             .and_then(Value::as_str)
             .map(str::to_string),
+        rationale: Some("legacy artifact".to_string()),
+        confidence: None,
         freshness: v
             .get("freshness")
             .and_then(Value::as_str)

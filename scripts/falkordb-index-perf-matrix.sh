@@ -25,7 +25,7 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
-cargo build -p cortex-cli --manifest-path "$ROOT/Cargo.toml" >/dev/null
+CARGO_INCREMENTAL=0 cargo build -p cortex-cli --manifest-path "$ROOT/Cargo.toml" >/dev/null
 CLI="$ROOT/target/debug/cortex-cli"
 [[ -x "$CLI" ]] || CLI="$ROOT/target/release/cortex-cli"
 
@@ -48,10 +48,10 @@ write_config() {
   local source_cap="$3"
   local pool="${4:-1}"
   cat >"$WORK_HOME/.cortex/config.toml" <<EOF
-backend_type = "falkordb"
 falkordb_uri = "$uri"
 falkordb_password = ""
 falkordb_graph = "codecortex_perf"
+indexing_profile = "highspeed"
 max_batch_size = $batch
 falkordb_unwind_batch_max = $batch
 falkordb_write_pool_size = $pool

@@ -1,0 +1,13 @@
+[required_files]
+paths = [
+  "mcp/servers.toml",
+  "mcp/policies.toml",
+  "instructions/global/security.md",
+  "skills/README.md"
+]
+
+[recommended_mcp]
+servers = ["codecortex"]
+
+[drift]
+fail_on_drift = true

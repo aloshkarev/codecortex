@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "codecortex": {
+      "command": "cortex",
+      "args": ["mcp", "start"]
+    }
+  },
+  "_note": "Grok Build / Grok CLI auto-discovers MCP + .grok/ + root AGENTS.md. Install uses Grok-specific hook variants. `cortex mcp config --for grok --with-a2a`; run grok/install.sh for AGENTS.md + .grok/hooks/plugins/skills import. Extra detection in doctor."
+}

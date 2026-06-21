@@ -94,6 +94,18 @@
       ]
     },
     {
+      "tool": "recommend_tools",
+      "profile": ["pr", "nightly"],
+      "tier": "none",
+      "description_claim": "Smart routing surfaces complexity + M2M A2A contract for complex tasks",
+      "args": {
+        "task": "complex multi-role consensus review of high blast radius change"
+      },
+      "assertions": [
+        {"type": "not_error"}
+      ]
+    },
+    {
       "tool": "get_tool_guidance",
       "profile": [
         "pr",
@@ -115,6 +127,50 @@
       ],
       "description_keywords": [
         "guidance"
+      ]
+    },
+    {
+      "tool": "tools_search",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "none",
+      "description_claim": "Searches tool names for discovery",
+      "args": {
+        "query": "vector"
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "search"
+      ]
+    },
+    {
+      "tool": "tool_profile",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "none",
+      "description_claim": "Reports lazy tool counts",
+      "args": {},
+      "assertions": [
+        {
+          "type": "not_error"
+        },
+        {
+          "type": "exists",
+          "path": "data/total_count"
+        }
+      ],
+      "description_keywords": [
+        "lazy",
+        "deferred",
+        "counts"
       ]
     },
     {
@@ -371,6 +427,79 @@
       ]
     },
     {
+      "tool": "analyze_code_relationships",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Finds callers of anchor symbol via graph",
+      "args": {
+        "query_type": "find_callers",
+        "target": "tool_names",
+        "include_paths": [
+          "crates/cortex-mcp"
+        ]
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "callers"
+      ]
+    },
+    {
+      "tool": "analyze_code_relationships",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Finds callees via graph relationship tool",
+      "args": {
+        "query_type": "find_callees",
+        "target": "tool_names",
+        "include_paths": [
+          "crates/cortex-mcp"
+        ]
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "callees"
+      ]
+    },
+    {
+      "tool": "analyze_code_relationships",
+      "profile": [
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Call chain relationship query",
+      "args": {
+        "query_type": "call_chain",
+        "target": "find_code",
+        "target2": "tool_names",
+        "include_paths": [
+          "crates/cortex-mcp"
+        ]
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "chain"
+      ],
+      "allow_status": ["partial"]
+    },
+    {
       "tool": "search_logic_flow",
       "profile": [
         "pr",
@@ -459,6 +588,26 @@
       ],
       "description_keywords": [
         "dead"
+      ]
+    },
+    {
+      "tool": "find_clones",
+      "profile": [
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Finds code clones using SIMILAR_TO edges",
+      "args": {
+        "repo_path": "${REPO}"
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "clones",
+        "duplicate"
       ]
     },
     {
@@ -873,6 +1022,14 @@
           "type": "gte",
           "path": "data/repository_documents",
           "min": 1
+        },
+        {
+          "type": "exists",
+          "path": "data/embedding_dimension"
+        },
+        {
+          "type": "exists",
+          "path": "data/embedder"
         }
       ]
     },
@@ -1160,7 +1317,16 @@
         {
           "type": "exists",
           "path": "suggested_next_tools"
+        },
+        {
+          "type": "exists",
+          "path": "rationale"
         }
+      ],
+      "description_keywords": [
+        "smart_trace",
+        "rationale",
+        "structured_a2a"
       ]
     },
     {
@@ -1610,9 +1776,14 @@
         "nightly"
       ],
       "tier": "none",
-      "description_claim": "Requires live task_id; artifacts should expose metadata.mcpToolId or task.metadata.extensionUri",
+      "description_claim": "Requires live task_id; artifacts should expose metadata.mcpToolId or task.metadata.extensionUri. Smart trace: look for rationale + strict JSON in artifacts/FinalResult.",
       "args": {},
-      "assertions": [],
+      "assertions": [
+        {
+          "type": "exists",
+          "path": "task_id"
+        }
+      ],
       "skip": "a2a_chain"
     },
     {

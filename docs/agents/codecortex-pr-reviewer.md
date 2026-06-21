@@ -76,6 +76,9 @@ Use **user-codecortex** for structural review. Shell may be used only for `git` 
 
 - `TaskDelegation` with `context_capsule_uri` from `get_patch_context` / delta packs.
 
+## A2A M2M Contract (structured input)
+Uses builder + `example_pr_reviewer_schema()`. Runner extracts input; responses are strict (summary + accept flag). Hub adds rationale. See full contract in agents/README.md.
+
 ## A2A capabilities (outgoing)
 
 - `CodeInsight` with PR review summary, blast-radius risk, and suggested merge action.

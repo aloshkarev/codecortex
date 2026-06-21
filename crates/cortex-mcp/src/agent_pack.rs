@@ -3,6 +3,7 @@
 //! Copies or symlinks skills, subagents, hooks, rules, and MCP JSON from a packaged
 //! layout (`plugin/codecortex`) into a target repository.
 
+use cortex_core::ProjectProfile;
 use serde::Serialize;
 use serde_json::json;
 use std::fs;
@@ -37,6 +38,10 @@ pub struct AgentPackInstallOptions {
     pub install_mcp: bool,
     pub install_cursor_mcp: bool,
     pub mcp_command: String,
+    /// Optional profile from index used to customize selection/guidance (future: selective copy).
+    pub profile: Option<ProjectProfile>,
+    /// Target platforms (e.g. ["cursor", "grok"]). Used to decide which guidance files to render.
+    pub targets: Option<Vec<String>>,
 }
 
 impl AgentPackInstallOptions {
@@ -53,6 +58,8 @@ impl AgentPackInstallOptions {
             install_mcp: true,
             install_cursor_mcp: true,
             mcp_command: default_mcp_command(),
+            profile: None,
+            targets: None,
         }
     }
 }
@@ -444,6 +451,368 @@ fn write_mcp_file(
     Ok(())
 }
 
+fn render_project_guidance(
+    opts: &AgentPackInstallOptions,
+    result: &mut AgentPackInstallResult,
+) -> io::Result<()> {
+    let Some(prof) = &opts.profile else {
+        return Ok(());
+    };
+
+    let repo = prof.repository.as_deref().unwrap_or(".");
+    let primary = prof.primary_language.as_deref().unwrap_or("unknown");
+    let structure = &prof.structure;
+    let signals = if prof.signals.is_empty() {
+        "none".to_string()
+    } else {
+        prof.signals.join(", ")
+    };
+    let tops = if prof.top_modules.is_empty() {
+        "n/a".to_string()
+    } else {
+        prof.top_modules.join(", ")
+    };
+    let frameworks = if prof.frameworks.is_empty() {
+        "none detected".to_string()
+    } else {
+        prof.frameworks.join(", ")
+    };
+    let crate_info = prof
+        .crate_count
+        .map(|c| format!(" ({} crates)", c))
+        .unwrap_or_default();
+
+    // Cursor version (.mdc with frontmatter)
+    let do_cursor = opts
+        .targets
+        .as_ref()
+        .map_or(true, |t| t.iter().any(|x| x == "cursor" || x == "all"));
+    if do_cursor {
+        let dest = opts.repo_path.join(".cursor/rules/codecortex-project.mdc");
+
+        if dest.exists() && !should_replace(&dest, opts.overwrite, opts.non_interactive) {
+            result.skipped.push(dest.display().to_string());
+        } else {
+            if dest.exists() {
+                backup_file(&dest, &mut result.backed_up)?;
+                let _ = fs::remove_file(&dest);
+            }
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+
+            let body = format!(
+                r#"---
+description: Auto-generated from CodeCortex index profile for this project (managed-by: codecortex-auto). Re-bootstrap after re-index to refresh.
+alwaysApply: true
+---
+# CodeCortex — Project Profile Guidance ({repo})
+
+**Derived profile (from live graph index):**
+- Primary language: {primary}
+- Structure: {structure}{crate_info}
+- Key frameworks: {frameworks}
+- Signals: {signals}
+- Top modules/crates: {tops}
+
+## Discover → Act → Verify (tailored for *this* project)
+1. **Discover** — `check_health`, `index_status`, `get_project_profile`, `recommend_tools`
+2. **Act** — `get_patch_context` before edits; `get_impact_graph` on symbols from {tops}
+3. **Verify** — always inspect response `freshness`; re-index if not fresh.
+
+## Recommended tools for this profile
+- Impact analysis: `get_impact_graph` (focus top modules)
+- Pre-edit: `get_patch_context` + `get_api_contract`
+- Branch review: `get_delta_context`
+- Multi-step: `cortex_a2a_spawn_session` (with structured M2M)
+- Routing: `recommend_tools`
+
+**Guardrails**
+- Respect `freshness` (stale/unknown/partial) before blast-radius or safety claims.
+- Always pass `include_paths` / `budget_tokens`.
+- Scope to the modules listed above.
+
+Generated during `workspace_setup` / `manage_codecortex(bootstrap)`. Re-run `cortex index` then bootstrap for updated guidance.
+"#
+            );
+
+            fs::write(&dest, body)?;
+            result.installed.push(dest.display().to_string());
+        }
+    }
+
+    // Grok version (plain markdown under .grok/ - Grok auto-discovers .grok/ contents)
+    let do_grok = opts
+        .targets
+        .as_ref()
+        .map_or(true, |t| t.iter().any(|x| x == "grok" || x == "all"));
+    if do_grok {
+        let grok_dest = opts.repo_path.join(".grok/project-guidance.md");
+
+        if grok_dest.exists() && !should_replace(&grok_dest, opts.overwrite, opts.non_interactive) {
+            result.skipped.push(grok_dest.display().to_string());
+        } else {
+            if grok_dest.exists() {
+                backup_file(&grok_dest, &mut result.backed_up)?;
+                let _ = fs::remove_file(&grok_dest);
+            }
+            if let Some(parent) = grok_dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+
+            let grok_body = format!(
+                r#"# CodeCortex Project Guidance for Grok ({repo})
+
+**Auto-generated from index profile (managed-by: codecortex-auto).**
+
+Derived profile:
+- Primary: {primary}
+- Structure: {structure}{crate_info}
+- Frameworks: {frameworks}
+- Signals: {signals}
+- Top modules: {tops}
+
+## For this project use:
+- Preflight: check_health + index_status + get_project_profile
+- Edits: get_patch_context (with budget) before any non-trivial change
+- Impact: get_impact_graph focused on the top modules above
+- Reviews: get_delta_context / branch_structural_diff
+- Orchestration: cortex_a2a_spawn_session
+
+**Always:**
+- Check response freshness
+- Use include_paths scoped to your actual modules
+- Prefer recommend_tools when routing is unclear
+
+Re-bootstrap or re-index to refresh this file.
+"#
+            );
+
+            fs::write(&grok_dest, grok_body)?;
+            result.installed.push(grok_dest.display().to_string());
+        }
+    } // end if do_grok
+
+    Ok(())
+}
+
+/// Recommended activation lists (mcp servers, skills, agents) derived from
+/// ProjectProfile (langs, signals, frameworks, dep-*) plus optional loaded catalogs
+/// (by_language / by_task from workspace/* or pack indexes).
+/// Used to keep CLI `cortex workspace bootstrap` and MCP workspace_setup/manage
+/// in sync for .ai-sync.toml [activation] population.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RecommendedActivation {
+    pub mcp_servers: Vec<String>,
+    pub skills: Vec<String>,
+    pub agents: Vec<String>,
+}
+
+/// Compute recommended activation uniformly.
+/// Catalogs optional; when present prefers exact entries from by_language[primary] + by_task[sig].
+pub fn recommended_activation(
+    profile: &ProjectProfile,
+    catalogs: Option<&serde_json::Value>,
+) -> RecommendedActivation {
+    let mut act = RecommendedActivation {
+        mcp_servers: vec!["codecortex".to_string()],
+        skills: vec!["codecortex".to_string(), "codecortex-setup".to_string()],
+        agents: vec!["codecortex-analyzer".to_string()],
+    };
+
+    let primary = profile.primary_language.as_deref().unwrap_or("rust");
+
+    // Resolve catalogs (prefer explicit; else auto-discover from cwd + pack for rich by_language/by_task)
+    let cats_owned: serde_json::Value;
+    let cats = if let Some(c) = catalogs {
+        c
+    } else {
+        let mut loaded = serde_json::json!({});
+        let mut cat_candidates: Vec<String> = vec![
+            "workspace/mcp/index.json".to_string(),
+            "workspace/skills/index.json".to_string(),
+            "workspace/agents/index.json".to_string(),
+        ];
+        if let Some(pr) = resolve_agent_pack(std::path::Path::new("."), None) {
+            let pstr = pr.to_string_lossy().to_string();
+            cat_candidates.push(format!(
+                "{}/mcp/index.json",
+                pstr.replace("plugin/codecortex", "share/codecortex-agent-pack")
+            ));
+            cat_candidates.push(format!("{}/../workspace/mcp/index.json", pstr));
+        }
+        for c in &cat_candidates {
+            if let Ok(s) = std::fs::read_to_string(c) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                    if c.contains("skills") {
+                        loaded["skills"] = v;
+                    } else if c.contains("agents") {
+                        loaded["agents"] = v;
+                    } else if c.contains("mcp") {
+                        loaded["mcp"] = v;
+                    }
+                }
+            }
+        }
+        // servers for mcp guidance
+        if let Ok(raw) = std::fs::read_to_string("mcp/servers.toml") {
+            let svs: Vec<String> = raw
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .take(10)
+                .map(|s| s.trim().to_string())
+                .collect();
+            loaded["servers_toml"] = serde_json::to_value(svs).unwrap_or_default();
+        }
+        cats_owned = loaded;
+        &cats_owned
+    };
+
+    // Catalog-driven selection (by_language + by_task matches) for tech-stack aware autoconfig
+    // skills
+    if let Some(sk) = cats.get("skills").or_else(|| cats.pointer("/skills")) {
+        if let Some(by_l) = sk.get("by_language").and_then(|b| b.get(primary)) {
+            if let Some(arr) = by_l.as_array() {
+                for v in arr.iter() {
+                    if let Some(s) = v.as_str() {
+                        act.skills.push(s.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(by_t) = sk.get("by_task") {
+            for sig in &profile.signals {
+                if let Some(items) = by_t.get(sig) {
+                    if let Some(arr) = items.as_array() {
+                        for v in arr.iter() {
+                            if let Some(s) = v.as_str() {
+                                act.skills.push(s.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // defaults from catalog
+        if let Some(defs) = sk.get("defaults").and_then(|d| d.as_array()) {
+            for v in defs.iter() {
+                if let Some(s) = v.as_str() {
+                    act.skills.push(s.to_string());
+                }
+            }
+        }
+    }
+    // agents
+    if let Some(ag) = cats.get("agents").or_else(|| cats.pointer("/agents")) {
+        if let Some(by_l) = ag.get("by_language").and_then(|b| b.get(primary)) {
+            if let Some(arr) = by_l.as_array() {
+                for v in arr.iter() {
+                    if let Some(s) = v.as_str() {
+                        act.agents.push(s.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(by_t) = ag.get("by_task") {
+            for sig in &profile.signals {
+                if let Some(items) = by_t.get(sig) {
+                    if let Some(arr) = items.as_array() {
+                        for v in arr.iter() {
+                            if let Some(s) = v.as_str() {
+                                act.agents.push(s.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(defs) = ag.get("defaults").and_then(|d| d.as_array()) {
+            for v in defs.iter() {
+                if let Some(s) = v.as_str() {
+                    act.agents.push(s.to_string());
+                }
+            }
+        }
+    }
+    // mcp
+    if let Some(mc) = cats.get("mcp").or_else(|| cats.pointer("/mcp")) {
+        if let Some(by_l) = mc.get("by_language").and_then(|b| b.get(primary)) {
+            if let Some(arr) = by_l.as_array() {
+                for v in arr.iter() {
+                    if let Some(s) = v.as_str() {
+                        act.mcp_servers.push(s.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(defs) = mc.get("defaults").and_then(|d| d.as_array()) {
+            for v in defs.iter() {
+                if let Some(s) = v.as_str() {
+                    act.mcp_servers.push(s.to_string());
+                }
+            }
+        }
+    }
+
+    // Profile signals / tech stack augmentation + safe fallbacks (works without catalogs)
+    if primary == "rust" {
+        act.skills.push("rust-engineer".to_string());
+        act.skills.push("rust-debugger".to_string());
+        act.agents.push("rust-code-developer".to_string());
+        act.agents.push("rust-code-reviewer".to_string());
+    }
+    if profile
+        .signals
+        .iter()
+        .any(|s| s.contains("mcp") || s.contains("a2a"))
+    {
+        act.skills.push("mcp-developer".to_string());
+        act.skills.push("codecortex-workflows".to_string());
+        act.agents.push("codecortex-indexer".to_string());
+        act.agents.push("codecortex-patch-planner".to_string());
+        act.agents.push("codecortex-pr-reviewer".to_string());
+    }
+    if profile
+        .frameworks
+        .iter()
+        .any(|f| f.contains("web") || f.contains("axum") || f.contains("actix"))
+        || profile
+            .signals
+            .iter()
+            .any(|s| s.contains("axum") || s.contains("web"))
+    {
+        act.skills.push("web-developer".to_string());
+    }
+    for sig in &profile.signals {
+        if sig.starts_with("dep-") {
+            let d = sig.trim_start_matches("dep-");
+            if d.contains("tokio") || d.contains("async") || d.contains("futures") {
+                act.skills.push("async-developer".to_string());
+            }
+            if d.contains("clap") || d.contains("cli") {
+                act.skills.push("cli-developer".to_string());
+            }
+        }
+    }
+
+    // dedup, preserve order (small lists)
+    act.mcp_servers = dedup_preserve_order(act.mcp_servers);
+    act.skills = dedup_preserve_order(act.skills);
+    act.agents = dedup_preserve_order(act.agents);
+
+    act
+}
+
+fn dedup_preserve_order(items: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for x in items {
+        if !out.contains(&x) {
+            out.push(x);
+        }
+    }
+    out
+}
+
 /// Install the agent pack into `opts.repo_path`.
 pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInstallResult, String> {
     if !pack_layout_valid(&opts.pack_root) {
@@ -472,6 +841,22 @@ pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInst
         backed_up: Vec::new(),
         warnings: Vec::new(),
     };
+
+    // Phase 1 conditional based on profile (core always; lang-aware notes + guidance render)
+    if let Some(p) = &opts.profile {
+        if p.primary_language.as_deref() == Some("rust")
+            || p.signals
+                .iter()
+                .any(|s| s.contains("mcp") || s.contains("a2a"))
+        {
+            // Prefer full codecortex pack + project overlay for Rust/MCP/A2A projects like this one
+        } else {
+            result.warnings.push(format!(
+                "profile primary={:?} — base pack installed; consider workspace/ lang profiles for additional skills",
+                p.primary_language
+            ));
+        }
+    }
 
     if opts.install_skills {
         install_skills_dir(
@@ -553,6 +938,14 @@ pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInst
         .map_err(|e| e.to_string())?;
     }
 
+    // Phase 1: profile-driven autoconfig — render tailored project guidance rule
+    // (conditional on profile presence; always core pack + project-specific overlay)
+    if let Err(e) = render_project_guidance(&opts, &mut result) {
+        result
+            .warnings
+            .push(format!("project guidance render: {e}"));
+    }
+
     Ok(result)
 }
 
@@ -630,5 +1023,49 @@ mod tests {
             std::env::remove_var("CORTEX_AGENT_PACK");
         }
         assert_eq!(resolved, Some(pack_dir.path().to_path_buf()));
+    }
+
+    #[test]
+    fn profile_triggers_project_guidance_render() {
+        let pack_dir = TempDir::new().unwrap();
+        let repo_dir = TempDir::new().unwrap();
+        minimal_pack(pack_dir.path());
+
+        let mut opts = AgentPackInstallOptions::for_repo(repo_dir.path(), pack_dir.path());
+        opts.profile = Some(cortex_core::ProjectProfile {
+            repository: Some("/tmp/test".into()),
+            primary_language: Some("rust".into()),
+            structure: "monorepo".into(),
+            signals: vec!["mcp".into(), "a2a".into()],
+            top_modules: vec!["cortex-mcp".into()],
+            ..Default::default()
+        });
+
+        let result = install_agent_pack(opts).expect("install");
+        // Guidance files for both Cursor and Grok should be installed when profile present
+        assert!(
+            result
+                .installed
+                .iter()
+                .any(|p| p.contains("codecortex-project.mdc"))
+        );
+        assert!(
+            result
+                .installed
+                .iter()
+                .any(|p| p.contains(".grok/project-guidance.md"))
+        );
+
+        let cursor_guidance =
+            fs::read_to_string(repo_dir.path().join(".cursor/rules/codecortex-project.mdc"))
+                .unwrap();
+        assert!(cursor_guidance.contains("Primary language: rust"));
+        assert!(cursor_guidance.contains("get_impact_graph"));
+        assert!(cursor_guidance.contains("managed-by: codecortex-auto"));
+
+        let grok_guidance =
+            fs::read_to_string(repo_dir.path().join(".grok/project-guidance.md")).unwrap();
+        assert!(grok_guidance.contains("Primary: rust"));
+        assert!(grok_guidance.contains("get_patch_context"));
     }
 }

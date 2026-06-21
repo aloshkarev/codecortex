@@ -1,0 +1,31 @@
+{
+  "defaults": [
+    "code-reviewer",
+    "planner"
+  ],
+  "by_language": {
+    "c": ["c-code-developer", "c-code-debugger", "c-code-reviewer"],
+    "cpp": ["cpp-code-developer", "cpp-code-debugger", "cpp-code-reviewer"],
+    "rust": ["rust-code-developer", "rust-code-debugger", "rust-code-reviewer"],
+    "go": ["golang-code-developer", "golang-code-debugger", "golang-code-reviewer"],
+    "python": ["python-code-developer", "python-code-debugger", "python-code-reviewer"],
+    "typescript": ["typescript-code-developer", "typescript-code-debugger", "typescript-code-reviewer"]
+  },
+  "by_task": {
+    "security": ["code-reviewer"],
+    "incident_response": ["system-architecture-debugger", "devops-optimizer", "build-error-resolver"],
+    "debug": ["build-error-resolver"],
+    "impact_analysis": ["staff-engineering-analyzer"],
+    "migration": ["techlead-reviewer", "architect"],
+    "performance": ["system-architecture-reviewer", "refactor-cleaner"],
+    "mcp_policy_sync": ["devops-optimizer", "system-architecture-debugger", "techlead-reviewer"],
+    "feature_delivery": ["planner", "architect", "code-reviewer", "system-architecture-designer", "techlead-reviewer", "refactor-cleaner"]
+  },
+  "aliases": {
+    "techlead-review": "techlead-reviewer",
+    "staff-impact-analysis": "staff-engineering-analyzer",
+    "architecture-reviewer": "system-architecture-reviewer",
+    "architecture-designer": "system-architecture-designer",
+    "architecture-debugger": "system-architecture-debugger"
+  }
+}

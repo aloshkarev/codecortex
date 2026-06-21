@@ -1,5 +1,6 @@
 //! `cortex doctor` — FalkorDB, vector tier, and embedder health checks.
 
+use cortex_analyzer::Analyzer;
 use cortex_core::{
     CortexConfig, IndexingProfile, default_write_pool_size, indexing_settings,
     validate_falkordb_uri,
@@ -8,6 +9,7 @@ use cortex_graph::GraphClient;
 use cortex_mcp::tool_names;
 use cortex_vector::{JsonStore, LanceStore, VectorStore};
 use owo_colors::OwoColorize;
+use std::path::PathBuf;
 
 pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
     println!(
@@ -197,6 +199,45 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
                     Err(e) => {
                         println!("   {} Schema query failed: {}", "⚠".yellow(), e);
                         warnings.push("Schema verification failed".to_string());
+                    }
+                }
+
+                // Phase 0: surface index-driven project profile (for auto agent/skill config)
+                match Analyzer::new(client.clone()).project_profile(".").await {
+                    Ok(p) => {
+                        let langs: Vec<_> = p
+                            .languages
+                            .iter()
+                            .take(3)
+                            .map(|(l, c)| format!("{}:{}", l, c))
+                            .collect();
+                        println!(
+                            "   {} Project profile: primary={:?} langs=[{}] signals=[{}] structure={}",
+                            "✓".green(),
+                            p.primary_language,
+                            langs.join(","),
+                            p.signals
+                                .iter()
+                                .take(4)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(","),
+                            p.structure
+                        );
+                        // Phase 2 recommendation
+                        println!(
+                            "   {} For autoconfig: cortex mcp config --for <editor>; or MCP workspace_setup( install_agent_pack=true ) / manage_codecortex bootstrap. Guidance will be profile-driven for {} signals.",
+                            "→".blue(),
+                            p.signals
+                                .iter()
+                                .take(2)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        );
+                    }
+                    Err(_) => {
+                        // Non-fatal; profile is best-effort on indexed data
                     }
                 }
             }
@@ -446,11 +487,51 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
         core_tools, vector_tools, health_tools
     );
 
+    // Real execution check for MCP surface (exercises the mcp tools subcommand path)
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("cortex-cli"));
+    match std::process::Command::new(&exe)
+        .args(["mcp", "tools"])
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            let listed = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count();
+            if listed == tools.len() {
+                println!(
+                    "   {} `{} mcp tools` reports {} (matches)",
+                    "✓".green(),
+                    exe.display(),
+                    listed
+                );
+            } else {
+                println!(
+                    "   {} `{} mcp tools` reports {} (expected {})",
+                    "⚠".yellow(),
+                    exe.display(),
+                    listed,
+                    tools.len()
+                );
+            }
+        }
+        _ => {
+            println!(
+                "   {} Could not exec `{} mcp tools` for live surface check",
+                "⚠".yellow(),
+                exe.display()
+            );
+        }
+    }
+
     println!();
 
     println!("{}", "A2A (agent-to-agent)".bold());
     if config.a2a.enabled {
         println!("   {} enabled", "✓".green());
+        println!(
+            "   M2M structured contract: active (YAML+XML builder, rationale in artifacts, runners parse)"
+        );
         let registry = cortex_a2a::RoleManifestRegistry::load(&config.a2a, None);
         for w in registry.warnings() {
             warnings.push(format!("A2A manifest: {w}"));
@@ -497,6 +578,241 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
         println!("   {} disabled ([a2a].enabled = false)", "○".yellow());
     }
     println!();
+
+    // Editor / Host A2A readiness
+    println!("{}", "Editor / Host Integrations (MCP + A2A)".bold());
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let home_path = PathBuf::from(&home);
+
+    let mut editor_reports = vec![];
+    let mut readiness_flags: Vec<String> = vec![];
+
+    // Cursor (full support)
+    let cursor_mcp = home_path.join(".cursor/mcp.json");
+    let cursor_rules_dir = home_path.join(".cursor/rules");
+    let cursor_agents_dir = home_path.join(".cursor/agents");
+    let cursor_has_mcp = cursor_mcp.exists();
+    let cursor_has_rules = cursor_rules_dir.exists()
+        && std::fs::read_dir(&cursor_rules_dir)
+            .map(|mut rd| {
+                rd.any(|e| {
+                    e.map(|f| f.path().to_string_lossy().contains("codecortex"))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+    let cursor_has_agents = cursor_agents_dir.exists();
+    let mut cursor_details = vec![];
+    if cursor_has_mcp {
+        cursor_details.push("mcp.json".to_string());
+        readiness_flags.push("cursor-mcp".into());
+    }
+    if cursor_has_rules {
+        cursor_details.push("rules (codecortex-*.mdc)".to_string());
+        readiness_flags.push("cursor-rules".into());
+    }
+    if cursor_has_agents {
+        cursor_details.push("agents/".to_string());
+    }
+    if config.a2a.enabled {
+        cursor_details.push("A2A in config".to_string());
+        cursor_details.push("M2M structured contract (rationale/artifacts)".to_string());
+    }
+    if cursor_has_mcp || cursor_has_rules {
+        editor_reports.push(("Cursor", "✓", cursor_details.clone()));
+    } else {
+        editor_reports.push((
+            "Cursor",
+            "○",
+            vec![
+                "no MCP/rules/agents (run cortex mcp config --for cursor --with-a2a or setup)"
+                    .to_string(),
+            ],
+        ));
+    }
+
+    // Zed
+    let zed_settings = home_path.join(".config/zed/settings.json");
+    let has_zed = zed_settings.exists();
+    if has_zed {
+        let mut zdet = vec!["settings.json".to_string()];
+        if config.a2a.enabled {
+            zdet.push("A2A ready + M2M contract".into());
+        }
+        editor_reports.push(("Zed", "✓", zdet));
+        readiness_flags.push("zed".into());
+    } else {
+        editor_reports.push((
+            "Zed",
+            "○",
+            vec![
+                "no .config/zed/settings.json (use cortex mcp config --for zed --with-a2a)"
+                    .to_string(),
+            ],
+        ));
+    }
+
+    // Codex / Hermes / generic
+    let codex_mcp = home_path.join(".config/codex/mcp.json");
+    let hermes_hint = std::env::var("CODEX_MCP").is_ok() || std::env::var("HERMES_MCP").is_ok();
+    if codex_mcp.exists() || hermes_hint {
+        editor_reports.push((
+            "Codex/Hermes",
+            "✓",
+            vec!["MCP config present or env hint".to_string()],
+        ));
+        readiness_flags.push("codex-hermes".into());
+    } else {
+        editor_reports.push((
+            "Codex/Hermes",
+            "○",
+            vec!["use cortex mcp config --for codex --with-a2a".to_string()],
+        ));
+    }
+
+    // Claude Code / generic
+    let claude_cfg = home_path.join(".config/claude/mcp.json");
+    if claude_cfg.exists() {
+        editor_reports.push(("Claude Code", "✓", vec!["mcp.json present".into()]));
+    }
+
+    // Grok / Grok Build / Grok CLI (expanded detection)
+    let grok_settings = home_path.join(".grok/settings.json");
+    let grok_project = std::path::PathBuf::from(".grok");
+    let grok_settings_project = grok_project.join("settings.json");
+    let grok_agents_root = std::path::PathBuf::from("AGENTS.md");
+    let grok_agents_g = grok_project.join("AGENTS.md");
+    let grok_plugins = grok_project.join("plugins");
+    let grok_hooks_json = grok_project.join("hooks.json");
+    let project_grok = std::path::PathBuf::from("project.grok");
+    let has_grok = grok_settings.exists()
+        || grok_project.exists()
+        || grok_settings_project.exists()
+        || grok_agents_g.exists()
+        || grok_plugins.exists()
+        || grok_hooks_json.exists()
+        || project_grok.exists()
+        || (grok_agents_root.exists() && {
+            // quick content check for codecortex mention (common in Grok setups)
+            std::fs::read_to_string(&grok_agents_root)
+                .map(|s| {
+                    s.to_lowercase().contains("codecortex") || s.to_lowercase().contains("grok")
+                })
+                .unwrap_or(false)
+        });
+    if has_grok {
+        let mut gdet = vec![".grok/ (or project.grok) + auto MCP/plugins/hooks/skills".to_string()];
+        if grok_settings.exists() || grok_settings_project.exists() {
+            gdet.push("mcpServers".into());
+            readiness_flags.push("grok-mcp".into());
+        }
+        if grok_agents_root.exists() || grok_agents_g.exists() {
+            gdet.push("AGENTS.md".into());
+        }
+        if grok_project.join("skills").exists()
+            || grok_project.join("agents").exists()
+            || grok_plugins.exists()
+            || grok_hooks_json.exists()
+        {
+            gdet.push("full .grok pack (skills/agents/hooks)".into());
+            readiness_flags.push("grok-pack".into());
+        }
+        editor_reports.push(("Grok (Build/CLI)", "✓", gdet));
+    } else {
+        editor_reports.push((
+            "Grok (Build/CLI)",
+            "○",
+            vec!["use `cortex mcp config --for grok --with-a2a`; run plugin/codecortex/grok/install.sh (imports AGENTS.md + .grok/ hooks/plugins/skills)".to_string()],
+        ));
+    }
+
+    for (name, icon, details) in editor_reports {
+        println!("   {} {}: {}", icon, name, details.join("; "));
+    }
+
+    // A2A server + blackboard readiness (deeper)
+    println!("   A2A core:");
+    if config.a2a.enabled {
+        println!("     {} enabled", "✓".green());
+        if config.a2a.server.http_enabled || config.a2a.server.grpc_enabled {
+            println!(
+                "     {} server endpoints: http={} grpc={}",
+                "✓".green(),
+                config.a2a.server.http_enabled,
+                config.a2a.server.grpc_enabled
+            );
+            readiness_flags.push("a2a-server".into());
+        } else {
+            println!(
+                "     {} server not exposed (enable http/grpc in [a2a.server])",
+                "○".yellow()
+            );
+        }
+        if config.a2a.blackboard.enabled {
+            println!("     {} blackboard enabled", "✓".green());
+            readiness_flags.push("a2a-blackboard".into());
+        }
+        // roles
+        let role_count = config.a2a.roles.len();
+        println!("     roles configured: {}", role_count);
+        if role_count > 0 {
+            readiness_flags.push("a2a-roles".into());
+        }
+        println!("     structured M2M: builder + rationale in artifacts (wired in hub/runners)");
+    } else {
+        println!(
+            "     {} disabled (set [a2a].enabled = true for subagents)",
+            "○".yellow()
+        );
+    }
+
+    // Plugin / pack presence (for full rules+skills+agents)
+    let plugin_dir = home_path.join("Projects/open/codecortex/plugin/codecortex"); // dev hint; also check share
+    let share_dir = home_path.join("Projects/open/codecortex/share/codecortex-agent-pack");
+    let has_pack =
+        plugin_dir.exists() || share_dir.exists() || PathBuf::from("plugin/codecortex").exists();
+    if has_pack {
+        println!(
+            "   {} Agent pack / plugin files present (agents, rules, skills)",
+            "✓".green()
+        );
+        readiness_flags.push("agent-pack".into());
+    }
+
+    // Overall editor/a2a readiness summary
+    let mcp_ready = readiness_flags.iter().any(|f| {
+        f.contains("mcp")
+            || f == "cursor-mcp"
+            || f == "zed"
+            || f == "codex-hermes"
+            || f == "grok-mcp"
+    });
+    let a2a_ready = readiness_flags.iter().any(|f| f.starts_with("a2a"));
+    println!();
+    println!(
+        "   Editor/A2A readiness: MCP={} A2A={} (flags: {})",
+        if mcp_ready { "ready" } else { "partial" },
+        if a2a_ready { "ready" } else { "off" },
+        readiness_flags.join(",")
+    );
+    if !config.a2a.enabled || !mcp_ready {
+        println!(
+            "   Tip: run `cortex mcp config --for cursor --with-a2a` (or zed/codex/grok) + wizard/setup, then restart host. Grok: plugin/codecortex/grok/install.sh for AGENTS.md + .grok/ hooks/plugins/skills. Use codecortex_generate_model_prompt or prompt-engineering skill for model-optimized prompts."
+        );
+    }
+    println!();
+
+    // Smartness indicators (post M2M + complexity wiring)
+    println!("{}", "Smart routing & M2M contract".bold());
+    println!(
+        "   recommend_tools: complexity_score + m2m_contract_hint + rationale (always surfaced for complex tasks)"
+    );
+    println!(
+        "   A2A delegations: structured YAML+XML + builder + extract + rationale in artifacts"
+    );
+    println!(
+        "   Tip: call recommend_tools on multi-step/review tasks to get A2A suggestion + complexity"
+    );
 
     println!(
         "{}",

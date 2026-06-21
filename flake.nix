@@ -35,7 +35,7 @@
 
         cortex = pkgs.rustPlatform.buildRustPackage {
           pname = "cortex";
-          version = "1.0.1";
+          version = "1.1.0";
           src = ./.;
 
           cargoLock = {
@@ -46,6 +46,11 @@
             "-p"
             "cortex-cli"
           ];
+
+          # Force non-incremental + clean-ish builds to keep artefacts small
+          preBuild = ''
+            export CARGO_INCREMENTAL=0
+          '';
 
           nativeBuildInputs = commonNativeBuildInputs;
           buildInputs = commonBuildInputs;
@@ -109,7 +114,9 @@
               export HOME="$TMPDIR"
               export CARGO_HOME="$TMPDIR/cargo-home"
               export RUSTUP_HOME="$TMPDIR/rustup-home"
+              # Always build into a throwaway dir so we don't bloat /nix/store or the repo
               export CARGO_TARGET_DIR="$TMPDIR/target"
+              export CARGO_INCREMENTAL=0
               export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
               export NIX_SSL_CERT_FILE="$SSL_CERT_FILE"
               export CARGO_HTTP_CAINFO="$SSL_CERT_FILE"

@@ -1,0 +1,31 @@
+project_name = "example"
+language_overrides = []
+
+[profiles]
+selected = []
+
+[targets]
+cursor = true
+zed = true
+cli = true
+codex = false
+
+[activation]
+mcp_servers = []
+skills = []
+agents = []
+
+[project_profile]
+enabled = false
+description = ""
+structure = []
+tasks = []
+language_hints = []
+
+[memory_bank]
+enabled = false
+path = ".cursor/rules/init_memory_bank.mdc"
+preserve_overrides = true
+
+[provisioning]
+strategy = "hybrid"

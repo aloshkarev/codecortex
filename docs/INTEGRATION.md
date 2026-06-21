@@ -102,18 +102,29 @@ Host agents call **`cortex_a2a_spawn_session`** once, then poll `GET /a2a/v1/tas
 | `.cursor/mcp.json` | Cursor project-scoped MCP (`cwd` = repo root) |
 | `mcp.json` | Other clients that read repo-root MCP config |
 
-### Agent pack (skills, subagents, hooks, rules)
+### Profile-driven autoconfig (agents, skills, hooks, rules, manifest)
+
+Start with preflights + discovery (always):
+
+- `check_health` + `index_status` + `get_project_profile` (via analyzer/CLI/MCP; enhanced for tech stack: Cargo deps/frameworks + multi-lang signals)
+- Bootstrap uses shared `recommended_activation(profile, catalogs)` (auto-loads workspace/share/pack indexes for `by_language`/`by_task`/`defaults`; merges profile signals) to populate `.ai-sync.toml` (activation, language_hints, structure), tailored guidance, and pack install. Hooks now inject profile context.
+
+Profile still useful via FS fallbacks even if graph freshness unknown.
 
 | Method | Command / tool |
 | --- | --- |
-| MCP (recommended) | `workspace_setup` with `install_agent_pack: true`, `generate_configs: true` |
-| MCP session | `manage_codecortex` with `action: "bootstrap"`, `install_agent_pack: true` |
-| Shell | `./plugin/codecortex/cursor/install.sh` (optional `--symlink`) |
-| Env | `CORTEX_AGENT_PACK=/path/to/plugin/codecortex` when pack is not under the repo |
+| MCP (recommended) | `workspace_setup` with `install_agent_pack: true`, `generate_configs: true` (or `manage_codecortex(action="bootstrap", install_agent_pack=true)`) |
+| CLI | `cortex workspace bootstrap` (fetches profile via Analyzer, calls `recommended_activation` + catalogs, writes manifest, full A2A spawn + catalogs if `[a2a]` enabled) |
+| Shell (pack) | `./plugin/codecortex/cursor/install.sh` (or grok) — use after `cortex workspace bootstrap` for full effect |
+| Env | `CORTEX_AGENT_PACK=...` |
 
-Read `codecortex://guide/agent-pack-bootstrap` after connecting MCP.
+**One-flow A2A + patch**: bootstrap (or manage) spawns A2A (wait_for_completion) with profile + rich catalogs (by_language/by_task/defaults from workspace/pack/share/servers.toml); result patches `.ai-sync.toml` [activation]. Quality: always precede edits with `get_patch_context` (scoped + budget) and check response freshness.
 
-Optional watch: pass `enable_watch: true` to `workspace_setup` or `manage_codecortex`.
+Read `codecortex://guide/agent-pack-bootstrap` and `get_project_profile` docs.
+
+Optional: `enable_watch: true`, targets array for cursor/grok focus.
+
+After index changes, re-bootstrap to refresh profile-driven assets.
 
 ## Claude Code
 
@@ -131,6 +142,43 @@ codex mcp add cortex -- cortex mcp start
 
 `~/.gemini/settings.json`:
 
+```json
+{
+  "mcpServers": {
+    "codecortex": {
+      "command": "cortex",
+      "args": ["mcp", "start"]
+    }
+  }
+}
+```
+
+## Grok CLI / Grok Build
+
+Grok (Build) auto-imports:
+- `AGENTS.md` (project root)
+- `.grok/plugins/`, `.grok/hooks/`, `.grok/skills/`, `.grok/agents/`
+- MCP servers (from `.grok/settings.json` or `.grok/mcp.json`)
+
+Generate config:
+```bash
+cortex mcp config --for grok --with-a2a
+```
+
+Import the full pack (hooks + plugins + skills + agents + mcp):
+```bash
+# from your project root
+/path/to/codecortex/plugin/codecortex/grok/install.sh [--symlink]
+# or
+cortex setup   # select Grok option
+```
+The grok/ pack includes **Grok-specific hook variants** and a tailored `AGENTS.md` (auto-seeded at root). 
+
+**Profile-driven**: Use `cortex workspace bootstrap` (or MCP `manage_codecortex bootstrap`) first — uses shared `recommended_activation` + catalogs from `get_project_profile` (tech stack aware) to write `.grok/project-guidance.md` + manifest. Can spawn A2A. Doctor + hooks surface profile. Always `get_patch_context` before edits; respect freshness. 
+
+Run `cortex mcp config --for grok --with-a2a` after.
+
+MCP server (in `.grok/settings.json` or project `.grok/mcp.json`):
 ```json
 {
   "mcpServers": {

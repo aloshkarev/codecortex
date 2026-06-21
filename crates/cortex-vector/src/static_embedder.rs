@@ -6,7 +6,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const STATIC_DIM: usize = 128;
+const STATIC_DIM: usize = crate::EMBEDDING_DIMENSION;
 
 /// Deterministic static embedder — no network, no model download.
 pub struct StaticEmbedder {
@@ -99,9 +99,16 @@ pub struct FallbackEmbedder {
 
 impl FallbackEmbedder {
     pub fn new(primary: std::sync::Arc<dyn Embedder>, fallback: StaticEmbedder) -> Self {
+        // Align fallback dim to primary's target to avoid store dimension mismatches
+        let target_dim = primary.dimension();
+        let aligned_fallback = if fallback.dimension() == target_dim {
+            fallback
+        } else {
+            StaticEmbedder::with_dim(target_dim)
+        };
         Self {
             primary,
-            fallback,
+            fallback: aligned_fallback,
             used_fallback: AtomicBool::new(false),
         }
     }

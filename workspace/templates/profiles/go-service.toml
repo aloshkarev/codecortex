@@ -1,0 +1,28 @@
+project_name = "go-service"
+language_overrides = ["go"]
+
+[targets]
+cursor = true
+zed = true
+cli = true
+codex = true
+
+[activation]
+mcp_servers = ["context7", "codecortex"]
+skills = ["golang-pro", "api-designer", "code-reviewer"]
+agents = ["code-reviewer"]
+
+[project_profile]
+enabled = true
+description = "Go service profile for API and production operations."
+structure = ["service", "api", "backend"]
+tasks = ["code_review", "debugging", "migration"]
+language_hints = ["go"]
+
+[memory_bank]
+enabled = true
+path = ".cursor/rules/init_memory_bank.mdc"
+preserve_overrides = true
+
+[provisioning]
+strategy = "hybrid"

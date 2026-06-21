@@ -79,6 +79,34 @@ Agent markdown under `docs/agents/*.md` is parsed at hub startup (Tier 2); **con
 
 ### MCP tools (host)
 
+Use `cortex doctor` (Editor / Host Integrations + A2A section) and the setup wizard for full wiring.
+
+For best results in different hosts/models, generate prompts with the prompt-engineering skill / `codecortex_generate_model_prompt` (agent and plan mode variants for fable 5, opus 4.8, gpt 5.5, kimi 2.7, glm 5.2, gemini 3.1 pro, qwen 3.7).
+
+**A2A Machine-to-Machine Prompting (Deep Integration):**
+
+All cross-agent delegations **MUST** follow the strict YAML+XML + Procedural English contract (see the provided framework):
+
+- Use `cortex_a2a::services::build_structured_a2a_prompt(...)` or the MCP prompt `codecortex_a2a_structured_prompt` to generate the payload.
+- 5 Principles: Zero anthropomorphism, strict output_schema_contract (only valid JSON), programmatic null/FAILED for errors, always include task_id, XML <input_payload> boundaries.
+- Sub-agents (and external roles) parse the YAML, execute directives only, output per schema.
+- Artifacts now include `rationale` + `confidence` (from hub) for even smarter consumption by orchestrators.
+
+Example usage in orchestrator code (when calling spawn or send_message):
+```rust
+let prompt = build_structured_a2a_prompt(
+    "TRG-7742-ALPHA",
+    "triage_classifier_v2",
+    &["PARSE <input_payload>.", "DETERMINE intent_category.", "CALCULATE churn_risk_score.", "EXTRACT account_id."],
+    &["NO_CONVERSATIONAL_PADDING", "OUTPUT_ONLY_VALID_JSON", "USE null FOR MISSING"],
+    &example_patch_plan_schema(),  // or triage schema
+    &customer_email,
+);
+let delegation = A2aPayload::TaskDelegation { task_description: prompt, context_capsule_uri: "..." };
+```
+
+This ensures deterministic, injection-safe, machine-parseable A2A between CodeCortex components and hosts.
+
 | Tool | Purpose |
 | --- | --- |
 | `cortex_a2a_spawn_session` | Start `consensus_review`, `patch_plan`, `impact_review`, or `pr_review` |

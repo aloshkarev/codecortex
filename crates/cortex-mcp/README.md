@@ -1,8 +1,8 @@
-# cortex-mcp
+# cortex-mcp (v1.1)
 
 `cortex-mcp` exposes CodeCortex functionality as MCP tools.
 
-It receives MCP JSON-RPC requests and routes them into graph, analyzer, vector, project, and memory operations.
+It receives MCP JSON-RPC requests and routes them into graph, analyzer, vector, project, and memory operations. Includes workspace_setup and manage_codecortex for profile-driven autoconfig (recommended_activation + catalogs for skills/agents/hooks from tech stack).
 
 Language coverage follows runtime parser/indexer support (including Kotlin, Swift, JSON, and Shell).
 

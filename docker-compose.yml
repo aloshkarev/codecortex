@@ -3,9 +3,5 @@ services:
     image: falkordb/falkordb:latest
     container_name: codecortex-falkordb
     ports:
-      - "6379:6379"
-    volumes:
-      - codecortex-falkordb:/data
+      - "6380:6379"
 
-volumes:
-  codecortex-falkordb:

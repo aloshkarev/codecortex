@@ -596,6 +596,100 @@ pub(crate) fn codecortex_prompts() -> Vec<Prompt> {
                 ("include_paths", "Optional path scope.", false),
             ],
         ),
+        prompt(
+            "codecortex_subagent_orchestration",
+            "Orchestrate A2A subagents (analyzer, patch-planner, validator) from host editor/CLI and route MCP tools.",
+            vec![
+                (
+                    "workflow",
+                    "consensus_review | patch_plan | impact_review | pr_review",
+                    true,
+                ),
+                (
+                    "host",
+                    "cursor | zed | codex | hermes | grok (for tailored guidance)",
+                    false,
+                ),
+            ],
+        ),
+        prompt(
+            "codecortex_host_onboarding",
+            "Onboard a new host (Cursor/Zed/Codex/Hermes) with MCP + A2A subagents and plugin pack.",
+            vec![
+                ("editor", "Primary editor or CLI.", true),
+                ("enable_a2a", "Enable subagents?", false),
+            ],
+        ),
+        prompt(
+            "codecortex_editor_preflight",
+            "Preflight for editor sessions: health, index, A2A readiness, suggested subagent.",
+            vec![("editor", "cursor | zed | codex | hermes | grok", false)],
+        ),
+        prompt(
+            "codecortex_a2a_host_setup",
+            "Step-by-step to set up A2A subagents inside a specific host (Cursor, Zed, Codex CLI, etc.) and connect them back to MCP tools.",
+            vec![
+                (
+                    "host",
+                    "The editor or CLI (cursor, zed, codex, hermes, grok, ...)",
+                    true,
+                ),
+                (
+                    "workflow",
+                    "Preferred workflow: consensus_review, patch_plan, impact_review, pr_review",
+                    false,
+                ),
+            ],
+        ),
+        prompt(
+            "codecortex_generate_model_prompt",
+            "Create a state-of-the-art system prompt or rule for agent/plan mode in a given host, following the best practices of a specific frontier model (Claude Opus/Sonnet/Fable variants, GPT-5.5, Gemini 3.1 Pro, Qwen 3.7, Kimi 2.7, GLM 5.2, etc.).",
+            vec![
+                (
+                    "model",
+                    "Target model family (e.g. opus-4.8, gpt-5.5, gemini-3.1-pro, qwen-3.7, ...)",
+                    true,
+                ),
+                ("mode", "agent or plan", true),
+                ("host", "cursor, zed, codex, hermes, grok, ...", false),
+                (
+                    "focus",
+                    "patch | review | analysis | indexing | general",
+                    false,
+                ),
+            ],
+        ),
+        prompt(
+            "codecortex_a2a_structured_prompt",
+            "Generate a strict machine-to-machine A2A prompt (YAML wrapper + XML <input_payload> boundaries + Procedural English) for sub-agent delegation. Enforces the 5 A2A guidelines for deterministic, parseable M2M communication between orchestrator and workers.",
+            vec![
+                (
+                    "task_id",
+                    "Unique task ID for correlation (stateless context).",
+                    true,
+                ),
+                (
+                    "agent_role",
+                    "e.g. analyzer, patch_planner, pr_reviewer, triage_classifier",
+                    true,
+                ),
+                (
+                    "workflow",
+                    "patch_plan | consensus_review | impact_review | pr_review",
+                    true,
+                ),
+                (
+                    "input_data",
+                    "Raw text/capsule to embed inside the <input_payload> block.",
+                    true,
+                ),
+                (
+                    "output_schema",
+                    "YAML/JSON schema string that the receiver MUST output exactly (strict contract).",
+                    false,
+                ),
+            ],
+        ),
     ]
 }
 
@@ -666,6 +760,122 @@ pub(crate) fn codecortex_prompt_text(name: &str) -> Option<(&'static str, String
 3. Poll cortex_a2a_get_task with spec_json true until status is terminal.\n\
 4. Interpret Reject events as required revisions; FinalResult when completed.\n\
 5. Use get_patch_context / get_impact_graph directly only when you need detail beyond the session blackboard.".to_string(),
+        )),
+        "codecortex_subagent_orchestration" => Some((
+            "Orchestrate CodeCortex subagents from any host using strict A2A machine prompts.",
+            "1. Ensure [a2a] enabled=true and mcp.tools.a2a_spawn_session=true in ~/.cortex/config.toml\n\
+2. When constructing delegations or sending to sub-agents, use `build_structured_a2a_prompt` (or the `codecortex_a2a_structured_prompt` pattern): YAML wrapper + XML <input_payload> boundaries + Procedural English (EXTRACT, PARSE, EVALUATE imperatives, no pleasantries).\n\
+3. Enforce the 5 A2A guidelines: Zero Anthropomorphism, Strict Serialization Contracts (output_schema_contract), Programmatic Exception Handling (nulls, no apologies), Stateless Context (task_id always), Absolute Boundary Demarcation (XML tags).\n\
+4. Poll with cortex_a2a_get_task / subscribe. Host parses strict JSON from FinalResult artifacts.\n\
+5. Subagents run via hub; artifacts now include `rationale` and `confidence` for smarter host decisions. Use get_patch_context etc. only for details beyond blackboard.".to_string(),
+        )),
+        "codecortex_host_onboarding" => Some((
+            "Onboard editor/CLI with full MCP + A2A subagents.",
+            "1. Run `cortex mcp config --for <editor> --with-a2a` and paste into host config.\n\
+2. `cortex setup` or wizard for full bootstrap.\n\
+3. Enable A2A in config.toml and install plugin/pack for skills + agents.\n\
+4. Spawn first subagent with cortex_a2a_spawn_session.\n\
+5. Use codecortex://guide/* resources inside the host.".to_string(),
+        )),
+        "codecortex_editor_preflight" => Some((
+            "Preflight before work in editor/CLI with A2A awareness.",
+            "1. Call manage_codecortex(action=assess) or check_health + index_status.\n\
+2. If A2A enabled, prefer spawn over many direct graph MCP calls for complex tasks.\n\
+3. Use preflight hooks if available in host (Cursor has them).\n\
+4. After spawn, follow suggested_next_tools from task artifacts.".to_string(),
+        )),
+        "codecortex_a2a_host_setup" => Some((
+            "Configure A2A subagents for a host editor/CLI.",
+            "1. In host, add MCP server: `cortex mcp start` (use the generated config from `cortex mcp config --for <host> --with-a2a`).\n\
+2. In ~/.cortex/config.toml enable A2A and the spawn tool, plus desired roles.\n\
+3. In host, use the `codecortex_a2a_consensus` (or similar) prompt or directly call `cortex_a2a_spawn_session`.\n\
+4. Sub-agents run (via cortex-a2a), write to blackboard, and return artifacts with next MCP tools for the host to call.\n\
+5. See docs/A2A.md and plugin agents for Cursor/Zed/etc. specific hooks and rules.".to_string(),
+        )),
+        "codecortex_generate_model_prompt" => Some((
+            "Generate SOTA prompt for a model + mode + host.",
+            r#"You are an expert prompt engineer. Generate a production-grade, host-ready system prompt or rule (e.g. Cursor .mdc, Zed instruction, Codex system) for the requested model + mode (agent or plan) when using CodeCortex + A2A.
+
+MODELS & BEST-PRACTICE GUIDELINES (2026 frontier cards + community):
+- Fable 5 (Anthropic lineage): Use explicit <thinking> ... </thinking> + <action> blocks, very strict scope+budget, prefer list-then-verify, heavy "do not hallucinate on partial index".
+- Opus 4.8 (Claude): XML structure, few-shot MCP tool examples, "Let's work carefully", long-context discipline, cite exact freshness + paths always.
+- GPT-5.5 (OpenAI): Role + task decomposition first, explicit "Chain of Thought", JSON tool calls when possible, strong safety/scope rails, "report evidence before commit".
+- Kimi 2.7 (Moonshot): Long-context champion; "summarize context → decide scope → act" pattern, numbered checklists, "never exceed token budget" explicit.
+- GLM 5.2 (Zhipu): Bilingual-friendly, structured reflection loops ("observe → plan → tool → verify"), strong function-calling format, "state assumptions".
+- Gemini 3.1 Pro: "Reason then act" + parallel tool consideration, token budget reminders, excellent at structured output; remind about include_paths.
+- Qwen 3.7: Detailed instructions + examples + "verification pass at end". Strong at precise tool schemas; use "step N of M" framing.
+
+CODECORTEX INVARIANTS (ALWAYS INCLUDE):
+- Begin every task: check_health + index_status (or manage_codecortex). If freshness != fresh, surface risk.
+- For anything complex (>3 steps, review, refactor, consensus): use cortex_a2a_spawn_session (workflow=consensus_review|patch_plan|pr_review|impact_review).
+- Always pass include_paths / token budgets / source_policy.
+- After tools: "I used X,Y from freshness=F and paths=... because... "
+- Never claim "safe to edit" without fresh index or A2A validator.
+- Prefer get_patch_context / get_delta_context / get_test_context before source reads.
+- End: list consulted resources + suggested next.
+
+AGENT MODE vs PLAN MODE:
+- Agent mode: execution focused. Tight tool budget, fast loops, direct calls + spawn when stuck. Heavy tool-use format per model. Max 6-8 tool turns before spawn or summarize.
+- Plan mode: strategy. Use get_patch_context + get_impact_graph + branch_structural_diff + recommend_tools. Output numbered plan + risk table + exact tool sequence for the agent. Minimal direct edits.
+
+HOST FORMATTING:
+- Cursor: output as --- frontmatter + body (for .cursor/rules/*.mdc)
+- Zed / generic: clean system prompt block
+- Codex/Hermes: include "You use tools via function calls" + A2A note
+
+Return ONLY the ready-to-paste prompt content (no meta commentary). Adapt length and examples to the model.
+
+Example skeleton (customize):
+You are a [model-style] senior Rust engineer with CodeCortex (MCP 84 tools + A2A subagents).
+
+Core loop:
+1. Pre-flight: call manage_codecortex or check_health + index_status.
+2. If complex → cortex_a2a_spawn_session(workflow=..., include_paths=..., task=... )
+3. Bounded execution using get_*_context + scoped tools only.
+4. Verify with tests + delta.
+5. Report: evidence, freshness, paths used.
+
+[model-specific: Fable 5 agent example]
+<thinking>
+Step-by-step. Freshness? Scope budget?
+</thinking>
+<action>call tool ...</action>
+... 
+
+"#.to_string(),
+        )),
+        "codecortex_a2a_structured_prompt" => Some((
+            "Generate strict M2M A2A prompt following the YAML+XML + Procedural English guidelines.",
+            r#"You are an A2A prompt compiler. Output ONLY the exact YAML document.
+
+Follow the 5 A2A Prompting Guidelines strictly:
+1. Zero Anthropomorphism: Use only imperative verbs (PARSE, EXTRACT, EVALUATE, DETERMINE). No "please", "thank you", or natural language.
+2. Strict Serialization: The receiver MUST output ONLY the JSON matching output_schema_contract (no extra text, no "Here is the JSON").
+3. Programmatic Exceptions: For missing data use null or "FAILED" status. Never apologize or use natural language for errors.
+4. Stateless: Always include task_id and any correlation ids in system_metadata.
+5. Boundary Demarcation: Raw input data MUST be inside <input_payload> ... </input_payload> tag. Instructions outside.
+
+Output the YAML exactly as:
+---
+system_metadata:
+  task_id: "<TASK_ID>"
+  agent_role: "<ROLE>"
+  timestamp: "<ISO>"
+execution_directives:
+  - "PARSE <input_payload>."
+  - "..."
+constraints:
+  - "NO_CONVERSATIONAL_PADDING"
+  - "OUTPUT_ONLY_VALID_JSON"
+output_schema_contract:
+<PASTE THE SCHEMA HERE>
+input_payload: |
+  <input_payload>
+<PASTE RAW INPUT>
+  </input_payload>
+---
+
+Use the provided args to fill it. Do not add commentary."#.to_string(),
         )),
         _ => None,
     }

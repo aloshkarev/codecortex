@@ -11,7 +11,7 @@ docker run -d --name codecortex-falkordb -p 6379:6379 falkordb/falkordb:latest
 `~/.cortex/config.toml`:
 
 ```toml
-backend_type = "falkordb"
+# FalkorDB backend (backend_type removed; FalkorDB is the only option)
 falkordb_uri = "falkor://127.0.0.1:6379"
 falkordb_graph = "codecortex"
 # Defaults are highspeed (see Performance tuning). On laptops:
@@ -35,7 +35,7 @@ cortex index /path/to/repo --force
 
 | Field | Default | Purpose |
 |-------|---------|---------|
-| `backend_type` | `falkordb` | Select FalkorDB driver |
+| (legacy) `backend_type` | (removed) | FalkorDB is always used; key is ignored/stripped |
 | `falkordb_uri` | `falkor://127.0.0.1:6379` | Connection URL (`falkor://`, `redis://`, `rediss://`) |
 | `falkordb_password` | `""` | Redis AUTH when set |
 | `falkordb_graph` | `codecortex` | Graph name for `GRAPH.QUERY` |

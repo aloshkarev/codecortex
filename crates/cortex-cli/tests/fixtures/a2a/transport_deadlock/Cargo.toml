@@ -7,4 +7,4 @@ edition = "2021"
 publish = false
 
 [dependencies]
-tokio = { version = "1", features = ["sync", "rt", "macros"] }
+tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }

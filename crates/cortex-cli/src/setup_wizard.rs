@@ -15,6 +15,7 @@ use owo_colors::OwoColorize;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::Command;
+use toml_edit::{DocumentMut, Item, Value};
 
 /// Check if a port is available (not in use)
 fn is_port_available(host: &str, port: u16) -> bool {
@@ -100,6 +101,186 @@ fn ollama_socket_addrs(base_url: &str) -> Option<Vec<std::net::SocketAddr>> {
         .trim_end_matches('/');
 
     target.to_socket_addrs().ok().map(|addrs| addrs.collect())
+}
+
+/// Perform a *full smart TOML merge* of wizard-collected settings into the
+/// provided (or default ~/.cortex/config.toml) file using toml_edit.
+///
+/// Only overlays fields the wizard actually manages (falkordb, vector, llm,
+/// indexing_profile, [mcp.tools], [a2a]). Preserves:
+/// - All user comments and formatting
+/// - Extra keys/sections the user added manually
+/// - Values in sections wizard did not touch
+///
+/// `target_path`: if None uses CortexConfig::config_path(). This makes the
+/// merge reusable for unit tests and future `cortex config apply` etc.
+fn smart_merge_wizard_config(
+    config: &CortexConfig,
+    enable_a2a: bool,
+    target_path: Option<PathBuf>,
+) -> Result<()> {
+    let cfg_path = target_path.unwrap_or_else(CortexConfig::config_path);
+    let mut doc: DocumentMut = if cfg_path.exists() {
+        let content = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+        content
+            .parse::<DocumentMut>()
+            .unwrap_or_else(|_| DocumentMut::new())
+    } else {
+        DocumentMut::new()
+    };
+
+    // Top-level scalars the wizard manages (try to preserve surrounding comments/structure)
+    if let Some(item) = doc.get_mut("falkordb_uri") {
+        *item = Item::Value(Value::from(config.falkordb_uri.clone()));
+    } else {
+        doc["falkordb_uri"] = Item::Value(Value::from(config.falkordb_uri.clone()));
+    }
+    if !config.falkordb_password.is_empty() {
+        if let Some(item) = doc.get_mut("falkordb_password") {
+            *item = Item::Value(Value::from(config.falkordb_password.clone()));
+        } else {
+            doc["falkordb_password"] = Item::Value(Value::from(config.falkordb_password.clone()));
+        }
+    }
+    if let Some(item) = doc.get_mut("falkordb_graph") {
+        *item = Item::Value(Value::from(config.falkordb_graph.clone()));
+    } else {
+        doc["falkordb_graph"] = Item::Value(Value::from(config.falkordb_graph.clone()));
+    }
+    if let Some(item) = doc.get_mut("indexing_profile") {
+        *item = Item::Value(Value::from(config.indexing_profile.clone()));
+    } else {
+        doc["indexing_profile"] = Item::Value(Value::from(config.indexing_profile.clone()));
+    }
+
+    // [vector] table (use same pattern as rest of file)
+    {
+        let v_item = doc
+            .entry("vector")
+            .or_insert(Item::Table(toml_edit::Table::new()));
+        if let Some(v) = v_item.as_table_mut() {
+            v.insert(
+                "store_type",
+                Item::Value(Value::from(config.vector.store_type.clone())),
+            );
+            v.insert(
+                "store_path",
+                Item::Value(Value::from(
+                    config.vector.store_path.to_string_lossy().to_string(),
+                )),
+            );
+            v.insert(
+                "embedding_dim",
+                Item::Value(Value::from(config.vector.embedding_dim as i64)),
+            );
+            if config.vector.store_type == "qdrant" {
+                v.insert(
+                    "qdrant_uri",
+                    Item::Value(Value::from(config.vector.qdrant_uri.clone())),
+                );
+            }
+            v.insert(
+                "hybrid_fusion",
+                Item::Value(Value::from(config.vector.hybrid_fusion.clone())),
+            );
+            v.insert(
+                "rerank_enabled",
+                Item::Value(Value::from(config.vector.rerank_enabled)),
+            );
+            v.insert(
+                "embedding_fallback",
+                Item::Value(Value::from(config.vector.embedding_fallback.clone())),
+            );
+        }
+    }
+
+    // [llm] table
+    {
+        let l_item = doc
+            .entry("llm")
+            .or_insert(Item::Table(toml_edit::Table::new()));
+        if let Some(l) = l_item.as_table_mut() {
+            l.insert(
+                "provider",
+                Item::Value(Value::from(config.llm.provider.clone())),
+            );
+            if let Some(ref key) = config.llm.openai_api_key {
+                if !key.is_empty() {
+                    l.insert("openai_api_key", Item::Value(Value::from(key.clone())));
+                }
+            }
+            l.insert(
+                "openai_embedding_model",
+                Item::Value(Value::from(config.llm.openai_embedding_model.clone())),
+            );
+            l.insert(
+                "ollama_base_url",
+                Item::Value(Value::from(config.llm.ollama_base_url.clone())),
+            );
+            l.insert(
+                "ollama_embedding_model",
+                Item::Value(Value::from(config.llm.ollama_embedding_model.clone())),
+            );
+        }
+    }
+
+    // A2A + MCP tools (when chosen) - matching original merge style
+    if enable_a2a || config.a2a.enabled {
+        let a2a_item = doc
+            .entry("a2a")
+            .or_insert(Item::Table(toml_edit::Table::new()));
+        if let Some(table) = a2a_item.as_table_mut() {
+            if !table.contains_key("enabled") {
+                table.insert("enabled", Item::Value(Value::from(true)));
+            }
+        }
+
+        // mcp.tools
+        let mcp_item = doc
+            .entry("mcp")
+            .or_insert(Item::Table(toml_edit::Table::new()));
+        if let Some(mcp) = mcp_item.as_table_mut() {
+            let tools_item = mcp
+                .entry("tools")
+                .or_insert(Item::Table(toml_edit::Table::new()));
+            if let Some(tools) = tools_item.as_table_mut() {
+                if !tools.contains_key("a2a_spawn_session") {
+                    tools.insert("a2a_spawn_session", Item::Value(Value::from(true)));
+                }
+            }
+        }
+
+        // a2a.server + blackboard
+        if let Some(a2a) = doc.get_mut("a2a").and_then(|i| i.as_table_mut()) {
+            let server = a2a
+                .entry("server")
+                .or_insert(Item::Table(toml_edit::Table::new()));
+            if let Some(s) = server.as_table_mut() {
+                if !s.contains_key("http_enabled") {
+                    s.insert("http_enabled", Item::Value(Value::from(true)));
+                }
+            }
+            if !a2a.contains_key("blackboard") {
+                let bb = a2a
+                    .entry("blackboard")
+                    .or_insert(Item::Table(toml_edit::Table::new()));
+                if let Some(b) = bb.as_table_mut() {
+                    if !b.contains_key("enabled") {
+                        b.insert("enabled", Item::Value(Value::from(true)));
+                    }
+                }
+            }
+        }
+    }
+
+    CortexConfig::ensure_parent_dir()?;
+    std::fs::write(&cfg_path, doc.to_string())?;
+    println!(
+        "{} Full smart TOML merge written to {}",
+        "✓".green(),
+        cfg_path.display()
+    );
+    Ok(())
 }
 
 /// Check if Ollama is running by checking the configured base URL
@@ -451,16 +632,9 @@ pub fn run_setup_wizard(config: &mut CortexConfig) -> Result<()> {
 
     println!();
 
-    // Step 5: Generate configuration files
+    // Step 5: Generate configuration files (core config merge happens after A2A decision in Step 6)
     println!("{}", "Step 5: Generate Configuration Files".cyan().bold());
     println!();
-
-    // Save main config
-    config.save()?;
-    println!(
-        "{} Configuration saved to ~/.cortex/config.toml",
-        "✓".green()
-    );
 
     // Generate docker-compose.yml if using Docker
     if docker_running
@@ -521,6 +695,206 @@ pub fn run_setup_wizard(config: &mut CortexConfig) -> Result<()> {
         println!("{} mcp.json created", "✓".green());
     }
 
+    // Step 6: Editor / Host Integration and A2A Subagents (improved wizard integration)
+    println!();
+    println!(
+        "{}",
+        "Step 6: Editor/Host Integration & A2A Subagents"
+            .cyan()
+            .bold()
+    );
+    println!();
+
+    let editor_options = vec![
+        "Cursor (full hooks, rules, subagents)",
+        "Zed (context_servers + instructions)",
+        "Hermes / agent runtimes",
+        "Codex CLI / OpenAI codex",
+        "Claude Code / generic",
+        "Grok / Grok Build / Grok CLI (auto plugins, hooks, skills, MCP)",
+        "None / configure later",
+    ];
+
+    let editor_choice = Select::new()
+        .with_prompt("Primary AI coding environment?")
+        .items(&editor_options)
+        .default(0)
+        .interact()?;
+
+    let _editor_label = editor_options[editor_choice];
+
+    // Compute Grok index so we don't break if the list order changes later
+    let grok_index = editor_options
+        .iter()
+        .position(|s| s.contains("Grok"))
+        .unwrap_or(5);
+
+    // Proactively create the editor's expected directory so later writes
+    // (like the A2A notes sidecar) never fail with "No such file or directory".
+    match editor_choice {
+        0 => {
+            let _ = std::fs::create_dir_all(".cursor");
+        }
+        i if i == grok_index => {
+            let _ = std::fs::create_dir_all(".grok");
+        }
+        _ => {}
+    }
+
+    // Extra safety: if Grok was chosen, make absolutely sure the directory exists
+    // right now, before we ask any further questions that might lead to writes inside it.
+    if editor_choice == grok_index {
+        if let Err(e) = std::fs::create_dir_all(".grok") {
+            eprintln!("Warning: could not create .grok directory: {e}");
+        }
+    }
+
+    let enable_a2a = if editor_choice < grok_index + 1 {
+        Confirm::new()
+            .with_prompt("Enable A2A subagents (analyzer, patch-planner, pr-reviewer etc.)?")
+            .default(true)
+            .interact()?
+    } else {
+        false
+    };
+
+    // Mutate config so it gets saved with A2A enabled
+    config.a2a.enabled = enable_a2a;
+
+    if enable_a2a {
+        println!(
+            "{} A2A subagents enabled in memory; smart merge at end of wizard will write it.",
+            "→".cyan()
+        );
+
+        // Generate editor-specific with A2A using the same logic as mcp config
+        let mcp_snippet = match editor_choice {
+            0 => serde_json::json!({
+                "mcpServers": { "codecortex": { "command": "cortex", "args": ["mcp", "start"] } },
+                "a2a_guidance": "Use cortex_a2a_spawn_session for consensus etc. Structured M2M contract (YAML+XML builder) auto-used in delegations; responses include rationale. See docs/A2A.md"
+            }),
+            1 => serde_json::json!({
+                "context_servers": { "codecortex": { "source": "custom", "command": "cortex", "args": ["mcp", "start"] } },
+                "a2a_guidance": "Add A2A notes. Use structured M2M (builder auto in spawn/send); artifacts have rationale/confidence."
+            }),
+            i if i == grok_index => serde_json::json!({
+                "mcpServers": { "codecortex": { "command": "cortex", "args": ["mcp", "start"] } },
+                "a2a_guidance": "Grok auto-discovers AGENTS.md + .grok/ plugins/hooks/skills/MCP. Enable A2A, use spawn_session. Run grok install from plugin/codecortex/grok/ for import."
+            }),
+            _ => serde_json::json!({
+                "mcpServers": { "codecortex": { "command": "cortex", "args": ["mcp", "start"] } },
+                "a2a_guidance": "Enable in config + use cortex_a2a_*. Structured M2M contract wired (rationale in artifacts, runners parse YAML)."
+            }),
+        };
+
+        let filename = match editor_choice {
+            0 => ".cursor/mcp-with-a2a.json",
+            1 => "zed-context-with-a2a.json",
+            i if i == grok_index => ".grok/mcp-with-a2a.json",
+            _ => "mcp-with-a2a.json",
+        };
+
+        if Confirm::new()
+            .with_prompt(&format!("Write {} with A2A notes?", filename))
+            .default(true)
+            .interact()?
+        {
+            // Guarantee parent directory exists (robust against any path like ".grok/..." or ".cursor/...")
+            if let Some(parent) = std::path::Path::new(filename).parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)
+                        .with_context(|| format!("creating directory for {}", filename))?;
+                }
+            }
+            let content = serde_json::to_string_pretty(&mcp_snippet)
+                .with_context(|| format!("serializing A2A notes for {}", filename))?;
+            std::fs::write(filename, content).with_context(|| format!("writing {}", filename))?;
+            println!("{} {} written", "✓".green(), filename);
+
+            // For Grok, also ensure a usable MCP config exists in the conventional location
+            // (non-destructive; install.sh does the full pack import).
+            if editor_choice == grok_index {
+                let _ = std::fs::create_dir_all(".grok");
+                let basic_mcp = serde_json::json!({
+                    "mcpServers": {
+                        "codecortex": { "command": "cortex", "args": ["mcp", "start"] }
+                    }
+                });
+                if !std::path::Path::new(".grok/settings.json").exists() {
+                    let _ = std::fs::write(
+                        ".grok/settings.json",
+                        serde_json::to_string_pretty(&basic_mcp)?,
+                    );
+                    println!("{} .grok/settings.json (basic) written", "✓".green());
+                }
+                if !std::path::Path::new(".grok/mcp.json").exists() {
+                    let _ =
+                        std::fs::write(".grok/mcp.json", serde_json::to_string_pretty(&basic_mcp)?);
+                    println!("{} .grok/mcp.json written", "✓".green());
+                }
+            }
+        }
+    }
+
+    if editor_choice == 0 {
+        println!(
+            "{} For full Cursor experience (including subagents): run the Cursor plugin install from plugin/codecortex/cursor/install.sh or share pack.",
+            "Tip:".yellow()
+        );
+    }
+    if editor_choice == grok_index {
+        println!(
+            "{} For full Grok experience (hooks, skills, agents, plugins): run plugin/codecortex/grok/install.sh [--symlink] from project root. Grok Build auto-picks AGENTS.md + .grok/ contents + MCP.",
+            "Tip:".yellow()
+        );
+        // For Grok we also ensure .grok/ exists early so follow-on tools (and the mcp-with-a2a file) have a home.
+        let _ = std::fs::create_dir_all(".grok");
+    }
+
+    // Phase 3: Profile-driven autoconfig (agents/skills/hooks/rules + manifest from index)
+    println!();
+    println!(
+        "{}",
+        "Step 7: Profile-Driven Autoconfig (optional)".cyan().bold()
+    );
+    println!(
+        "Use the indexed project profile to auto-generate .ai-sync.toml, activate matching agents/skills, and render editor guidance (.cursor/.grok)."
+    );
+
+    if Confirm::new()
+        .with_prompt("Run profile-driven bootstrap now (cortex workspace bootstrap with agent pack + manifest)?")
+        .default(true)
+        .interact()?
+    {
+        println!("Running: cargo run -p cortex-cli -- workspace bootstrap (or built 'cortex workspace bootstrap') ...");
+        // Non-blocking suggestion; user can re-run with --overwrite later. Real impl would spawn but keep wizard non-fatal.
+        let status = std::process::Command::new("cortex")
+            .args(["workspace", "bootstrap"])
+            .status();
+        match status {
+            Ok(s) if s.success() => println!("{} Autoconfig bootstrap completed (or partial).", "✓".green()),
+            _ => {
+                println!("{} 'cortex' not in PATH yet or bootstrap skipped. After install, run manually:", "ℹ".yellow());
+                println!("  cortex workspace bootstrap");
+                println!("  # or via MCP: manage_codecortex(action=bootstrap, install_agent_pack=true)");
+            }
+        }
+        println!("This uses get_project_profile + renders profile-specific guidance and .ai-sync.toml.");
+    }
+
+    // Full smart TOML merge (core wizard choices + A2A) using toml_edit.
+    // This preserves user comments, custom keys, and sections not touched by wizard.
+    if Confirm::new()
+        .with_prompt("Write wizard choices (FalkorDB / vector / LLM / A2A) via smart merge into ~/.cortex/config.toml ?")
+        .default(true)
+        .interact()?
+    {
+        if let Err(e) = smart_merge_wizard_config(config, enable_a2a, None) {
+            println!("{} Smart merge failed ({}); falling back to direct save", "⚠".yellow(), e);
+            let _ = config.save();
+        }
+    }
+
     // Generate .env file
     if Confirm::new()
         .with_prompt("Generate .env file with configuration?")
@@ -579,8 +953,14 @@ CORTEX_FALKORDB_PASSWORD={}
     println!();
     println!("Next Steps:");
     println!("  1. Run 'cortex doctor' to verify your setup");
-    println!("  2. Run 'cortex index /path/to/code' to index a repository");
-    println!("  3. Run 'cortex mcp start' to start the MCP server");
+    println!("  2. Run 'cortex index /path/to/code' to index a repository (enables profile)");
+    println!(
+        "  3. Run 'cortex workspace bootstrap' (or MCP manage_codecortex bootstrap + install_agent_pack) for profile-driven agents/skills/hooks + .ai-sync.toml"
+    );
+    println!("  4. Run 'cortex mcp start' to start the MCP server");
+    println!(
+        "  5. Use get_project_profile before impact work; bootstrap again after big index changes."
+    );
     println!();
 
     Ok(())
@@ -607,5 +987,69 @@ mod tests {
     #[test]
     fn ollama_socket_addrs_rejects_invalid_url() {
         assert!(ollama_socket_addrs("http:///missing-host").is_none());
+    }
+
+    #[test]
+    fn smart_merge_wizard_config_overlays_wizard_fields_preserves_comments_and_extras() {
+        // Manual unique temp file (no extra dev-dep required)
+        let unique = format!(
+            "/tmp/cortex-test-merge-{}-config.toml",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let tmp_path = PathBuf::from(&unique);
+        let _ = std::fs::remove_file(&tmp_path);
+
+        // Seed an existing config with comments + user extras + some pre-existing values
+        let initial = r#"# User header comment - must survive
+falkordb_uri = "falkor://old:6379"
+# custom user note
+indexing_profile = "conservative"
+
+[vector]
+store_type = "lancedb"
+# user comment inside table
+store_path = "/old/vectors"
+
+[extra]
+user_key = "keep-me"
+"#;
+        std::fs::write(&tmp_path, initial).expect("write seed");
+
+        // Simulate wizard collected config (partial overrides)
+        let mut cfg = CortexConfig::default();
+        cfg.falkordb_uri = "falkor://127.0.0.1:6379".to_string();
+        cfg.falkordb_password = "s3cret".to_string();
+        cfg.vector.store_type = "json".to_string();
+        cfg.vector.store_path = PathBuf::from("/tmp/test-vecs");
+        cfg.vector.embedding_dim = 768;
+        cfg.llm.provider = "ollama".to_string();
+        cfg.indexing_profile = "highspeed".to_string();
+        // a2a not enabled in struct, but we pass flag
+
+        // Run merge targeting our temp (A2A enabled)
+        let res = smart_merge_wizard_config(&cfg, true, Some(tmp_path.clone()));
+        assert!(res.is_ok(), "merge should succeed: {:?}", res.err());
+
+        let merged = std::fs::read_to_string(&tmp_path).unwrap();
+
+        // Overlays happened (core wizard values)
+        assert!(merged.contains("falkordb_uri = \"falkor://127.0.0.1:6379\""));
+        assert!(merged.contains("store_type = \"json\""));
+        assert!(merged.contains("embedding_dim = 768"));
+        assert!(
+            merged.contains("a2a_spawn_session = true")
+                || merged.contains("a2a_spawn_session=true")
+        );
+
+        // Top-level comment + unrelated user section preserved (key "smart" property)
+        assert!(merged.contains("# User header comment - must survive"));
+        assert!(merged.contains("[extra]"));
+        assert!(merged.contains("user_key = \"keep-me\""));
+
+        // Cleanup
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }

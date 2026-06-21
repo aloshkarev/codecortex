@@ -1,0 +1,28 @@
+project_name = "feature-delivery"
+language_overrides = ["rust", "typescript", "python", "go", "cpp", "c"]
+
+[targets]
+cursor = true
+zed = true
+cli = true
+codex = true
+
+[activation]
+mcp_servers = ["context7", "codecortex"]
+skills = ["feature-forge", "test-master", "code-reviewer"]
+agents = ["code-reviewer", "system-architecture-designer", "techlead-reviewer"]
+
+[project_profile]
+enabled = true
+description = "Feature delivery profile for plan-implement-verify loops with release readiness gates."
+structure = ["service", "api", "feature"]
+tasks = ["feature_delivery", "code_review", "performance"]
+language_hints = ["rust", "typescript", "python", "go", "cpp", "c"]
+
+[memory_bank]
+enabled = true
+path = ".cursor/rules/init_memory_bank.mdc"
+preserve_overrides = true
+
+[provisioning]
+strategy = "hybrid"

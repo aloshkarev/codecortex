@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+AI_WORKSPACE="${AI_WORKSPACE:-$HOME/.ai-workspace}"
+BIN_DIR="${AI_WORKSPACE}/.local/bin"
+SHELL_DIR="${AI_WORKSPACE}/.shell"
+BASH_COMPLETIONS_DIR="${AI_WORKSPACE}/.local/share/bash-completion/completions"
+ZSH_COMPLETIONS_DIR="${AI_WORKSPACE}/.local/share/zsh/site-functions"
+FISH_COMPLETIONS_DIR="${AI_WORKSPACE}/.local/share/fish/vendor_completions.d"
+CLAUDE_PLUGIN_DIR="${AI_WORKSPACE}/.claude-plugin"
+CLAUDE_COMMANDS_DIR="${AI_WORKSPACE}/.claude/commands"
+
+ok() { printf "OK    %s\n" "$1"; }
+warn() { printf "WARN  %s\n" "$1"; }
+fail() { printf "FAIL  %s\n" "$1"; }
+
+doctor() {
+  local failed=0
+
+  if [[ -d "$AI_WORKSPACE" ]]; then ok "workspace exists: $AI_WORKSPACE"; else fail "workspace missing: $AI_WORKSPACE"; failed=1; fi
+  if [[ -d "$BIN_DIR" ]]; then ok "bin dir exists: $BIN_DIR"; else fail "bin dir missing: $BIN_DIR"; failed=1; fi
+
+  for bin in rulesync agentsync instructionkit policyctl impactctl driftctl migrationctl auditctl; do
+    if [[ -x "$BIN_DIR/$bin" ]]; then
+      ok "binary present: $BIN_DIR/$bin"
+    else
+      fail "binary missing or not executable: $BIN_DIR/$bin"
+      failed=1
+    fi
+  done
+
+  if command -v cortex >/dev/null 2>&1; then
+    ok "codecortex CLI available: cortex"
+  else
+    warn "codecortex CLI missing: install from github.com/aloshkarev/codecortex"
+  fi
+
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) ok "PATH contains $BIN_DIR" ;;
+    *) warn "PATH does not include $BIN_DIR in current shell session" ;;
+  esac
+
+  local bash_line="[ -f \"${SHELL_DIR}/ai-tools.sh\" ] && source \"${SHELL_DIR}/ai-tools.sh\""
+  local zsh_line="[ -f \"${SHELL_DIR}/ai-tools.sh\" ] && source \"${SHELL_DIR}/ai-tools.sh\""
+  local fish_line="test -f \"${SHELL_DIR}/ai-tools.fish\"; and source \"${SHELL_DIR}/ai-tools.fish\""
+
+  if [[ -f "$HOME/.bashrc" ]] && grep -Fq "$bash_line" "$HOME/.bashrc"; then ok "~/.bashrc hook found"; else warn "~/.bashrc hook not found"; fi
+  if [[ -f "$HOME/.zshrc" ]] && grep -Fq "$zsh_line" "$HOME/.zshrc"; then ok "~/.zshrc hook found"; else warn "~/.zshrc hook not found"; fi
+  if [[ -f "$HOME/.config/fish/config.fish" ]] && grep -Fq "$fish_line" "$HOME/.config/fish/config.fish"; then ok "fish hook found"; else warn "fish hook not found"; fi
+
+  for shell in bash zsh fish; do
+    case "$shell" in
+      bash)
+        for c in rulesync agentsync instructionkit; do
+          [[ -f "${BASH_COMPLETIONS_DIR}/${c}" ]] && ok "bash completion: ${c}" || warn "bash completion missing: ${c}"
+        done
+        ;;
+      zsh)
+        for c in rulesync agentsync instructionkit; do
+          [[ -f "${ZSH_COMPLETIONS_DIR}/_${c}" ]] && ok "zsh completion: ${c}" || warn "zsh completion missing: ${c}"
+        done
+        ;;
+      fish)
+        for c in rulesync agentsync instructionkit; do
+          [[ -f "${FISH_COMPLETIONS_DIR}/${c}.fish" ]] && ok "fish completion: ${c}" || warn "fish completion missing: ${c}"
+        done
+        ;;
+    esac
+  done
+
+  local servers_toml="${AI_WORKSPACE}/mcp/servers.toml"
+  if [[ -f "$servers_toml" ]]; then
+    ok "mcp config found: $servers_toml"
+    for required in context7 docker_mcp codecortex; do
+      if grep -Fq "[$required]" "$servers_toml"; then
+        ok "mcp required server configured: $required"
+      else
+        warn "mcp required server missing: $required"
+      fi
+    done
+  else
+    warn "mcp config missing: $servers_toml"
+  fi
+
+  local plugin_json="${CLAUDE_PLUGIN_DIR}/plugin.json"
+  local marketplace_json="${CLAUDE_PLUGIN_DIR}/marketplace.json"
+  if [[ -f "$plugin_json" ]]; then
+    ok "claude plugin manifest found: $plugin_json"
+  else
+    warn "claude plugin manifest missing: $plugin_json"
+  fi
+  if [[ -f "$marketplace_json" ]]; then
+    ok "claude plugin marketplace found: $marketplace_json"
+  else
+    warn "claude plugin marketplace missing: $marketplace_json"
+  fi
+
+  for cmd in mcp-policy-sync feature-delivery subagent-dispatch; do
+    if [[ -f "${CLAUDE_COMMANDS_DIR}/${cmd}.md" ]]; then
+      ok "claude command found: ${cmd}.md"
+    else
+      warn "claude command missing: ${CLAUDE_COMMANDS_DIR}/${cmd}.md"
+    fi
+  done
+
+  if [[ -f "${AI_WORKSPACE}/AGENTS.md" ]]; then
+    ok "codex subagent orchestration file found: AGENTS.md"
+  else
+    warn "codex subagent orchestration file missing: AGENTS.md"
+  fi
+
+  for idx in agents/index.json skills/index.json mcp/index.json; do
+    if [[ -f "${AI_WORKSPACE}/${idx}" ]]; then
+      ok "routing catalog found: ${idx}"
+    else
+      warn "routing catalog missing: ${idx}"
+    fi
+  done
+
+  if [[ "$failed" -ne 0 ]]; then
+    echo
+    echo "Doctor found critical issues."
+    exit 1
+  fi
+  echo
+  echo "Doctor checks passed."
+}
+
+usage() {
+  cat <<'EOF'
+Usage: tools <command>
+
+Commands:
+  doctor    Validate AI tools shell integration and binaries
+EOF
+}
+
+main() {
+  local cmd="${1:-}"
+  case "$cmd" in
+    doctor) doctor ;;
+    ""|-h|--help|help) usage ;;
+    *)
+      echo "Unknown command: $cmd" >&2
+      usage
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"

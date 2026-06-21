@@ -1,0 +1,26 @@
+{
+  "defaults": [
+    "context7",
+    "docker_mcp",
+    "codecortex"
+  ],
+  "by_language": {
+    "c": ["codecortex"],
+    "cpp": ["codecortex"],
+    "rust": ["codecortex"],
+    "go": ["codecortex"],
+    "python": ["codecortex"],
+    "typescript": ["codecortex"]
+  },
+  "by_task": {
+    "research": ["context7"],
+    "impact_analysis": ["codecortex"],
+    "container_workflows": ["docker_mcp"],
+    "incident_response": ["docker_mcp"],
+    "mcp_policy_sync": ["context7", "docker_mcp", "codecortex"],
+    "feature_delivery": ["context7", "codecortex"]
+  },
+  "aliases": {
+    "user-dash-api": "user_dash_api"
+  }
+}

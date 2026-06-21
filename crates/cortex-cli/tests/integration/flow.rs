@@ -454,17 +454,17 @@ fn mcp_request(
     request: Value,
     timeout_secs: u64,
 ) -> Result<Value, String> {
-    let mut child = Command::new(&ctx.bin_path)
-        .arg("mcp")
+    let mut cmd = Command::new(&ctx.bin_path);
+    cmd.arg("mcp")
         .arg("start")
         .env("HOME", ctx.home_dir.as_os_str());
     if std::env::var("CORTEX_TEST_EMBEDDER").ok().as_deref() == Some("1") {
-        child.env("CORTEX_TEST_EMBEDDER", "1");
+        cmd.env("CORTEX_TEST_EMBEDDER", "1");
     }
     if std::env::var("CORTEX_TEST_GRAPH").ok().as_deref() == Some("1") {
-        child.env("CORTEX_TEST_GRAPH", "1");
+        cmd.env("CORTEX_TEST_GRAPH", "1");
     }
-    let mut child = child
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

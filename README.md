@@ -1,4 +1,4 @@
-# CodeCortex
+# CodeCortex (v1.1)
 
 <!-- BEGIN: Implemented Workspace Variant -->
 
@@ -47,10 +47,12 @@ chmod +x ~/.local/bin/cortex
 mkdir -p ~/.cortex
 docker run -d --name codecortex-falkordb -p 6379:6379 falkordb/falkordb:latest
 cat > ~/.cortex/config.toml <<'CFG'
-backend_type = "falkordb"
+# FalkorDB (current: no backend_type)
 falkordb_uri = "falkor://127.0.0.1:6379"
 falkordb_graph = "codecortex"
+indexing_profile = "highspeed"
 max_batch_size = 4096
+falkordb_unwind_batch_max = 4096
 CFG
 
 # Verify and index
@@ -162,11 +164,13 @@ Client integration examples:
 ### MCP Tool Coverage
 
 - **Indexing and watch**: `add_code_to_graph`, `watch_directory`, `list_watched_paths`, `unwatch_directory`
-- **Search and analysis**: `find_code`, `analyze_code_relationships`, `execute_cypher_query`, `find_dead_code`, `go_to_definition`, `find_all_usages`, `quick_info`, `branch_structural_diff`, `pr_review`, `find_similar_across_projects`, `find_shared_dependencies`, `compare_api_surface`, `calculate_cyclomatic_complexity`
+- **Search and analysis**: `find_code`, `analyze_code_relationships`, `execute_cypher_query`, `find_dead_code`, `find_clones`, `go_to_definition`, `find_all_usages`, `quick_info`, `branch_structural_diff`, `pr_review`, `find_similar_across_projects`, `find_shared_dependencies`, `compare_api_surface`, `calculate_cyclomatic_complexity`
 - **Vector and hybrid search**: `vector_index_repository`, `vector_index_file`, `vector_search`, `vector_search_hybrid`, `search_across_projects`, `vector_index_status`, `vector_delete_repository`
 - **Agent context**: `get_context_capsule`, `get_patch_context`, `get_delta_context`, `get_test_context`, `get_api_contract`, `summarize_module`, `estimate_context_cost`, `recommend_tools`, `tools_search`, `tool_profile`, `get_tool_guidance`, `explain_index_freshness`, `get_impact_graph`, `search_logic_flow`, `get_skeleton`, `get_signature`, `find_tests`, `explain_result`, `index_status`, `ctx_stats`, `ctx_grep`, `ctx_slice`, `ctx_peek`
 - **Repository and project operations**: `list_indexed_repositories`, `delete_repository`, `get_repository_stats`, `list_projects`, `add_project`, `remove_project`, `set_current_project`, `get_current_project`, `list_branches`, `refresh_project`, `project_status`, `project_sync`, `project_branch_diff`, `project_queue_status`, `project_metrics`
-- **Memory, jobs, bundles, and diagnostics**: `save_observation`, `get_session_context`, `search_memory`, `check_job_status`, `list_jobs`, `load_bundle`, `export_bundle`, `check_health`, `diagnose`, `workspace_setup`, `manage_codecortex`, `cortex_a2a_spawn_session`, `cortex_a2a_get_task`, `cortex_a2a_send_message`, `cortex_a2a_cancel_task`, `cortex_a2a_list_tasks`, `cortex_a2a_subscribe_task`, `cortex_a2a_list_push_configs`, `submit_lsp_edges`, `analyze_refactoring`, `find_patterns`
+- **Memory, jobs, bundles, and diagnostics**: `save_observation`, `get_session_context`, `search_memory`, `check_job_status`, `list_jobs`, `load_bundle`, `export_bundle`, `check_health`, `diagnose`, `get_project_profile`, `workspace_setup`, `manage_codecortex`, `cortex_a2a_spawn_session`, `cortex_a2a_get_task`, `cortex_a2a_send_message`, `cortex_a2a_cancel_task`, `cortex_a2a_list_tasks`, `cortex_a2a_subscribe_task`, `cortex_a2a_list_push_configs`, `submit_lsp_edges`, `analyze_refactoring`, `find_patterns`
+
+**Profile-driven autoconfig**: `get_project_profile` (enhanced tech stack from analyzer: Cargo deps/frameworks, multi-lang signals) → shared `recommended_activation(profile, catalogs)` (auto-loads by_language/by_task/defaults) in bootstrap (MCP `workspace_setup`/`manage_codecortex` or CLI `cortex workspace bootstrap`) populates `.ai-sync.toml` + renders guidance (`.cursor/...`, `.grok/...`) + optional A2A spawn with rich catalog lookup (workspace/, pack, servers.toml, share/plugin). Preflights (`check_health` + `index_status` + `get_patch_context` scoped) and freshness are mandatory before edits. Hooks inject profile context. See `docs/INTEGRATION.md`.
 
 Agent-facing context tools return bounded metadata including freshness, token budget, estimated tokens, source exposure policy, omitted context, warnings, and suggested next tools. Source snippets are redacted for common secret-bearing lines before being returned.
 

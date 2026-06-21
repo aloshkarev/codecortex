@@ -1,0 +1,11 @@
+[package]
+name = "rulesync"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+toml.workspace = true
+sync-core = { path = "../sync-core" }

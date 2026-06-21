@@ -23,18 +23,24 @@ cortex index "$(pwd)" --force
 cortex vector-index "$(pwd)"   # optional; needed for vector_search_hybrid
 ```
 
-## MCP verification
+## MCP verification + tech stack + quality
 
 If **codecortex** / **user-codecortex** MCP is connected:
 
-1. `manage_codecortex` with `action=assess` (or `check_health` + `index_status`)
-2. First-time project assets: `manage_codecortex` with `action=bootstrap`, `install_agent_pack=true` — or `workspace_setup` with `install_agent_pack=true`, `generate_configs=true`
-3. Optional keep-warm index: `enable_watch=true` on either tool
-4. If `freshness` is stale/unknown, run indexing steps above or delegate **codecortex-indexer** subagent
+1. Preflight: `check_health` + `index_status` (note: graph may report unknown freshness; profile uses FS fallbacks) + `get_project_profile` (tech stack: langs/signals/dep-*/frameworks from enhanced analyzer + Cargo/other manifests)
+2. Auto skill/agents: shared recommended_activation(profile, catalogs) auto-loads by_language/by_task + defaults from indexes (workspace/share/pack), merges profile signals/dep-*/frameworks, populates .ai-sync.toml uniformly in CLI/MCP. Renders guidance.
+3. A2A: spawn for propose-project-agents using profile payload + catalog lookup
+4. Quality working with codebase: ALWAYS start with `get_project_profile` (via manage/bootstrap or doctor), use `get_patch_context` (scoped include_paths + budget_tokens) before *any* edit, check response `freshness`. Inject/use profile/tech-stack (langs, signals, dep-*, frameworks from analyzer + Cargo) + .ai-sync activation for context. Shared helper + catalogs drive skills/agents. Prefer `recommend_tools` first. 
 
-Read MCP resource `codecortex://guide/agent-pack-bootstrap` for env vars and install paths.
+Example A2A (structured):
+`cortex_a2a_spawn_session task="ANALYZE profile + catalogs (by_language/by_task); RECOMMEND tech-stack matched activation ONLY from indexes; OUTPUT patches + rationale" workflow="patch_plan"`
+
+Read `codecortex://guide/agent-pack-bootstrap`.
 
 ## After setup
+
+Run profile-driven autoconfig for agents/skills/hooks/rules:
+`cortex workspace bootstrap` (CLI) or MCP `workspace_setup` / `manage_codecortex(bootstrap)` — uses get_project_profile to populate .ai-sync.toml + render guidance.
 
 Point the user to packaged capabilities:
 
