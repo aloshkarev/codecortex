@@ -578,8 +578,17 @@ impl RefactoringEngine {
 
         for rec in recommendations {
             *by_category.entry(rec.smell_type.category()).or_default() += 1;
-            *by_priority.entry(rec.priority.clone()).or_default() += 1;
-            *by_technique.entry(rec.technique.clone()).or_default() += 1;
+            // Optimization: Avoid unconditional clone() allocation for existing keys
+            if let Some(val) = by_priority.get_mut(&rec.priority) {
+                *val += 1;
+            } else {
+                by_priority.insert(rec.priority.clone(), 1);
+            }
+            if let Some(val) = by_technique.get_mut(&rec.technique) {
+                *val += 1;
+            } else {
+                by_technique.insert(rec.technique.clone(), 1);
+            }
         }
 
         RefactoringSummary {

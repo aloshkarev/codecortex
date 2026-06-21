@@ -579,7 +579,12 @@ impl ContextCapsuleBuilder {
             };
 
             if path_score > 0.0 {
-                *path_scores.entry(result.path.clone()).or_insert(0.0) += path_score;
+                // Optimization: Avoid unconditional clone() allocation for existing keys
+                if let Some(val) = path_scores.get_mut(&result.path) {
+                    *val += path_score;
+                } else {
+                    path_scores.insert(result.path.clone(), path_score);
+                }
 
                 if let Some(dir) = std::path::Path::new(&result.path).parent() {
                     let dir_str = dir.to_string_lossy().to_string();
