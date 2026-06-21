@@ -708,6 +708,7 @@ pub fn run_setup_wizard(config: &mut CortexConfig) -> Result<()> {
     let editor_options = vec![
         "Cursor (full hooks, rules, subagents)",
         "Zed (context_servers + instructions)",
+        "Gemini CLI",
         "Hermes / agent runtimes",
         "Codex CLI / OpenAI codex",
         "Claude Code / generic",
@@ -862,21 +863,22 @@ pub fn run_setup_wizard(config: &mut CortexConfig) -> Result<()> {
     );
 
     if Confirm::new()
-        .with_prompt("Run profile-driven bootstrap now (cortex workspace bootstrap with agent pack + manifest)?")
+        .with_prompt("Run profile-driven bootstrap now (cortex workspace bootstrap with agent pack + manifest for chosen editor)?")
         .default(true)
         .interact()?
     {
-        println!("Running: cargo run -p cortex-cli -- workspace bootstrap (or built 'cortex workspace bootstrap') ...");
-        // Non-blocking suggestion; user can re-run with --overwrite later. Real impl would spawn but keep wizard non-fatal.
+        // Use broad targets for full automation across all supported editors
+        let t = "cursor,zed,grok,hermes,codex,gemini,claude";
+        println!("Running: cortex workspace bootstrap --targets {} ...", t);
         let status = std::process::Command::new("cortex")
-            .args(["workspace", "bootstrap"])
+            .args(["workspace", "bootstrap", "--targets", t])
             .status();
         match status {
-            Ok(s) if s.success() => println!("{} Autoconfig bootstrap completed (or partial).", "✓".green()),
+            Ok(s) if s.success() => println!("{} Autoconfig bootstrap for {} completed (or partial).", "✓".green(), t),
             _ => {
                 println!("{} 'cortex' not in PATH yet or bootstrap skipped. After install, run manually:", "ℹ".yellow());
-                println!("  cortex workspace bootstrap");
-                println!("  # or via MCP: manage_codecortex(action=bootstrap, install_agent_pack=true)");
+                println!("  cortex workspace bootstrap --targets {}", t);
+                println!("  # or via MCP: manage_codecortex(action=bootstrap, install_agent_pack=true, targets=[\"{}\"])", t);
             }
         }
         println!("This uses get_project_profile + renders profile-specific guidance and .ai-sync.toml.");

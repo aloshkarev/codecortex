@@ -2875,11 +2875,21 @@ impl CortexHandler {
             if repo_path.join(".cursor").exists() {
                 detected.push("cursor".to_string());
             }
-            if repo_path.join("CLAUDE.md").exists() {
-                detected.push("claude".to_string());
+            if repo_path.join(".grok").exists() || repo_path.join(".grok/settings.json").exists() {
+                detected.push("grok".to_string());
+            }
+            if repo_path.join("GEMINI.md").exists() {
+                detected.push("gemini".to_string());
             }
             if repo_path.join("AGENTS.md").exists() {
                 detected.push("codex".to_string());
+                detected.push("hermes".to_string()); // often shares
+            }
+            if repo_path.join(".config/zed/settings.json").exists() || repo_path.join(".zed").exists() {
+                detected.push("zed".to_string());
+            }
+            if repo_path.join("CLAUDE.md").exists() {
+                detected.push("claude".to_string());
             }
         }
 
@@ -2896,31 +2906,39 @@ impl CortexHandler {
         let mut agent_pack: Option<AgentPackInstallResult> = None;
         let mut watch_started: Vec<String> = Vec::new();
 
+        let default_targets: Vec<String> = vec![
+            "cursor".to_string(),
+            "zed".to_string(),
+            "grok".to_string(),
+            "hermes".to_string(),
+            "codex".to_string(),
+            "gemini".to_string(),
+            "cli".to_string(),
+        ];
+        let targets = req.targets.clone().unwrap_or_else(|| default_targets.clone());
+
         if install_pack {
             let pack_override = req.agent_pack_root.as_deref().map(PathBuf::from);
             let pack_root = resolve_agent_pack(&repo_path, pack_override.as_deref());
             match pack_root {
                 Some(root) => {
-                    let targets = req.targets.clone().unwrap_or_else(|| vec!["cursor".to_string()]);
-                    if targets.iter().any(|t| t == "cursor") {
-                        let mut opts =
-                            AgentPackInstallOptions::for_repo(&repo_path, &root);
-                        opts.overwrite = overwrite;
-                        opts.non_interactive = non_interactive;
-                        opts.install_mcp = generate_configs;
-                        opts.install_cursor_mcp = install_cursor_mcp;
-                        opts.profile = project_profile.clone();
-                        opts.targets = req.targets.clone();
-                        match install_agent_pack(opts) {
-                            Ok(result) => {
-                                created.extend(result.installed.clone());
-                                warnings.extend(result.warnings.clone());
-                                agent_pack = Some(result);
-                            }
-                            Err(e) => warnings.push(format!("agent pack install failed: {e}")),
+                    let mut opts =
+                        AgentPackInstallOptions::for_repo(&repo_path, &root);
+                    opts.overwrite = overwrite;
+                    opts.non_interactive = non_interactive;
+                    opts.install_mcp = generate_configs;
+                    opts.install_cursor_mcp = install_cursor_mcp;
+                    opts.install_hooks = targets.iter().any(|t| t == "cursor" || t == "grok" || t == "all");
+                    opts.install_rules = targets.iter().any(|t| t == "cursor" || t == "zed" || t == "all");
+                    opts.profile = project_profile.clone();
+                    opts.targets = Some(targets.clone());
+                    match install_agent_pack(opts) {
+                        Ok(result) => {
+                            created.extend(result.installed.clone());
+                            warnings.extend(result.warnings.clone());
+                            agent_pack = Some(result);
                         }
-                    } else {
-                        warnings.push("only cursor target is supported in v1".to_string());
+                        Err(e) => warnings.push(format!("agent pack install failed: {e}")),
                     }
                 }
                 None => warnings.push(
@@ -2928,11 +2946,11 @@ impl CortexHandler {
                         .to_string(),
                 ),
             }
-            if let Some(p) = &project_profile {
-                // Improved auto skill/agents management: dynamic from profile + tech stack
-                let manifest_path = repo_path.join(".ai-sync.toml");
-                let should_write = !manifest_path.exists() || overwrite;
-                if should_write {
+            let manifest_path = repo_path.join(".ai-sync.toml");
+            let should_write = !manifest_path.exists() || overwrite;
+            if should_write {
+                if let Some(p) = &project_profile {
+                    // Improved auto skill/agents management: dynamic from profile + tech stack
                     let primary = p
                         .primary_language
                         .clone()
@@ -2965,9 +2983,7 @@ skills = [{}]
 agents = [{}]
 
 [targets]
-cursor = true
-grok = true
-cli = true
+{}
 "#,
                         repo.replace(['/', '\\', ':'], "-"),
                         primary,
@@ -2989,12 +3005,24 @@ cli = true
                             .iter()
                             .map(|a| format!("\"{}\"", a))
                             .collect::<Vec<_>>()
-                            .join(", ")
+                            .join(", "),
+                        targets.iter().map(|t| format!("{} = true", t)).collect::<Vec<_>>().join("\n")
                     );
                     if fs::write(&manifest_path, content).is_ok() {
                         created.push(".ai-sync.toml".to_string());
                     }
+                } else {
+                    // Basic with targets even without profile
+                    let basic = format!(
+                        "[targets]\n{}\n# Run index + re-bootstrap for full profile/activation\n",
+                        targets.iter().map(|t| format!("{} = true", t)).collect::<Vec<_>>().join("\n")
+                    );
+                    if fs::write(&manifest_path, basic).is_ok() {
+                        created.push(".ai-sync.toml (basic)".to_string());
+                    }
                 }
+            }
+            if let Some(p) = &project_profile {
                 // Phase 2+: richer A2A with actual catalog lookup
                 let profile_json = serde_json::to_string(p).unwrap_or_default();
 
@@ -3200,16 +3228,15 @@ skills = [{}]
 agents = [{}]
 
 [targets]
-cursor = true
-grok = true
-cli = true
+{}
 "#,
                             repo.replace(['/', '\\', ':'], "-"),
                             p.structure,
                             p.primary_language.as_deref().unwrap_or("rust"),
                             mcp_s,
                             sk,
-                            ag
+                            ag,
+                            targets.iter().map(|t| format!("{} = true", t)).collect::<Vec<_>>().join("\n")
                         );
                         if std::fs::write(&manifest_path, content).is_ok() {
                             created.push(".ai-sync.toml (patched from A2A result)".to_string());

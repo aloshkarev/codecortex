@@ -6,7 +6,7 @@
 
 ## Supported Models & SOTA Prompt Guidelines (2026)
 
-Target exactly: fable 5, opus 4.8, gpt 5.5, kimi 2.7, glm 5.2, gemini 3.1 pro, qwen 3.7.
+Target exactly: fable 5, opus 4.8, gpt 5.5, kimi 2.7, glm 5.2, gemini 3.1 pro, qwen 3.7 for hosts: cursor, zed, gemini, codex, hermes, grok, claude.
 
 ### Fable 5
 - Agent: `<thinking>` + micro-steps. Force freshness+budget early. Spawn on >4 calls or uncertainty. "No edits until Accept from validator".
@@ -110,9 +110,9 @@ Adapt the same skeleton:
 
 ## Integration with Hosts
 
-- Cursor: Use with `codecortex-a2a` and `codecortex-core` rules.
+- Cursor, Grok, Claude: Use with `codecortex-a2a` and `codecortex-core` rules or equivalent.
 - Zed: Add to assistant system prompt or context.
-- Codex / Hermes: Provide as custom system prompt when starting session.
+- Gemini, Codex / Hermes: Provide as custom system prompt when starting session.
 - Always pair with the generated MCP config from `cortex mcp config --for <host> --with-a2a`.
 
 See also:

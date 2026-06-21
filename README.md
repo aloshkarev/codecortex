@@ -170,7 +170,7 @@ Client integration examples:
 - **Repository and project operations**: `list_indexed_repositories`, `delete_repository`, `get_repository_stats`, `list_projects`, `add_project`, `remove_project`, `set_current_project`, `get_current_project`, `list_branches`, `refresh_project`, `project_status`, `project_sync`, `project_branch_diff`, `project_queue_status`, `project_metrics`
 - **Memory, jobs, bundles, and diagnostics**: `save_observation`, `get_session_context`, `search_memory`, `check_job_status`, `list_jobs`, `load_bundle`, `export_bundle`, `check_health`, `diagnose`, `get_project_profile`, `workspace_setup`, `manage_codecortex`, `cortex_a2a_spawn_session`, `cortex_a2a_get_task`, `cortex_a2a_send_message`, `cortex_a2a_cancel_task`, `cortex_a2a_list_tasks`, `cortex_a2a_subscribe_task`, `cortex_a2a_list_push_configs`, `submit_lsp_edges`, `analyze_refactoring`, `find_patterns`
 
-**Profile-driven autoconfig**: `get_project_profile` (enhanced tech stack from analyzer: Cargo deps/frameworks, multi-lang signals) → shared `recommended_activation(profile, catalogs)` (auto-loads by_language/by_task/defaults) in bootstrap (MCP `workspace_setup`/`manage_codecortex` or CLI `cortex workspace bootstrap`) populates `.ai-sync.toml` + renders guidance (`.cursor/...`, `.grok/...`) + optional A2A spawn with rich catalog lookup (workspace/, pack, servers.toml, share/plugin). Preflights (`check_health` + `index_status` + `get_patch_context` scoped) and freshness are mandatory before edits. Hooks inject profile context. See `docs/INTEGRATION.md`.
+**Profile-driven autoconfig**: `get_project_profile` (enhanced tech stack from analyzer: Cargo deps/frameworks, multi-lang signals) → shared `recommended_activation(profile, catalogs)` (auto-loads by_language/by_task/defaults) in bootstrap (MCP `workspace_setup`/`manage_codecortex` or CLI `cortex workspace bootstrap`) populates `.ai-sync.toml` + renders guidance for all supported editors (`.cursor/...`, `.grok/...`, ZED, GEMINI.md, AGENTS.md etc.) + optional A2A spawn with rich catalog lookup (workspace/, pack, servers.toml, share/plugin). Preflights (`check_health` + `index_status` + `get_patch_context` scoped) and freshness are mandatory before edits. Hooks inject profile context. See `docs/INTEGRATION.md`.
 
 Agent-facing context tools return bounded metadata including freshness, token budget, estimated tokens, source exposure policy, omitted context, warnings, and suggested next tools. Source snippets are redacted for common secret-bearing lines before being returned.
 
@@ -242,7 +242,7 @@ cargo test --workspace
 
 ## Agent skills
 
-Canonical agent skills live under `docs/skills/` and are symlinked for Cursor at `.cursor/skills/`:
+Canonical agent skills live under `docs/skills/` and are installed (via bootstrap) to `.cursor/skills/`, `.grok/skills/`, `.ai-sync/skills/` etc. for supported editors:
 
 | Skill | Purpose |
 | --- | --- |
@@ -252,11 +252,11 @@ Canonical agent skills live under `docs/skills/` and are symlinked for Cursor at
 
 See [AGENTS.md](AGENTS.md) for the default discover → act → verify loop and MCP resource URIs.
 
-**Subagents** (Task delegation): [docs/agents/](docs/agents/) — `codecortex-indexer`, `codecortex-analyzer`, `codecortex-pr-reviewer`, `codecortex-patch-planner` (symlinked at `.cursor/agents/`).
+**Subagents** (Task delegation): [docs/agents/](docs/agents/) — `codecortex-indexer`, `codecortex-analyzer`, `codecortex-pr-reviewer`, `codecortex-patch-planner` (installed to editor locations via bootstrap, e.g. `.cursor/agents/`, `.grok/agents/`).
 
-**Cursor hooks and rules:** [docs/cursor/](docs/cursor/) — advisory hooks + [RULES-INDEX.md](docs/cursor/RULES-INDEX.md); rules in `.cursor/rules/codecortex-*.mdc`.
+**Editor-specific hooks and rules:** [docs/cursor/](docs/cursor/) and shared hooks — installed per-target via bootstrap (`.cursor/`, `.grok/`, workspace sync for zed etc.). See `docs/INTEGRATION.md` and `cortex workspace bootstrap --targets ...`.
 
-**Plugin (Claude Code + Cursor):** [plugin/codecortex/](plugin/codecortex/) — skills, agents, hooks, rules, MCP; sync via `plugin/codecortex/scripts/sync-from-docs.sh`.
+**Plugin (Claude Code + Cursor + Grok etc.):** [plugin/codecortex/](plugin/codecortex/) — skills, agents, hooks, rules, MCP (with subdirs for cursor/grok); use `cortex workspace bootstrap` for full multi-editor setup. Sync via `plugin/codecortex/scripts/sync-from-docs.sh`.
 
 ## Additional docs
 

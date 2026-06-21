@@ -1,11 +1,14 @@
 ---
 name: codecortex-indexing
-description: Guides graph and vector indexing, incremental updates, directory watch, background jobs, and freshness repair for CodeCortex. Use when the user mentions index, reindex, stale index, freshness, watch, vector-index, FalkorDB, Memgraph, Grafeo, add_code_to_graph, incremental indexing, index_status, or background jobs. Prefer MCP tools for agent-driven repair; use cortex CLI for operator bootstrap.
+description: Guides graph and vector indexing, incremental updates, directory watch, background jobs, and freshness repair for CodeCortex. Use when the user mentions index, reindex, stale index, freshness, watch, vector-index, FalkorDB, add_code_to_graph, incremental indexing, index_status, or background jobs. Prefer MCP tools for agent-driven repair; use cortex CLI for operator bootstrap. Invoke via /codecortex-indexing in Grok.
+user-invocable: true
+argument-hint: "index action (e.g. reindex src, repair freshness)"
+when-to-use: "When index is stale/unknown or before semantic/graph work; use check_health + index_status."
 ---
 
 # CodeCortex Indexing Skill
 
-*Canonical path: `docs/skills/codecortex-indexing/`; symlinked for Cursor at `.cursor/skills/codecortex-indexing`.*
+*Canonical path: `docs/skills/codecortex-indexing/`; installed via `cortex workspace bootstrap` to editor locations (`.cursor/skills/`, `.grok/skills/`, `.ai-sync/skills/` etc.).*
 
 ## Overview
 

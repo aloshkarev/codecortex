@@ -1,6 +1,6 @@
 # AI Config Sync Workspace
 
-Monorepo for unified AI-agent configuration management across Cursor, Zed, and CLI agents.
+Monorepo for unified AI-agent configuration management across editors (Cursor, Zed, Grok, Gemini, Codex/Hermes, Claude, etc.) and CLI agents.
 
 **CodeCortex integration (profile-driven)**: Use `get_project_profile` (tech stack: enhanced deps/frameworks/signals) + shared `recommended_activation` + catalogs to populate `.ai-sync.toml`. Run `cortex workspace bootstrap` or MCP `manage_codecortex(bootstrap)`. Preflights + `get_patch_context` before edits. A2A uses catalog lookup. See root `docs/INTEGRATION.md`.
 
@@ -116,7 +116,7 @@ Profiles:
 
 MCP behavior:
 
-- `.cursor/mcp.json` is merged with existing user content.
+- Editor mcp configs (e.g. .cursor/mcp.json, .grok/...) are merged; targets in .ai-sync.toml control which (cursor, zed, grok etc.).
 - User sections/top-level keys are preserved.
 - Managed server entries are updated from `mcp/servers.toml` without dropping user-defined servers.
 - Required managed servers are validated using `mcp/policies.toml` (`healthcheck.required_servers`).
@@ -164,7 +164,7 @@ Quick scenario entry points:
 
 Memory bank behavior:
 
-- When `[memory_bank].enabled = true`, sync materializes `init_memory_bank.mdc` (default path `.cursor/rules/init_memory_bank.mdc`).
+- When `[memory_bank].enabled = true`, sync materializes `init_memory_bank.mdc` (default often under .cursor/ or per-target).
 - Generated baseline includes project profiling metadata and active MCP/skills/agents.
 - Local project overrides are preserved between markers:
   - `<!-- memory-bank-overrides:start -->`

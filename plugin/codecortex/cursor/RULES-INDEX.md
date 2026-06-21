@@ -41,6 +41,5 @@ Full tool metadata: `codecortex://tools/catalog` or `cortex mcp tools --metadata
 | Type | Path |
 | --- | --- |
 | Rules | `.cursor/rules/codecortex-*.mdc` |
-| Hooks | `docs/cursor/hooks.json` (via `.cursor/hooks.json`) |
-| Skills | `docs/skills/` → `.cursor/skills/` |
-| Agents | `docs/agents/` → `.cursor/agents/` |
+| Hooks | installed to `.cursor/hooks.json` (and .grok/ etc) via bootstrap or pack; sources in docs/cursor/ + plugin packs |
+| Skills/Agents | Installed via `cortex workspace bootstrap` to `.cursor/skills/`, `.grok/skills/`, `.ai-sync/skills/` etc. (and corresponding agents dirs). See INTEGRATION.md. |

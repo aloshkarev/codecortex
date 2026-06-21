@@ -1,11 +1,8 @@
 # Cursor hooks (CodeCortex)
 
-Canonical hook configuration for this repository. For **other projects**, use the distribution pack: [plugin/codecortex/cursor/](../../plugin/codecortex/cursor/) (`install.sh` copies hooks and rules into `.cursor/`).
+Canonical hook sources for the pack live under `docs/cursor/`. For this repo and **other projects**, use `cortex workspace bootstrap` (installs per-target to `.cursor/`, `.grok/`, etc.). Distribution pack at `plugin/codecortex/cursor/`. The pack's install.sh (and grok equivalent) are legacy direct options.
 
-Cursor loads this repo via symlinks:
-
-- [`.cursor/hooks.json`](../../.cursor/hooks.json) → `docs/cursor/hooks.json`
-- [`.cursor/hooks/`](../../.cursor/hooks/) → `docs/cursor/hooks/`
+Canonical sources for hooks and rules are under `docs/cursor/` (and mirrored in the plugin pack). This repository's own `.cursor/` is populated via `cortex workspace bootstrap` (or pack install) — not live symlinks to the docs tree. For development of the pack, edit under `docs/cursor/` then sync.
 
 ## Prerequisites
 
@@ -35,4 +32,4 @@ All hooks are **advisory only**: they inject context and suggestions. They never
 
 - Rules: [`.cursor/rules/`](../../.cursor/rules/)
 - Sync index: [RULES-INDEX.md](RULES-INDEX.md)
-- Skills / agents: [AGENTS.md](../../AGENTS.md)
+- Full multi-editor: [docs/INTEGRATION.md](../INTEGRATION.md); `cortex workspace bootstrap --targets ...`

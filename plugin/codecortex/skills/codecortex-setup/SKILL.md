@@ -1,6 +1,9 @@
 ---
 name: codecortex-setup
-description: Bootstraps CodeCortex for the current project — cortex doctor, graph index, optional vector index, and MCP health checks. Use when the user asks to set up codecortex, bootstrap code intelligence, connect cortex MCP, or prepare the repo for graph-backed analysis.
+description: Bootstraps CodeCortex for the current project — cortex doctor, graph index, optional vector index, and MCP health checks. Use when the user asks to set up codecortex, bootstrap code intelligence, connect cortex MCP, or prepare the repo for graph-backed analysis. Invoke via /codecortex-setup in Grok for bootstrap flows.
+user-invocable: true
+argument-hint: "bootstrap or doctor action"
+when-to-use: "Repo first-use, after index drift, or to install via bootstrap for any supported editors (cursor, zed, grok, etc.) + .ai-sync.toml."
 disable-model-invocation: false
 ---
 
@@ -53,8 +56,8 @@ Point the user to packaged capabilities:
 
 Plugin root: `${CLAUDE_PLUGIN_ROOT}` when installed via Claude Code plugin.
 
-## Cursor users
+## Editor users
 
-Run `cursor/install.sh` from this plugin to install skills, agents, hooks, rules, and `.cursor/mcp.json` (use `--symlink` when the pack lives inside the same git repo).
+Run `cortex workspace bootstrap [--targets cursor,zed,grok,hermes,codex,gemini,claude,cli]` (recommended for full support) or use editor-specific install.sh (e.g. cursor/, grok/) from this plugin for additional assets (legacy). See docs/INTEGRATION.md for details.
 
 **Sync:** Run `plugin/codecortex/scripts/sync-from-docs.sh` after changing canonical docs in the repo.

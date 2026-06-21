@@ -53,6 +53,12 @@ pub struct TargetsConfig {
     pub cli: bool,
     #[serde(default)]
     pub codex: bool,
+    #[serde(default = "default_true")]
+    pub grok: bool,
+    #[serde(default)]
+    pub hermes: bool,
+    #[serde(default)]
+    pub gemini: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -117,6 +123,9 @@ impl Default for TargetsConfig {
             zed: true,
             cli: true,
             codex: false,
+            grok: true,
+            hermes: false,
+            gemini: false,
         }
     }
 }

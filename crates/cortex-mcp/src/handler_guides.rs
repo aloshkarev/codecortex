@@ -963,7 +963,7 @@ Install Cursor skills, subagents, advisory hooks, rules, and project MCP config 
 | --- | --- |
 | `manage_codecortex` | Session start: `action=assess`, optional `enable_watch=true` |
 | `manage_codecortex` | First-time repo: `action=bootstrap`, `install_agent_pack=true` |
-| `workspace_setup` | Explicit install: `install_agent_pack=true`, `generate_configs=true` |
+| `workspace_setup` | Explicit install: `install_agent_pack=true`, `generate_configs=true`, `targets=["cursor","zed","grok","hermes","codex","gemini"]` |
 
 ## MCP server id
 

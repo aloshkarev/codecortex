@@ -136,6 +136,9 @@ fn merge_profile_defaults(base: &mut ProjectManifest, profile: &ProjectManifest)
     base.targets.zed = base.targets.zed || profile.targets.zed;
     base.targets.cli = base.targets.cli || profile.targets.cli;
     base.targets.codex = base.targets.codex || profile.targets.codex;
+    base.targets.grok = base.targets.grok || profile.targets.grok;
+    base.targets.hermes = base.targets.hermes || profile.targets.hermes;
+    base.targets.gemini = base.targets.gemini || profile.targets.gemini;
 
     if base.provisioning.strategy == ProvisionStrategy::Hybrid
         && profile.provisioning.strategy != ProvisionStrategy::Hybrid

@@ -17,6 +17,8 @@ pub struct RenderedTargets {
     pub claude_md: Option<String>,
     pub gemini_md: Option<String>,
     pub codex_md: Option<String>,
+    pub grok_md: Option<String>,
+    pub hermes_md: Option<String>,
     pub skill_assets: BTreeMap<String, String>,
     pub agent_assets: BTreeMap<String, String>,
     pub memory_bank_mdc: Option<String>,
@@ -29,6 +31,9 @@ pub struct TargetInclusion {
     pub zed: bool,
     pub cli: bool,
     pub codex: bool,
+    pub grok: bool,
+    pub hermes: bool,
+    pub gemini: bool,
 }
 
 pub fn load_rule_sources(
@@ -114,6 +119,15 @@ pub fn render_targets(
     }
     if include.codex {
         rendered.codex_md = Some(render_agent_file("Codex", &sources));
+    }
+    if include.grok {
+        rendered.grok_md = Some(render_agent_file("Grok", &sources));
+    }
+    if include.hermes {
+        rendered.hermes_md = Some(render_agent_file("Hermes", &sources));
+    }
+    if include.gemini {
+        rendered.gemini_md = Some(render_agent_file("Gemini", &sources));
     }
     rendered.skill_assets = load_skill_assets(fs, global_root, &manifest.activation.skills)?;
     rendered.agent_assets = load_agent_assets(fs, global_root, &manifest.activation.agents)?;
@@ -488,6 +502,9 @@ mod tests {
             zed: false,
             cli: false,
             codex: false,
+            grok: false,
+            hermes: false,
+            gemini: false,
         };
 
         let rendered =

@@ -120,6 +120,36 @@ pub fn build_plan_with_scopes(
             strategy: ProvisionStrategy::Copy,
         });
     }
+    // grok: dedicated .grok/ guidance (Grok Build/CLI auto-discovers)
+    if scope_enabled(scopes, PlanScope::AgentDocs)
+        && let Some(g) = &rendered.grok_md
+    {
+        let grok_dir = project_root.join(".grok");
+        plan.operations.push(PlannedOperation {
+            destination: grok_dir.join("project-guidance.md"),
+            preferred_source: None,
+            content: Some(g.clone()),
+            strategy: ProvisionStrategy::Copy,
+        });
+        // Also ensure root AGENTS.md for broad discovery (may be overwritten by codex if also selected; last wins or user merges)
+        plan.operations.push(PlannedOperation {
+            destination: project_root.join("AGENTS.md"),
+            preferred_source: None,
+            content: Some(g.clone()),
+            strategy: ProvisionStrategy::Copy,
+        });
+    }
+    if scope_enabled(scopes, PlanScope::AgentDocs)
+        && let Some(h) = &rendered.hermes_md
+    {
+        plan.operations.push(PlannedOperation {
+            destination: project_root.join("AGENTS.md"),
+            preferred_source: None,
+            content: Some(h.clone()),
+            strategy: ProvisionStrategy::Copy,
+        });
+    }
+
     if scope_enabled(scopes, PlanScope::SkillAssets) {
         for (skill_id, skill_content) in &rendered.skill_assets {
             plan.operations.push(PlannedOperation {

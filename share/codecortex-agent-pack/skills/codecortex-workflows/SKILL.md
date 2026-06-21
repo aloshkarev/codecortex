@@ -1,11 +1,14 @@
 ---
 name: codecortex-workflows
-description: Runs high-value CodeCortex agent playbooks for patch planning, branch and PR review, freshness repair, incident triage, and multi-project scope using context packs and MCP prompts. Use when the user asks to plan a patch before editing, review a branch or PR, triage index trust, repair stale freshness, gather test context for a change, or work across multiple registered projects.
+description: Runs high-value CodeCortex agent playbooks for patch planning, branch and PR review, freshness repair, incident triage, and multi-project scope using context packs and MCP prompts. Use when the user asks to plan a patch before editing, review a branch or PR, triage index trust, repair stale freshness, gather test context for a change, or work across multiple registered projects. Invoke via /codecortex-workflows in Grok.
+user-invocable: true
+argument-hint: "workflow (patch, review, repair, ...)"
+when-to-use: "For structured pre-edit / review / repair flows that compose get_patch_context + A2A + freshness gates."
 ---
 
 # CodeCortex Workflows Skill
 
-*Canonical path: `docs/skills/codecortex-workflows/`; symlinked for Cursor at `.cursor/skills/codecortex-workflows`.*
+*Canonical path: `docs/skills/codecortex-workflows/`; installed via `cortex workspace bootstrap` to editor locations (`.cursor/skills/`, `.grok/skills/`, `.ai-sync/skills/` etc.).*
 
 ## Overview
 
