@@ -1,0 +1,28 @@
+project_name = "mcp-policy-sync"
+language_overrides = ["rust", "typescript", "python", "go"]
+
+[targets]
+cursor = true
+zed = true
+cli = true
+codex = true
+
+[activation]
+mcp_servers = ["context7", "docker_mcp", "codecortex"]
+skills = ["mcp-developer", "security-reviewer", "codecortex"]
+agents = ["devops-optimizer", "system-architecture-debugger", "techlead-reviewer"]
+
+[project_profile]
+enabled = true
+description = "Daily MCP and policy operations profile for deterministic config sync and governance."
+structure = ["platform", "operations", "governance"]
+tasks = ["mcp_policy_sync", "incident_response", "migration"]
+language_hints = ["rust", "typescript", "python", "go"]
+
+[memory_bank]
+enabled = true
+path = ".cursor/rules/init_memory_bank.mdc"
+preserve_overrides = true
+
+[provisioning]
+strategy = "hybrid"

@@ -1,0 +1,34 @@
+# CodeCortex cargo configuration for faster/smaller builds
+# See: https://doc.rust-lang.org/cargo/reference/config.html
+
+[build]
+# Disable incremental to keep target/ smaller (we also have it in [profile])
+incremental = false
+
+# Use as many jobs as logical CPUs
+jobs = -1
+
+[target.'cfg(all())']
+# Prefer faster linkers when available (mold on Linux, lld on macOS/Linux)
+# Install: apt install mold / brew install mold / pacman -S mold
+# On macOS with recent Xcode, lld or system's ld64 is usually fine.
+rustflags = []
+
+[profile.dev]
+# Already set in Cargo.toml, here for reference
+incremental = false
+debug = "line-tables-only"   # smaller than full debuginfo, still usable for backtraces
+
+[profile.release]
+# Already optimized in Cargo.toml
+incremental = false
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
+
+# For even smaller release artifacts (if you want max size reduction):
+# [profile.release]
+# strip = true
+# lto = true
+# codegen-units = 1

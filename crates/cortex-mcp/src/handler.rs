@@ -2,11 +2,10 @@ use crate::agent_pack::{
     AgentPackInstallOptions, AgentPackInstallResult, install_agent_pack, resolve_agent_pack,
 };
 use crate::cache::{CacheHierarchy, L1Cache};
-use crate::capsule::{ContextCapsuleBuilder, GraphSearchResult};
+
 use crate::contracts::{
     EnvelopeBuilder, FreshnessState, OmittedItem, ResponseScope, SourcePolicy, TokenBudget,
-    WARNING_EMBEDDER_TIMEOUT, WARNING_FALLBACK_TO_LEXICAL, WARNING_VECTOR_STORE_UNAVAILABLE,
-    error as envelope_error, success as envelope_success, success_json as envelope_success_json,
+    WARNING_VECTOR_STORE_UNAVAILABLE,
 };
 use crate::handler_guides::{
     codecortex_prompt_text, codecortex_prompts, codecortex_resource_text, codecortex_resources,
@@ -16,8 +15,9 @@ use crate::handler_guides::{
 };
 use crate::jobs::{JobRegistry, JobState};
 use crate::lazy_tools::{self, PromotedTools, new_promoted_tools};
-use crate::memory::{Classification, MemoryStore, Observation, Severity as MemorySeverity};
+use crate::memory::MemoryStore;
 use crate::metrics::global_metrics;
+pub use crate::requests::*;
 use crate::response_buffer::ResponseBuffer;
 use crate::vector_service::{VectorSearchFilters, VectorSearchRequest, VectorService};
 use crate::{FeatureFlags, ToolCard, tool_metadata_for};
@@ -27,7 +27,9 @@ use cortex_analyzer::{
     SymbolResolver, UsageKind, callable_kinds_cypher_list, is_callable_kind,
     normalize_repo_relative_file, normalize_repo_scope,
 };
-use cortex_core::{CortexConfig, GitOperations, IndexFreshness, ProjectStatus, SearchKind};
+use cortex_core::{
+    CortexConfig, GitOperations, IndexFreshness, ProjectProfile, ProjectStatus, SearchKind,
+};
 use cortex_graph::{BundleStore, GraphClient, get_branch_indexes, mark_branch_vector_fresh};
 use cortex_indexer::Indexer;
 use cortex_parser::SignatureExtractor;
@@ -41,7 +43,7 @@ use rmcp::{
     tool, tool_handler, tool_router,
     transport::stdio,
 };
-use schemars::JsonSchema;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::hash_map::DefaultHasher;
@@ -55,11 +57,10 @@ use std::process::Command;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex as AsyncMutex;
 
 /// Scale default token budgets using [`crate::mcp_profile::McpProfile`] (strict uses lower caps).
-fn mcp_scaled_budget(default: usize, min_v: usize, max_v: usize) -> usize {
+pub(crate) fn mcp_scaled_budget(default: usize, min_v: usize, max_v: usize) -> usize {
     let m = crate::mcp_profile::McpProfile::from_env().default_context_budget_multiplier();
     ((default as f64 * m) as usize).clamp(min_v, max_v)
 }
@@ -97,812 +98,10 @@ impl Default for McpServeOptions {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct IndexPathReq {
-    /// Directory or file path to index
-    pub path: String,
-    /// Force a full parse/write pass instead of trusting the local hash cache.
-    /// Defaults to true for MCP calls so an agent can repair an empty/stale graph reliably.
-    pub force: Option<bool>,
-    /// Also perform vector indexing for semantic retrieval
-    pub include_vector: Option<bool>,
-    /// Block until the background index job completes (bounded by wait_timeout_secs)
-    pub wait: Option<bool>,
-    /// Max seconds to wait when wait is true (default 600)
-    pub wait_timeout_secs: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct PathReq {
-    /// Directory or file path
-    pub path: String,
-    /// Required for destructive graph delete (delete_repository)
-    pub confirm: Option<bool>,
-    /// When true, report what would be deleted without mutating state
-    pub dry_run: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct DeadCodeReq {
-    pub include_paths: Option<Vec<String>>,
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct VectorIndexRepositoryReq {
-    /// Directory path to index
-    pub path: String,
-    /// Optional repository identifier
-    pub repo_path: Option<String>,
-    /// Optional git branch
-    pub branch: Option<String>,
-    /// Optional source revision
-    pub revision: Option<String>,
-    pub include_paths: Option<Vec<String>>,
-    pub max_files: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct VectorIndexFileReq {
-    /// File path to index
-    pub path: String,
-    /// Optional repository identifier
-    pub repo_path: Option<String>,
-    /// Optional git branch
-    pub branch: Option<String>,
-    /// Optional source revision
-    pub revision: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct VectorSearchReq {
-    /// Natural-language or keyword search query (e.g. "auth token refresh", "where is login validated")
-    pub query: String,
-    /// Maximum number of results to return (default often 10–20)
-    pub k: Option<usize>,
-    /// Restrict search to this repository path
-    pub repo_path: Option<String>,
-    /// Restrict search to files under this path prefix
-    pub path: Option<String>,
-    /// Filter by node kind (e.g. function, class, method)
-    pub kind: Option<String>,
-    /// Filter by language (e.g. rust, python, typescript)
-    pub language: Option<String>,
-    /// One of: semantic | hybrid | structural (default: semantic)
-    pub search_type: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct VectorIndexStatusReq {
-    /// Repository path to check; omit for all repos
-    pub repo_path: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct VectorDeleteRepositoryReq {
-    /// Repository identifier/path whose vector index should be removed
-    pub repo_path: String,
-    pub confirm: Option<bool>,
-    pub dry_run: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SimilarAcrossReq {
-    /// Minimum number of repositories in which symbol should appear
-    pub min_repos: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SharedDepsReq {
-    /// Optional explicit repository filter list
-    pub repos: Vec<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CompareApiReq {
-    pub repo_a: String,
-    pub repo_b: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CrossProjectSearchReq {
-    pub query: String,
-    pub repositories: Vec<String>,
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct GoToDefReq {
-    pub symbol: String,
-    pub qualified_name: Option<String>,
-    pub from_file: Option<String>,
-    pub from_line: Option<u32>,
-    /// Graph repository scope when no current project is set
-    pub repo_path: Option<String>,
-    pub branch: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct FindUsagesReq {
-    pub symbol: String,
-    pub qualified_name: Option<String>,
-    pub from_file: Option<String>,
-    pub kind: Option<String>,
-    pub repo_path: Option<String>,
-    pub branch: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct QuickInfoReq {
-    pub symbol: String,
-    pub repo_path: Option<String>,
-    pub branch: Option<String>,
-    /// Return `not_modified` when content matches this etag.
-    pub if_none_match: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct BranchStructuralDiffReq {
-    pub source_branch: String,
-    pub target_branch: String,
-    pub repo_path: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct PrReviewReq {
-    pub base_ref: Option<String>,
-    pub head_ref: Option<String>,
-    /// Review scope path (subdir or repo); git root is resolved for diffs
-    pub path: Option<String>,
-    /// Repository scope when no current project is set
-    pub repo_path: Option<String>,
-    pub min_severity: Option<String>,
-    pub max_findings: Option<usize>,
-    pub budget_tokens: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct FindCodeReq {
-    /// Search string: symbol name, regex pattern, or content snippet depending on kind
-    pub query: String,
-    /// One of: name | pattern | type | content  (default: pattern)
-    pub kind: Option<String>,
-    /// Optional path prefix filter
-    pub path_filter: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct RelationshipReq {
-    /// One of: find_callers | find_callees | find_all_callers | find_all_callees |
-    ///         class_hierarchy | dead_code | overrides | module_deps | variable_scope |
-    ///         call_chain | find_importers | find_by_decorator | find_by_argument | find_complexity
-    pub query_type: String,
-    pub target: Option<String>,
-    pub target2: Option<String>,
-    pub depth: Option<usize>,
-    /// Include only paths with these prefixes
-    pub include_paths: Option<Vec<String>>,
-    /// Include only these files (path or file name)
-    pub include_files: Option<Vec<String>>,
-    /// Include only paths matching these glob patterns
-    pub include_globs: Option<Vec<String>>,
-    /// Exclude paths with these prefixes
-    pub exclude_paths: Option<Vec<String>>,
-    /// Exclude these files (path or file name)
-    pub exclude_files: Option<Vec<String>>,
-    /// Exclude paths matching these glob patterns
-    pub exclude_globs: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CypherReq {
-    /// Cypher query string (e.g. MATCH (n:CodeNode) RETURN n LIMIT 10)
-    pub query: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ComplexityReq {
-    pub top_n: Option<u64>,
-    /// Include only paths with these prefixes
-    pub include_paths: Option<Vec<String>>,
-    /// Include only these files (path or file name)
-    pub include_files: Option<Vec<String>>,
-    /// Include only paths matching these glob patterns
-    pub include_globs: Option<Vec<String>>,
-    /// Exclude paths with these prefixes
-    pub exclude_paths: Option<Vec<String>>,
-    /// Exclude these files (path or file name)
-    pub exclude_files: Option<Vec<String>>,
-    /// Exclude paths matching these glob patterns
-    pub exclude_globs: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct JobStatusReq {
-    pub id: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ExportBundleReq {
-    pub repository_path: String,
-    pub output_path: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ContextCapsuleReq {
-    /// Task or topic description (e.g. "refactor auth", "find bug in login")
-    pub query: String,
-    /// Return `not_modified` when capsule matches this etag.
-    pub if_none_match: Option<String>,
-    /// Optional intent hint (e.g. debug, refactor, onboard); can improve ranking
-    pub task_intent: Option<String>,
-    /// Restrict to this repository path
-    pub repo_path: Option<String>,
-    /// Approximate token budget for returned snippets (default 6000, max 12000)
-    pub max_tokens: Option<usize>,
-    /// Maximum number of items to return (default 40, max 100)
-    pub max_items: Option<usize>,
-    /// Whether to include test files in results
-    pub include_tests: Option<bool>,
-    /// Path substrings to filter by (e.g. ["src/auth"]); items must match at least one
-    pub path_filter: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct PatchContextReq {
-    pub task: String,
-    pub include_paths: Option<Vec<String>>,
-    pub exclude_paths: Option<Vec<String>>,
-    pub budget_tokens: Option<usize>,
-    pub mode: Option<String>,
-    pub if_none_match: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct DeltaContextReq {
-    pub source_branch: Option<String>,
-    pub target_branch: Option<String>,
-    pub repo_path: Option<String>,
-    pub include_paths: Option<Vec<String>>,
-    pub exclude_paths: Option<Vec<String>>,
-    pub budget_tokens: Option<usize>,
-    pub if_none_match: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct TestContextReq {
-    pub symbol: String,
-    pub repo_path: Option<String>,
-    pub budget_tokens: Option<usize>,
-    pub if_none_match: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ApiContractReq {
-    pub symbol: String,
-    pub repo_path: Option<String>,
-    pub include_related: Option<bool>,
-    pub if_none_match: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SummarizeModuleReq {
-    pub path: String,
-    pub repo_path: Option<String>,
-    pub budget_tokens: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct EstimateContextCostReq {
-    pub task: String,
-    pub mode: Option<String>,
-    pub include_paths: Option<Vec<String>>,
-    pub budget_tokens: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct RecommendToolsReq {
-    /// User task or agent goal, e.g. "fix auth refresh bug" or "review this PR"
-    pub task: String,
-    /// Optional explicit intent: patch, review, search, impact, test, freshness, memory, project
-    pub intent: Option<String>,
-    /// Optional path/module scope used to prefer bounded context tools
-    pub include_paths: Option<Vec<String>>,
-    /// Optional repository path for examples and scope reporting
-    pub repo_path: Option<String>,
-    /// Context budget; lower budgets prefer metadata/signature tools
-    pub budget_tokens: Option<usize>,
-    /// Set false when the client should avoid tools that can return source snippets
-    pub allow_source: Option<bool>,
-    /// Known freshness: fresh, stale, partial, unknown. Stale states add repair tools first.
-    pub freshness: Option<String>,
-    /// Maximum recommendations to return
-    pub limit: Option<usize>,
-    /// High-level artifact or workflow: bugfix, review, explore, navigate, incident
-    pub artifact: Option<String>,
-    /// Primary language hint (e.g. rust, typescript) for routing
-    pub language: Option<String>,
-    /// Known symbol or path fragment to bias toward API/navigation tools
-    pub symbol_hint: Option<String>,
-    /// When true, avoid vector-heavy tools in sequences unless explicitly needed
-    pub graph_only: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ToolsSearchReq {
-    pub query: String,
-    pub max_results: Option<usize>,
-    pub promote: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ToolProfileReq {
-    pub tool: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ToolGuidanceReq {
-    /// Exact MCP tool name to describe. If omitted, task-based filtered cards are returned.
-    pub tool_name: Option<String>,
-    /// Optional user task for task-relevant guidance cards.
-    pub task: Option<String>,
-    /// Maximum cards to return for task-based mode.
-    pub limit: Option<usize>,
-    /// Same routing hints as `recommend_tools` for consistent card filtering
-    pub artifact: Option<String>,
-    pub language: Option<String>,
-    pub symbol_hint: Option<String>,
-    pub graph_only: Option<bool>,
-    pub budget_tokens: Option<usize>,
-    pub freshness: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct ImpactGraphReq {
-    /// Symbol name (function, class, method) to get call graph for
-    pub symbol: String,
-    /// Optional type hint: function, class, method, etc.
-    pub symbol_type: Option<String>,
-    /// Restrict to this repository path
-    pub repo_path: Option<String>,
-    /// Traversal depth (default 2–3; higher can be slow)
-    pub depth: Option<usize>,
-    /// Include importers/dependents in the graph
-    pub include_importers: Option<bool>,
-    /// Include test files in the graph
-    pub include_tests: Option<bool>,
-    /// Soft cap on response size; marks partial when truncated
-    pub budget_tokens: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct LogicFlowReq {
-    /// Starting symbol (e.g. entry point or caller)
-    pub from_symbol: String,
-    /// Ending symbol (e.g. target function or callee)
-    pub to_symbol: String,
-    /// Restrict to this repository path
-    pub repo_path: Option<String>,
-    /// Maximum number of paths to return
-    pub max_paths: Option<usize>,
-    /// Maximum traversal depth per path
-    pub max_depth: Option<usize>,
-    /// If true, return partial paths when full path is not found
-    pub allow_partial: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SkeletonReq {
-    /// File path (relative to repo or absolute) to get skeleton for
-    pub path: String,
-    /// Optional mode (e.g. full, compact); implementation-dependent
-    pub mode: Option<String>,
-    /// Repository root when path is relative
-    pub repo_path: Option<String>,
-    /// Return `not_modified` when skeleton matches this etag.
-    pub if_none_match: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct IndexStatusReq {
-    /// Repository path to check; omit for all repos
-    pub repo_path: Option<String>,
-    /// Include list of background jobs
-    pub include_jobs: Option<bool>,
-    /// Include watcher status (watched paths)
-    pub include_watcher: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct WorkspaceSetupReq {
-    pub repo_path: Option<String>,
-    pub detect_agents: Option<bool>,
-    pub generate_configs: Option<bool>,
-    pub install_git_hooks: Option<bool>,
-    pub non_interactive: Option<bool>,
-    pub overwrite: Option<bool>,
-    /// Install skills, subagents, hooks, and rules from the CodeCortex agent pack
-    pub install_agent_pack: Option<bool>,
-    /// Override agent pack root (default: CORTEX_AGENT_PACK, plugin/codecortex, or share/)
-    pub agent_pack_root: Option<String>,
-    /// Write `.cursor/mcp.json` (defaults to true when `generate_configs` is true)
-    pub install_cursor_mcp: Option<bool>,
-    /// Target platforms; v1 supports `cursor` only
-    pub targets: Option<Vec<String>>,
-    /// Start directory watch after setup (same as watch_directory)
-    pub enable_watch: Option<bool>,
-    /// Extra paths to watch; defaults to `repo_path`
-    pub watch_paths: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct A2aSpawnSessionReq {
-    /// High-level task for the A2A session.
-    pub task: String,
-    /// Workflow template (e.g. consensus_review).
-    pub workflow: Option<String>,
-    /// Agent roles to involve.
-    pub roles: Option<Vec<String>>,
-    pub include_paths: Option<Vec<String>>,
-    pub exclude_paths: Option<Vec<String>>,
-    pub exclude_globs: Option<Vec<String>>,
-    pub target_symbol: Option<String>,
-    pub source_branch: Option<String>,
-    pub target_branch: Option<String>,
-    pub mode: Option<String>,
-    pub return_immediately: Option<bool>,
-    pub wait_for_completion: Option<bool>,
-    pub budget_tokens: Option<u32>,
-    /// Optional webhook URL registered as push config on spawn.
-    pub push_callback_url: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct A2aGetTaskReq {
-    pub task_id: String,
-    pub history_length: Option<i32>,
-    pub spec_json: Option<bool>,
-    /// When false, omit artifacts from GetTask response (spec §2.3).
-    pub include_artifacts: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct A2aSendMessageReq {
-    pub message: String,
-    pub context_id: Option<String>,
-    pub task_id: Option<String>,
-    pub return_immediately: Option<bool>,
-    pub workflow: Option<String>,
-    pub include_paths: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct A2aListTasksReq {
-    pub context_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct A2aCancelTaskReq {
-    pub task_id: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct A2aSubscribeTaskReq {
-    pub task_id: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct A2aListPushConfigsReq {
-    /// When omitted, returns all push configs (may be empty)
-    pub task_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ManageCodecortexReq {
-    pub repo_path: Option<String>,
-    /// assess (default), bootstrap, or repair_plan
-    pub action: Option<String>,
-    /// Task description for recommend_tools
-    pub task: Option<String>,
-    /// Run agent pack install (bootstrap action)
-    pub install_agent_pack: Option<bool>,
-    pub agent_pack_root: Option<String>,
-    /// Start or confirm directory watch
-    pub enable_watch: Option<bool>,
-    pub watch_paths: Option<Vec<String>>,
-    /// When true, queue graph indexing if freshness is stale/unknown
-    pub auto_repair: Option<bool>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub struct LspEdgeInput {
-    pub caller_fqn: String,
-    pub callee_fqn: String,
-    pub file: String,
-    pub line: u64,
-    pub confidence: Option<f64>,
-    pub source: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SubmitLspEdgesReq {
-    pub repo_path: String,
-    pub edges: Vec<LspEdgeInput>,
-    pub merge_mode: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SaveObservationReq {
-    pub repo_path: String,
-    pub text: String,
-    pub severity: Option<String>,
-    pub confidence: Option<f64>,
-    pub symbol_refs: Option<Vec<String>>,
-    pub tags: Option<Vec<String>>,
-    pub classification: Option<String>,
-    pub session_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SessionContextReq {
-    pub repo_path: String,
-    pub session_id: Option<String>,
-    pub include_previous: Option<usize>,
-    pub max_items: Option<usize>,
-    pub include_stale: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SearchMemoryReq {
-    pub query: String,
-    pub repo_path: String,
-    pub max_items: Option<usize>,
-    pub include_stale: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct GetSignatureReq {
-    /// Symbol name to look up (function, method, struct, enum)
-    pub symbol: String,
-    /// Repository path filter (optional)
-    pub repo_path: Option<String>,
-    /// Include related signatures (implementations, overrides)
-    pub include_related: Option<bool>,
-    /// Return `not_modified` when signatures match this etag.
-    pub if_none_match: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct FindClonesReq {
-    /// Optional path substring filter.
-    pub path: Option<String>,
-    /// Repository scope (defaults to current project).
-    pub repo_path: Option<String>,
-    /// Minimum Jaccard similarity (default 0.85).
-    pub min_jaccard: Option<f64>,
-    /// Maximum clone pairs to return (default 100).
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct FindTestsReq {
-    /// Symbol name to find tests for
-    pub symbol: String,
-    /// Repository path filter (optional)
-    pub repo_path: Option<String>,
-    /// Include integration tests
-    pub include_integration: Option<bool>,
-    /// Maximum number of tests to return
-    pub max_results: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ExplainResultReq {
-    /// Original query to explain
-    pub query: String,
-    /// Tool that was used (optional, helps with context)
-    pub tool: Option<String>,
-    /// Repository path filter (optional)
-    pub repo_path: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CtxStatsReq {
-    /// Buffered response handle (defaults to the most recent capture)
-    pub response_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CtxGrepReq {
-    /// Substring to search for within the buffered response
-    pub pattern: String,
-    /// Buffered response handle (defaults to the most recent capture)
-    pub response_id: Option<String>,
-    /// Context lines before each match
-    pub before: Option<usize>,
-    /// Context lines after each match
-    pub after: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CtxSliceReq {
-    /// Inclusive start character offset
-    pub from: usize,
-    /// Exclusive end character offset
-    pub to: usize,
-    /// Buffered response handle (defaults to the most recent capture)
-    pub response_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CtxPeekReq {
-    /// Number of leading lines to return (default 20)
-    pub lines: Option<usize>,
-    /// Buffered response handle (defaults to the most recent capture)
-    pub response_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct AnalyzeRefactoringReq {
-    /// Symbol to analyze for refactoring
-    pub symbol: String,
-    /// Type of change being considered
-    pub change_type: Option<String>,
-    /// Repository path filter (optional)
-    pub repo_path: Option<String>,
-    /// Include detailed breakdown
-    pub detailed: Option<bool>,
-    /// Include only paths with these prefixes
-    pub include_paths: Option<Vec<String>>,
-    /// Include only these files (path or file name)
-    pub include_files: Option<Vec<String>>,
-    /// Include only paths matching these glob patterns
-    pub include_globs: Option<Vec<String>>,
-    /// Exclude paths with these prefixes
-    pub exclude_paths: Option<Vec<String>>,
-    /// Exclude these files (path or file name)
-    pub exclude_files: Option<Vec<String>>,
-    /// Exclude paths matching these glob patterns
-    pub exclude_globs: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct DiagnoseReq {
-    /// Type of diagnostic to run: index_health, graph_connectivity, cache_status, all
-    pub check: Option<String>,
-    /// Repository path (for index health checks)
-    pub repo_path: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct FindPatternsReq {
-    /// Pattern to search for: builder, factory, singleton, repository, service, handler, middleware, observer, strategy
-    pub pattern: Option<String>,
-    /// Repository path filter (optional)
-    pub repo_path: Option<String>,
-    /// Minimum confidence threshold (0.0-1.0)
-    pub min_confidence: Option<f64>,
-    /// Maximum results to return
-    pub max_results: Option<usize>,
-    /// Include only paths with these prefixes
-    pub include_paths: Option<Vec<String>>,
-    /// Include only these files (path or file name)
-    pub include_files: Option<Vec<String>>,
-    /// Include only paths matching these glob patterns
-    pub include_globs: Option<Vec<String>>,
-    /// Exclude paths with these prefixes
-    pub exclude_paths: Option<Vec<String>>,
-    /// Exclude these files (path or file name)
-    pub exclude_files: Option<Vec<String>>,
-    /// Exclude paths matching these glob patterns
-    pub exclude_globs: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct AddProjectReq {
-    /// Path to the project directory
-    pub path: String,
-    /// Optional name for the project (defaults to directory name)
-    pub name: Option<String>,
-    /// Whether to track branch changes (default: true)
-    pub track_branch: Option<bool>,
-    /// Branches to keep indexed even when inactive
-    pub pinned_branches: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct RemoveProjectReq {
-    /// Path to the project directory
-    pub path: String,
-    /// Whether to delete associated index data
-    pub delete_data: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SetProjectReq {
-    /// Path to the project directory
-    pub path: String,
-    /// Branch to switch to (optional, defaults to current)
-    pub branch: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListBranchesReq {
-    /// Path to project (optional, uses current project if not specified)
-    pub path: Option<String>,
-    /// Whether to include remote branches
-    pub include_remote: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ProjectStatusReq {
-    /// Path to project (optional, uses current project)
-    pub path: Option<String>,
-    /// Include queue details
-    pub include_queue: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ProjectSyncReq {
-    /// Path to project (optional, uses current project)
-    pub path: Option<String>,
-    /// Force full index mode
-    pub force: Option<bool>,
-    /// Cleanup old branches after sync
-    pub cleanup_old_branches: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ProjectBranchDiffReq {
-    /// Source branch
-    pub source: String,
-    /// Target branch
-    pub target: String,
-    /// Path to project (optional, uses current project)
-    pub path: Option<String>,
-    /// Commit limit for ahead/behind lists
-    pub commit_limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ProjectQueueStatusReq {
-    /// Path to project (optional filter)
-    pub path: Option<String>,
-    /// Maximum jobs returned
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ProjectMetricsReq {
-    /// Path to project (optional, uses current project)
-    pub path: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-struct ObservationRecord {
-    pub observation_id: String,
-    pub repo_id: String,
-    pub session_id: String,
-    pub created_at: u128,
-    pub created_by: String,
-    pub text: String,
-    pub symbol_refs: Vec<String>,
-    pub confidence: f64,
-    pub stale: bool,
-    pub classification: String,
-    pub severity: String,
-    pub tags: Vec<String>,
-    pub source_revision: String,
-    #[serde(default)]
-    pub embedding: Option<Vec<f32>>,
-}
-
+/// Holds the lazy per-process services (graph, vector, cache, memory, response buffer).
+/// This reduces the god-object surface of CortexHandler.
 #[derive(Clone)]
-pub struct CortexHandler {
-    config: CortexConfig,
-    feature_flags: FeatureFlags,
-    jobs: JobRegistry,
-    projects: Arc<ProjectRegistry>,
+struct McpServices {
     /// Reuse one graph connection per MCP process (avoids repeated FalkorDB connects).
     graph_client: Arc<AsyncMutex<Option<GraphClient>>>,
     /// Reuse vector store + embedder for the MCP process lifetime.
@@ -911,14 +110,94 @@ pub struct CortexHandler {
     tool_cache: Arc<AsyncMutex<Option<Arc<CacheHierarchy>>>>,
     /// SQLite session memory (replaces JSON `memory.json`).
     memory_store: Arc<AsyncMutex<Option<Arc<MemoryStore>>>>,
-    a2a_hub: Option<Arc<cortex_a2a::A2aHub>>,
     /// Ring buffer of recent large tool responses for ctx_* re-cutting tools.
     response_buffer: Arc<AsyncMutex<ResponseBuffer>>,
+}
+
+impl McpServices {
+    async fn graph_client(&self, config: &CortexConfig) -> Result<GraphClient, McpError> {
+        let mut slot = self.graph_client.lock().await;
+        if let Some(client) = slot.as_ref() {
+            return Ok(client.clone());
+        }
+        let client = GraphClient::connect(config)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        *slot = Some(client.clone());
+        Ok(client)
+    }
+
+    async fn vector_service(&self, config: &CortexConfig) -> Result<Arc<VectorService>, McpError> {
+        Self::init_vector_service(&self.vector_service, config)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))
+    }
+
+    async fn init_vector_service(
+        slot: &Arc<tokio::sync::Mutex<Option<Arc<VectorService>>>>,
+        config: &CortexConfig,
+    ) -> Result<Arc<VectorService>, anyhow::Error> {
+        let mut guard = slot.lock().await;
+        if let Some(svc) = guard.as_ref() {
+            return Ok(Arc::clone(svc));
+        }
+        let svc = Arc::new(
+            VectorService::from_config(config)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?,
+        );
+        *guard = Some(Arc::clone(&svc));
+        Ok(svc)
+    }
+
+    async fn tool_cache(&self) -> Arc<CacheHierarchy> {
+        let mut slot = self.tool_cache.lock().await;
+        if let Some(cache) = slot.as_ref() {
+            return Arc::clone(cache);
+        }
+        let cache = Arc::new(CacheHierarchy::new());
+        *slot = Some(Arc::clone(&cache));
+        cache
+    }
+
+    async fn memory_store(&self) -> Result<Arc<MemoryStore>, McpError> {
+        let mut slot = self.memory_store.lock().await;
+        if let Some(store) = slot.as_ref() {
+            return Ok(Arc::clone(store));
+        }
+        let store = Arc::new(
+            MemoryStore::open().map_err(|e| McpError::internal_error(e.to_string(), None))?,
+        );
+        crate::handlers::memory::migrate_json_memory_db(&store) // TODO: move migrate body too
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        *slot = Some(Arc::clone(&store));
+        Ok(store)
+    }
+
+    pub(crate) async fn lock_response_buffer(&self) -> tokio::sync::MutexGuard<'_, ResponseBuffer> {
+        self.response_buffer.lock().await
+    }
+}
+
+#[derive(Clone)]
+pub struct CortexHandler {
+    config: CortexConfig,
+    feature_flags: FeatureFlags,
+    jobs: JobRegistry,
+    projects: Arc<ProjectRegistry>,
+    services: McpServices,
+    a2a_hub: Option<Arc<cortex_a2a::A2aHub>>,
     /// Held for `#[tool_router]` / `#[tool_handler]` dispatch; not read directly.
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
     /// Tools promoted from deferred catalog via `tools_search` when lazy discovery is enabled.
     promoted_tools: PromotedTools,
+}
+
+impl CortexHandler {
+    pub(crate) fn config(&self) -> &CortexConfig {
+        &self.config
+    }
 }
 
 impl CortexHandler {
@@ -928,23 +207,35 @@ impl CortexHandler {
         started: Instant,
     ) -> Result<Arc<cortex_a2a::A2aHub>, CallToolResult> {
         if !self.tool_enabled("mcp.a2a_spawn_session.enabled", false) {
-            return Err(envelope_error(
+            return Err(EnvelopeBuilder::new(started).error(
                 "UNAVAILABLE",
                 "A2A MCP tools are disabled — set mcp.tools.a2a_spawn_session = true in ~/.cortex/config.toml",
                 None,
-                started,
             ));
         }
         if !self.config.a2a.enabled {
-            return Err(envelope_error(
+            return Err(EnvelopeBuilder::new(started).error(
                 "UNAVAILABLE",
                 "A2A is disabled — set a2a.enabled = true in ~/.cortex/config.toml",
                 None,
-                started,
             ));
         }
-        self.a2a_hub()
-            .ok_or_else(|| envelope_error("UNAVAILABLE", "A2A hub not initialized", None, started))
+        self.a2a_hub().ok_or_else(|| {
+            EnvelopeBuilder::new(started).error("UNAVAILABLE", "A2A hub not initialized", None)
+        })
+    }
+
+    pub(crate) fn unavailable(&self, started: Instant, msg: &str) -> CallToolResult {
+        EnvelopeBuilder::new(started).error("UNAVAILABLE", msg, None)
+    }
+
+    /// Returns the start instant if the tool is enabled, else an error envelope.
+    pub(crate) fn ensure_enabled(&self, flag: &str, msg: &str) -> Result<Instant, CallToolResult> {
+        let started = Instant::now();
+        if !self.tool_enabled(flag, true) {
+            return Err(self.unavailable(started, msg));
+        }
+        Ok(started)
     }
 
     /// Route index/repair through the watcher daemon when running (single sled writer).
@@ -1034,12 +325,14 @@ impl CortexHandler {
             feature_flags,
             jobs: JobRegistry::default(),
             projects: Arc::new(ProjectRegistry::new()),
-            graph_client: Arc::new(AsyncMutex::new(None)),
-            vector_service: Arc::new(AsyncMutex::new(None)),
-            tool_cache: Arc::new(AsyncMutex::new(None)),
-            memory_store: Arc::new(AsyncMutex::new(None)),
+            services: McpServices {
+                graph_client: Arc::new(AsyncMutex::new(None)),
+                vector_service: Arc::new(AsyncMutex::new(None)),
+                tool_cache: Arc::new(AsyncMutex::new(None)),
+                memory_store: Arc::new(AsyncMutex::new(None)),
+                response_buffer: Arc::new(AsyncMutex::new(ResponseBuffer::new())),
+            },
             a2a_hub,
-            response_buffer: Arc::new(AsyncMutex::new(ResponseBuffer::new())),
             tool_router: Self::tool_router(),
             promoted_tools: new_promoted_tools(),
         }
@@ -1049,11 +342,11 @@ impl CortexHandler {
         self.a2a_hub.clone()
     }
 
-    fn savings_enabled(&self) -> bool {
+    pub(crate) fn savings_enabled(&self) -> bool {
         self.config.mcp.savings_enabled
     }
 
-    fn finish_counted_tool(
+    pub(crate) fn finish_counted_tool(
         &self,
         builder: EnvelopeBuilder,
         data: Value,
@@ -1073,7 +366,7 @@ impl CortexHandler {
         )
     }
 
-    fn maybe_not_modified(
+    pub(crate) fn maybe_not_modified(
         &self,
         tool: &str,
         repo: Option<&str>,
@@ -1098,7 +391,7 @@ impl CortexHandler {
         }
     }
 
-    fn baseline_sample(text: &str) -> String {
+    pub(crate) fn baseline_sample(text: &str) -> String {
         text.chars().take(8192).collect()
     }
 
@@ -1106,16 +399,8 @@ impl CortexHandler {
         "Ensure FalkorDB is running: docker start codecortex-falkordb (port 6379)"
     }
 
-    async fn graph_client(&self) -> Result<GraphClient, McpError> {
-        let mut slot = self.graph_client.lock().await;
-        if let Some(client) = slot.as_ref() {
-            return Ok(client.clone());
-        }
-        let client = GraphClient::connect(&self.config)
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        *slot = Some(client.clone());
-        Ok(client)
+    pub(crate) async fn graph_client(&self) -> Result<GraphClient, McpError> {
+        self.services.graph_client(&self.config).await
     }
 
     async fn promote_vector_freshness(
@@ -1133,51 +418,24 @@ impl CortexHandler {
         .await;
     }
 
-    async fn init_vector_service(
-        slot: &Arc<tokio::sync::Mutex<Option<Arc<VectorService>>>>,
-        config: &CortexConfig,
-    ) -> Result<Arc<VectorService>, anyhow::Error> {
-        let mut guard = slot.lock().await;
-        if let Some(svc) = guard.as_ref() {
-            return Ok(Arc::clone(svc));
-        }
-        let svc = Arc::new(
-            VectorService::from_config(config)
-                .await
-                .map_err(|e| anyhow::anyhow!(e))?,
-        );
-        *guard = Some(Arc::clone(&svc));
-        Ok(svc)
+    pub(crate) async fn vector_service(&self) -> Result<Arc<VectorService>, McpError> {
+        self.services.vector_service(&self.config).await
     }
 
-    async fn vector_service(&self) -> Result<Arc<VectorService>, McpError> {
-        Self::init_vector_service(&self.vector_service, &self.config)
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))
+    pub(crate) async fn tool_cache(&self) -> Arc<CacheHierarchy> {
+        self.services.tool_cache().await
     }
 
-    async fn tool_cache(&self) -> Arc<CacheHierarchy> {
-        let mut slot = self.tool_cache.lock().await;
-        if let Some(cache) = slot.as_ref() {
-            return Arc::clone(cache);
-        }
-        let cache = Arc::new(CacheHierarchy::new());
-        *slot = Some(Arc::clone(&cache));
-        cache
+    pub(crate) async fn memory_store(&self) -> Result<Arc<MemoryStore>, McpError> {
+        self.services.memory_store().await
     }
 
-    async fn memory_store(&self) -> Result<Arc<MemoryStore>, McpError> {
-        let mut slot = self.memory_store.lock().await;
-        if let Some(store) = slot.as_ref() {
-            return Ok(Arc::clone(store));
-        }
-        let store = Arc::new(
-            MemoryStore::open().map_err(|e| McpError::internal_error(e.to_string(), None))?,
-        );
-        migrate_json_memory_db(&store)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        *slot = Some(Arc::clone(&store));
-        Ok(store)
+    pub(crate) async fn lock_response_buffer(&self) -> tokio::sync::MutexGuard<'_, ResponseBuffer> {
+        self.services.lock_response_buffer().await
+    }
+
+    pub(crate) fn jobs(&self) -> &JobRegistry {
+        &self.jobs
     }
 
     fn call_tool_result_text(result: &CallToolResult) -> String {
@@ -1205,20 +463,17 @@ impl CortexHandler {
         original_bytes: usize,
         started: Instant,
     ) -> CallToolResult {
-        envelope_success(
-            json!({
+        EnvelopeBuilder::new(started)
+            .warning(format!(
+                "response buffered as {response_id}; use ctx_* tools to re-cut without reloading the full payload"
+            ))
+            .success(json!({
                 "buffered": true,
                 "response_id": response_id,
                 "source_tool": tool_name,
                 "original_bytes": original_bytes,
                 "hint": "Use ctx_peek, ctx_grep, ctx_slice, or ctx_stats to read portions of the buffered response."
-            }),
-            started,
-            vec![format!(
-                "response buffered as {response_id}; use ctx_* tools to re-cut without reloading the full payload"
-            )],
-            false,
-        )
+            }))
     }
 
     async fn capture_tool_response(
@@ -1241,7 +496,7 @@ impl CortexHandler {
         {
             return result;
         }
-        let mut buffer = self.response_buffer.lock().await;
+        let mut buffer = self.services.lock_response_buffer().await;
         let Some(response_id) = buffer.capture(tool_name, &text) else {
             return result;
         };
@@ -1254,11 +509,11 @@ impl CortexHandler {
         self.capture_tool_response(tool, result).await
     }
 
-    fn tool_enabled(&self, key: &str, default_value: bool) -> bool {
+    pub(crate) fn tool_enabled(&self, key: &str, default_value: bool) -> bool {
         self.feature_flags.is_enabled_or(key, default_value)
     }
 
-    fn current_watch_config(&self) -> CortexConfig {
+    pub(crate) fn current_watch_config(&self) -> CortexConfig {
         CortexConfig::load().unwrap_or_else(|_| self.config.clone())
     }
 
@@ -1337,7 +592,7 @@ impl CortexHandler {
         issues
     }
 
-    fn resolve_project_context(&self) -> Result<(String, Option<String>), McpError> {
+    pub(crate) fn resolve_project_context(&self) -> Result<(String, Option<String>), McpError> {
         let project_ref = self.projects.get_current_project().ok_or_else(|| {
             McpError::invalid_params(
                 "No current project set. Use set_current_project first.",
@@ -1350,7 +605,7 @@ impl CortexHandler {
         ))
     }
 
-    fn resolve_navigation_scope(
+    pub(crate) fn resolve_navigation_scope(
         &self,
         repo_path: Option<&str>,
         from_file: Option<&str>,
@@ -1379,7 +634,7 @@ impl CortexHandler {
         Ok((scope, branch))
     }
 
-    async fn build_symbol_resolver(
+    pub(crate) async fn build_symbol_resolver(
         &self,
         repo_path: Option<&str>,
         branch: Option<String>,
@@ -1455,17 +710,14 @@ impl CortexHandler {
             Self::try_enqueue_daemon_index(&self.config, Path::new(&req.path), force)
         {
             self.jobs.mark_completed(&job_id, "queued via daemon");
-            return Ok(envelope_success(
-                json!({
+            return Ok(EnvelopeBuilder::new(started_at)
+                .warning("vector indexing deferred to post-daemon graph job".to_string())
+                .success(json!({
                     "job_id": job_id,
                     "path": req.path,
                     "index": daemon_stage,
                     "include_vector": include_vector,
-                }),
-                started_at,
-                vec!["vector indexing deferred to post-daemon graph job".to_string()],
-                false,
-            ));
+                })));
         }
 
         let cfg = self.config.clone();
@@ -1473,7 +725,7 @@ impl CortexHandler {
         let path = req.path.clone();
         let job_id_for_task = job_id.clone();
         let a2a_hub = self.a2a_hub.clone();
-        let vector_svc = self.vector_service.clone();
+        let vector_svc = self.services.vector_service.clone();
         tokio::spawn(async move {
             let outcome = async {
                 let client = GraphClient::connect(&cfg).await?;
@@ -1501,7 +753,7 @@ impl CortexHandler {
                     "status": "skipped"
                 });
                 if include_vector {
-                    match Self::init_vector_service(&vector_svc, &cfg).await {
+                    match McpServices::init_vector_service(&vector_svc, &cfg).await {
                         Ok(service) => {
                             let scan = Path::new(&path);
                             let graph_scope =
@@ -1599,59 +851,45 @@ impl CortexHandler {
                 if let Some(info) = self.jobs.get(&job_id) {
                     match info.state {
                         JobState::Completed => {
-                            return Ok(envelope_success(
-                                json!({
-                                    "job_id": job_id,
-                                    "state": "completed",
-                                    "path": req.path,
-                                    "message": info.message
-                                }),
-                                started_at,
-                                Vec::new(),
-                                false,
-                            ));
+                            return Ok(EnvelopeBuilder::new(started_at).success(json!({
+                                "job_id": job_id,
+                                "state": "completed",
+                                "path": req.path,
+                                "message": info.message
+                            })));
                         }
                         JobState::Failed => {
-                            return Ok(envelope_error(
+                            return Ok(EnvelopeBuilder::new(started_at).error(
                                 "INDEX_FAILED",
                                 info.message,
                                 Some(json!({ "job_id": job_id })),
-                                started_at,
                             ));
                         }
                         JobState::Running => {}
                     }
                 }
                 if Instant::now() >= deadline {
-                    return Ok(envelope_success(
-                        json!({
+                    return Ok(EnvelopeBuilder::new(started_at)
+                        .warning("wait_timeout".to_string())
+                        .success(json!({
                             "job_id": job_id,
                             "state": "running",
                             "path": req.path,
                             "timed_out": true,
                             "hint": "poll check_job_status"
-                        }),
-                        started_at,
-                        vec!["wait_timeout".to_string()],
-                        true,
-                    ));
+                        })));
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
         }
 
-        Ok(envelope_success(
-            json!({
-                "job_id": job_id,
-                "state": "running",
-                "path": req.path,
-                "include_vector": include_vector,
-                "hint": "poll check_job_status or set wait=true"
-            }),
-            started_at,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started_at).success(json!({
+            "job_id": job_id,
+            "state": "running",
+            "path": req.path,
+            "include_vector": include_vector,
+            "hint": "poll check_job_status or set wait=true"
+        })))
     }
 
     #[tool(
@@ -1661,61 +899,12 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<PathReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        let mut cfg = self.current_watch_config();
-        let session = WatchSession::new(&cfg);
-        session
-            .watch(PathBuf::from(&req.path).as_path())
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        session
-            .persist_to_config(&mut cfg)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-
-        let job_id = format!("watch-{}", now_millis());
-        self.jobs
-            .mark_running(&job_id, format!("Watching {}", req.path));
-        let jobs = self.jobs.clone();
-        let cfg = cfg.clone();
-        let watch_path = req.path.clone();
-        let job_id_for_task = job_id.clone();
-        tokio::spawn(async move {
-            let watch_outcome = async {
-                let client = GraphClient::connect(&cfg).await?;
-                let indexer = Indexer::from_cortex_config(client, &cfg)?;
-                let watcher = WatchSession::new(&cfg);
-                watcher.watch(watch_path.as_ref())?;
-                watcher.run(indexer).await?;
-                anyhow::Ok(())
-            }
-            .await;
-            if let Err(err) = watch_outcome {
-                jobs.mark_failed(&job_id_for_task, err.to_string());
-            }
-        });
-
-        Ok(envelope_success(
-            json!({
-                "job_id": job_id,
-                "state": "running",
-                "path": req.path
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        crate::handlers::watch::watch_directory(self, req).await
     }
 
     #[tool(description = "List all currently watched paths")]
     async fn list_watched_paths(&self) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        let cfg = self.current_watch_config();
-        let paths = WatchSession::new(&cfg).list();
-        Ok(envelope_success(
-            json!({ "paths": paths }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        crate::handlers::watch::list_watched_paths(self).await
     }
 
     #[tool(description = "Stop watching a directory")]
@@ -1723,21 +912,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<PathReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        let mut cfg = self.current_watch_config();
-        let session = WatchSession::new(&cfg);
-        let removed = session
-            .unwatch(PathBuf::from(&req.path).as_path())
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        session
-            .persist_to_config(&mut cfg)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({ "path": req.path, "removed": removed }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        crate::handlers::watch::unwatch_directory(self, req).await
     }
 
     #[tool(
@@ -1763,17 +938,31 @@ impl CortexHandler {
             "content" => SearchKind::Content,
             _ => SearchKind::Pattern,
         };
-        let rows = Analyzer::new(self.graph_client().await?)
+        let graph = match self.graph_client().await {
+            Ok(g) => g,
+            Err(_) => {
+                return Ok(EnvelopeBuilder::new(started).error(
+                    "GRAPH_UNREACHABLE",
+                    "Graph database unreachable. Run check_health / index_status and ensure FalkorDB is running, then add_code_to_graph.",
+                    Some(json!({"suggestion": "check_health", "repo_path": repo_path})),
+                ));
+            }
+        };
+        let rows = Analyzer::new(graph)
             .find_code(&req.query, kind, req.path_filter.as_deref())
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let body = envelope_success_json(json!({ "results": rows }), started, Vec::new(), false);
+        let result = EnvelopeBuilder::new(started).success(json!({ "results": rows }));
+        let body = result.content[0]
+            .as_text()
+            .map(|t| t.text.clone())
+            .unwrap_or_default();
         if self.tool_enabled("cache", true) {
             let cache = self.tool_cache().await;
             let key = L1Cache::make_key("find_code", &repo_path, &tool_params_hash(&req));
             cache.put(&key, body.clone(), cache_revision);
         }
-        Ok(CallToolResult::success(vec![Content::text(body)]))
+        Ok(result)
     }
 
     #[tool(
@@ -1784,9 +973,19 @@ impl CortexHandler {
         Parameters(req): Parameters<RelationshipReq>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        let a = self
+        let a = match self
             .scoped_analyzer_for_filters(req.include_paths.clone())
-            .await?;
+            .await
+        {
+            Ok(a) => a,
+            Err(_) => {
+                return Ok(EnvelopeBuilder::new(started).error(
+                    "GRAPH_UNREACHABLE",
+                    "Graph database unreachable for relationship analysis. Repair index first.",
+                    Some(json!({"suggestion": ["check_health", "index_status"]})),
+                ));
+            }
+        };
         let filters = build_analyze_filters(
             req.include_paths.clone(),
             req.include_files.clone(),
@@ -1824,12 +1023,7 @@ impl CortexHandler {
             }
         }
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({ "results": rows }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({ "results": rows })))
     }
 
     #[tool(
@@ -1857,12 +1051,11 @@ impl CortexHandler {
                 ));
             }
         }
-        Ok(envelope_success(
-            serde_json::to_value(rows).unwrap_or_default(),
-            started,
-            warnings,
-            false,
-        ))
+        let mut b = EnvelopeBuilder::new(started);
+        for w in warnings {
+            b = b.warning(w);
+        }
+        Ok(b.success(serde_json::to_value(rows).unwrap_or_default()))
     }
 
     #[tool(
@@ -1890,16 +1083,18 @@ impl CortexHandler {
         if truncated {
             warnings.push(format!("truncated_to_{limit}"));
         }
-        Ok(envelope_success(
-            json!({ "dead_code": rows, "count": rows.len(), "limit": limit }),
-            started,
-            warnings,
-            truncated,
-        ))
+        let mut b = EnvelopeBuilder::new(started);
+        if truncated {
+            b = b.partial(true);
+        }
+        for w in warnings {
+            b = b.warning(w);
+        }
+        Ok(b.success(json!({ "dead_code": rows, "count": rows.len(), "limit": limit })))
     }
 
     #[tool(
-        description = "Find near-duplicate code clones using index-time MinHash+LSH `SIMILAR_TO` edges. Use when hunting duplicated logic across files."
+        description = "Find near-duplicate code clones using index-time MinHash+LSH `SIMILAR_TO` edges. Use when hunting duplicated logic across files. Requires clone_detection_enabled=true at index time (otherwise empty with warning)."
     )]
     async fn find_clones(
         &self,
@@ -1968,17 +1163,16 @@ impl CortexHandler {
                 "no_similar_to_edges: enable clone_detection_enabled and re-index".to_string(),
             );
         }
-        Ok(envelope_success(
-            json!({
-                "clones": clones,
-                "count": clones.len(),
-                "min_jaccard": min_jaccard,
-                "repo_path": repo_path,
-            }),
-            started,
-            warnings,
-            false,
-        ))
+        let mut b = EnvelopeBuilder::new(started);
+        for w in warnings {
+            b = b.warning(w);
+        }
+        Ok(b.success(json!({
+            "clones": clones,
+            "count": clones.len(),
+            "min_jaccard": min_jaccard,
+            "repo_path": repo_path,
+        })))
     }
 
     #[tool(
@@ -1995,12 +1189,7 @@ impl CortexHandler {
             .find_similar_symbols(None, req.min_repos.unwrap_or(2))
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({ "results": results }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({ "results": results })))
     }
 
     #[tool(
@@ -2022,12 +1211,7 @@ impl CortexHandler {
             .find_shared_dependencies(repos)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({ "results": results }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({ "results": results })))
     }
 
     #[tool(
@@ -2044,7 +1228,7 @@ impl CortexHandler {
             .compare_api_surface(&req.repo_a, &req.repo_b)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(json!(result), started, Vec::new(), false))
+        Ok(EnvelopeBuilder::new(started).success(json!(result)))
     }
 
     #[tool(
@@ -2081,38 +1265,32 @@ impl CortexHandler {
             ResolveOutcome::Found {
                 hits,
                 tried_strategies,
-            } => Ok(envelope_success(
-                json!({ "definitions": hits, "tried_strategies": tried_strategies }),
-                started,
-                Vec::new(),
-                false,
-            )),
+            } => Ok(EnvelopeBuilder::new(started)
+                .success(json!({ "definitions": hits, "tried_strategies": tried_strategies }))),
             ResolveOutcome::Ambiguous {
                 candidates,
                 tried_strategies,
-            } => Ok(envelope_success(
-                json!({
+            } => {
+                let mut b = EnvelopeBuilder::new(started);
+                b = b.warning("multiple_definitions_returned".to_string());
+                Ok(b.success(json!({
                     "definitions": candidates,
                     "ambiguous": true,
                     "tried_strategies": tried_strategies
-                }),
-                started,
-                vec!["multiple_definitions_returned".to_string()],
-                false,
-            )),
+                })))
+            }
             ResolveOutcome::NotFound {
                 tried_strategies,
                 suggestions,
-            } => Ok(envelope_success(
-                json!({
+            } => {
+                let mut b = EnvelopeBuilder::new(started).partial(true);
+                b = b.warning("no_definition_found".to_string());
+                Ok(b.success(json!({
                     "definitions": [],
                     "tried_strategies": tried_strategies,
                     "suggestions": suggestions
-                }),
-                started,
-                vec!["no_definition_found".to_string()],
-                true,
-            )),
+                })))
+            }
         }
     }
 
@@ -2123,67 +1301,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<FindUsagesReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        let (repo_scope, branch) =
-            self.resolve_navigation_scope(req.repo_path.as_deref(), None, req.branch.clone())?;
-        let branch_nav = branch.clone();
-        let resolver = self
-            .build_symbol_resolver(Some(&repo_scope), branch)
-            .await?;
-        let from_file = req
-            .from_file
-            .as_deref()
-            .map(|f| normalize_repo_relative_file(&repo_scope, f));
-        let resolve = resolver
-            .resolve_definitions(&ResolveSymbolInput {
-                symbol: &req.symbol,
-                qualified_name: req.qualified_name.as_deref(),
-                from_file: from_file.as_deref(),
-                from_line: None,
-                repo_scope: repo_scope.clone(),
-            })
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let graph = self.graph_client().await?;
-        let nav = NavigationEngine::new(graph, repo_scope, branch_nav);
-        let usage_kind = parse_usage_kind(req.kind.as_deref())
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let mut warnings = Vec::new();
-        let mut groups = Vec::new();
-        let symbols: Vec<String> = match resolve {
-            ResolveOutcome::Found { hits, .. } => usage_symbol_names_from_hits(hits),
-            ResolveOutcome::Ambiguous { candidates, .. } => {
-                warnings.push("ambiguous_symbol".to_string());
-                usage_symbol_names_from_hits(candidates)
-            }
-            ResolveOutcome::NotFound { suggestions, .. } => {
-                return Ok(envelope_success(
-                    json!({ "usages": [], "groups": [], "suggestions": suggestions }),
-                    started,
-                    vec!["symbol_not_found_for_usages".to_string()],
-                    true,
-                ));
-            }
-        };
-        for sym in symbols {
-            let results = nav
-                .find_usages(&sym, usage_kind)
-                .await
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-            if !results.is_empty() {
-                groups.push(json!({ "symbol": sym, "usages": results }));
-            }
-        }
-        let partial = groups.is_empty();
-        if partial {
-            warnings.push("no_usages_found".to_string());
-        }
-        Ok(envelope_success(
-            json!({ "groups": groups }),
-            started,
-            warnings,
-            partial,
-        ))
+        crate::handlers::impact::find_all_usages(self, req).await
     }
 
     #[tool(
@@ -2238,7 +1356,7 @@ impl CortexHandler {
             .branch_structural_diff(&req.source_branch, &req.target_branch)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(json!(result), started, Vec::new(), false))
+        Ok(EnvelopeBuilder::new(started).success(json!(result)))
     }
 
     #[tool(
@@ -2311,12 +1429,7 @@ impl CortexHandler {
             .complexity_with_filters(req.top_n.unwrap_or(20) as usize, Some(&filters))
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({ "results": rows }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({ "results": rows })))
     }
 
     #[tool(
@@ -2328,41 +1441,36 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.vector.write.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "vector_index_repository is disabled by feature flag",
-                None,
+            return Ok(self.unavailable(
                 started,
+                "vector_index_repository is disabled by feature flag",
             ));
         }
         let root = PathBuf::from(&req.path);
         if !root.exists() {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "INVALID_ARGUMENT",
                 format!("path does not exist: {}", req.path),
                 None,
-                started,
             ));
         }
         if !root.is_dir() {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "INVALID_ARGUMENT",
                 format!(
                     "vector_index_repository expects a directory path, got file: {}",
                     req.path
                 ),
                 None,
-                started,
             ));
         }
         let service = match self.vector_service().await {
             Ok(s) => s,
             Err(err) => {
-                return Ok(envelope_error(
+                return Ok(EnvelopeBuilder::new(started).error(
                     "UNAVAILABLE",
                     "vector store unavailable",
                     Some(json!({"warning": WARNING_VECTOR_STORE_UNAVAILABLE, "error": err})),
-                    started,
                 ));
             }
         };
@@ -2388,21 +1496,16 @@ impl CortexHandler {
         global_metrics().record_vector_documents_indexed(result.indexed_documents as u64);
         self.promote_vector_freshness(&repository, &branch, result.indexed_documents)
             .await;
-        Ok(envelope_success(
-            json!({
-                "repository": repository,
-                "branch": branch,
-                "revision": revision,
-                "indexed_documents": result.indexed_documents,
-                "scanned_files": result.scanned_files,
-                "skipped_files": result.skipped_files,
-                "include_paths": req.include_paths,
-                "max_files": req.max_files
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "repository": repository,
+            "branch": branch,
+            "revision": revision,
+            "indexed_documents": result.indexed_documents,
+            "scanned_files": result.scanned_files,
+            "skipped_files": result.skipped_files,
+            "include_paths": req.include_paths,
+            "max_files": req.max_files
+        })))
     }
 
     #[tool(
@@ -2414,30 +1517,23 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.vector.write.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "vector_index_file is disabled by feature flag",
-                None,
-                started,
-            ));
+            return Ok(self.unavailable(started, "vector_index_file is disabled by feature flag"));
         }
         let file = PathBuf::from(&req.path);
         if !file.exists() || !file.is_file() {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "INVALID_ARGUMENT",
                 format!("file does not exist: {}", req.path),
                 None,
-                started,
             ));
         }
         let service = match self.vector_service().await {
             Ok(s) => s,
             Err(err) => {
-                return Ok(envelope_error(
+                return Ok(EnvelopeBuilder::new(started).error(
                     "UNAVAILABLE",
                     "vector store unavailable",
                     Some(json!({"warning": WARNING_VECTOR_STORE_UNAVAILABLE, "error": err})),
-                    started,
                 ));
             }
         };
@@ -2451,20 +1547,15 @@ impl CortexHandler {
         global_metrics().record_vector_documents_indexed(result.indexed_documents as u64);
         self.promote_vector_freshness(&repository, &branch, result.indexed_documents)
             .await;
-        Ok(envelope_success(
-            json!({
-                "file": req.path,
-                "repository": repository,
-                "branch": branch,
-                "revision": revision,
-                "indexed_documents": result.indexed_documents,
-                "scanned_files": result.scanned_files,
-                "skipped_files": result.skipped_files
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "file": req.path,
+            "repository": repository,
+            "branch": branch,
+            "revision": revision,
+            "indexed_documents": result.indexed_documents,
+            "scanned_files": result.scanned_files,
+            "skipped_files": result.skipped_files
+        })))
     }
 
     #[tool(
@@ -2476,12 +1567,7 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.vector.read.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "vector_search is disabled by feature flag",
-                None,
-                started,
-            ));
+            return Ok(self.unavailable(started, "vector_search is disabled by feature flag"));
         }
         let k = req.k.unwrap_or(20).clamp(1, 200);
         let search_type = req
@@ -2492,16 +1578,15 @@ impl CortexHandler {
         let service = match self.vector_service().await {
             Ok(s) => s,
             Err(err) => {
-                return Ok(envelope_error(
+                return Ok(EnvelopeBuilder::new(started).error(
                     "UNAVAILABLE",
                     "vector store unavailable",
                     Some(json!({"warning": WARNING_VECTOR_STORE_UNAVAILABLE, "error": err})),
-                    started,
                 ));
             }
         };
         let embedder_label = VectorService::embedder_label(service.embedder());
-        let mut results = service
+        let mut results = match service
             .search(VectorSearchRequest {
                 query: &req.query,
                 search_type,
@@ -2514,7 +1599,31 @@ impl CortexHandler {
                 },
             })
             .await
-            .map_err(|e| McpError::internal_error(e, None))?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("dimension") || msg.contains("Invalid dimension") {
+                    return Ok(EnvelopeBuilder::new(started).error(
+                        "DIMENSION_MISMATCH",
+                        format!(
+                            "Vector embedding dimension mismatch: {}. The index was built with one embedder dimension and the current query used another. Re-index after ensuring a consistent embedder (e.g. start Ollama with the expected model, or use CORTEX_TEST_EMBEDDER=1 only for fixture tests before indexing).",
+                            msg
+                        ),
+                        Some(json!({
+                            "target_dimension": 1536,
+                            "suggestion": "vector_index_repository with consistent provider, then retry search",
+                            "hint": "vector_index_status may report counts but searches require matching dims"
+                        })),
+                    ));
+                }
+                return Ok(EnvelopeBuilder::new(started).error(
+                    "VECTOR_SEARCH_FAILED",
+                    msg,
+                    Some(json!({"embedder": embedder_label})),
+                ));
+            }
+        };
         if self.config.vector.rerank_enabled {
             let weights = crate::rerank::rerank_weights_from_vector_config(&self.config.vector);
             let candidates: Vec<crate::rerank::RerankCandidate> = results
@@ -2636,10 +1745,28 @@ impl CortexHandler {
         } else {
             Some(req.repositories.as_slice())
         };
-        let results = hybrid
+        let results = match hybrid
             .search_across_repositories(&req.query, repos, req.limit.unwrap_or(10))
             .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("dimension") || msg.contains("Invalid dimension") {
+                    return Ok(EnvelopeBuilder::new(started).error(
+                        "DIMENSION_MISMATCH",
+                        format!(
+                            "Vector embedding dimension mismatch during cross-project search: {}. Re-index repositories with a consistent embedder.",
+                            msg
+                        ),
+                        Some(
+                            json!({"suggestion": "vector_index_repository on affected repos with matching embedder config"}),
+                        ),
+                    ));
+                }
+                return Ok(EnvelopeBuilder::new(started).error("VECTOR_SEARCH_FAILED", msg, None));
+            }
+        };
         let output: Vec<_> = results
             .into_iter()
             .map(|r| {
@@ -2652,16 +1779,11 @@ impl CortexHandler {
                 })
             })
             .collect();
-        Ok(envelope_success(
-            json!({
-                "query": req.query,
-                "count": output.len(),
-                "results": output
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "query": req.query,
+            "count": output.len(),
+            "results": output
+        })))
     }
 
     #[tool(
@@ -2673,21 +1795,15 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.vector.read.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "vector_index_status is disabled by feature flag",
-                None,
-                started,
-            ));
+            return Ok(self.unavailable(started, "vector_index_status is disabled by feature flag"));
         }
         let service = match self.vector_service().await {
             Ok(s) => s,
             Err(err) => {
-                return Ok(envelope_error(
+                return Ok(EnvelopeBuilder::new(started).error(
                     "UNAVAILABLE",
                     "vector store unavailable",
                     Some(json!({"warning": WARNING_VECTOR_STORE_UNAVAILABLE, "error": err})),
-                    started,
                 ));
             }
         };
@@ -2703,17 +1819,16 @@ impl CortexHandler {
             .count_documents(req.repo_path.as_deref())
             .await
             .map_err(|e| McpError::internal_error(e, None))?;
-        Ok(envelope_success(
-            json!({
-                "healthy": healthy,
-                "total_documents": total_documents,
-                "repository_documents": repository_documents,
-                "repo_path": req.repo_path
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        let embedder_label = VectorService::embedder_label(service.embedder());
+        let current_dim = service.embedder().dimension();
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "healthy": healthy,
+            "total_documents": total_documents,
+            "repository_documents": repository_documents,
+            "repo_path": req.repo_path,
+            "embedding_dimension": current_dim,
+            "embedder": embedder_label
+        })))
     }
 
     #[tool(description = "Delete all vector entries belonging to a repository")]
@@ -2723,40 +1838,31 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.vector.write.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "vector_delete_repository is disabled by feature flag",
-                None,
+            return Ok(self.unavailable(
                 started,
+                "vector_delete_repository is disabled by feature flag",
             ));
         }
         if req.dry_run.unwrap_or(false) {
-            return Ok(envelope_success(
-                json!({
-                    "dry_run": true,
-                    "would_delete_vector_repository": req.repo_path
-                }),
-                started,
-                Vec::new(),
-                false,
-            ));
+            return Ok(EnvelopeBuilder::new(started).success(json!({
+                "dry_run": true,
+                "would_delete_vector_repository": req.repo_path
+            })));
         }
         if req.confirm != Some(true) {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "CONFIRMATION_REQUIRED",
                 "vector_delete_repository requires confirm=true (or dry_run=true)",
                 None,
-                started,
             ));
         }
         let service = match self.vector_service().await {
             Ok(s) => s,
             Err(err) => {
-                return Ok(envelope_error(
+                return Ok(EnvelopeBuilder::new(started).error(
                     "UNAVAILABLE",
                     "vector store unavailable",
                     Some(json!({"warning": WARNING_VECTOR_STORE_UNAVAILABLE, "error": err})),
-                    started,
                 ));
             }
         };
@@ -2764,15 +1870,10 @@ impl CortexHandler {
             .delete_repository(&req.repo_path)
             .await
             .map_err(|e| McpError::internal_error(e, None))?;
-        Ok(envelope_success(
-            json!({
-                "repo_path": req.repo_path,
-                "deleted_documents": deleted
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "repo_path": req.repo_path,
+            "deleted_documents": deleted
+        })))
     }
 
     #[tool(
@@ -2782,418 +1883,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<ContextCapsuleReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        if !self.tool_enabled("mcp.context_capsule.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "get_context_capsule is disabled by feature flag",
-                None,
-                started,
-            ));
-        }
-        if req.query.trim().is_empty() {
-            return Ok(envelope_error(
-                "INVALID_ARGUMENT",
-                "query must not be empty",
-                None,
-                started,
-            ));
-        }
-        let max_items = req.max_items.unwrap_or(40).min(100);
-        let default_cap = mcp_scaled_budget(6000, 256, 12000);
-        let max_tokens = req.max_tokens.unwrap_or(default_cap).clamp(256, 12000);
-        let include_tests = req.include_tests.unwrap_or(false);
-        let intent = req
-            .task_intent
-            .clone()
-            .unwrap_or_else(|| detect_intent(req.query.as_str()).to_string());
-        let filters = req.path_filter.clone().unwrap_or_default();
-        let repo_scope = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
-        let cache_revision = repo_scope.clone();
-
-        let mut items = Vec::<Value>::new();
-        let mut token_estimate = 0usize;
-        let mut warnings = Vec::<String>::new();
-
-        if self.tool_enabled("cache", true) {
-            let cache = self.tool_cache().await;
-            let key = L1Cache::make_key(
-                "get_context_capsule",
-                &repo_scope,
-                &capsule_cache_hash(
-                    &req.query,
-                    max_items,
-                    max_tokens,
-                    include_tests,
-                    &intent,
-                    &filters,
-                ),
-            );
-            if let (Some(cached), _) = cache.get::<Value>(&key, &cache_revision) {
-                let baseline_sample: String = cached
-                    .get("capsule_items")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| item.get("snippet").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .unwrap_or_default();
-                let baseline_chars = baseline_sample.chars().count().saturating_mul(8);
-                let cached_text = cached.to_string();
-                let etag = crate::rerank::content_etag(&cached_text);
-                if req.if_none_match.as_deref() == Some(etag.as_str()) {
-                    return Ok(crate::savings::finish_not_modified_response(
-                        self.savings_enabled(),
-                        EnvelopeBuilder::new(started).audit_tool("get_context_capsule"),
-                        &etag,
-                        "get_context_capsule",
-                        Some(&repo_scope),
-                        baseline_chars,
-                        &Self::baseline_sample(&baseline_sample),
-                    ));
-                }
-                return Ok(self.finish_counted_tool(
-                    EnvelopeBuilder::new(started)
-                        .audit_tool("get_context_capsule")
-                        .etag(&etag),
-                    cached,
-                    "get_context_capsule",
-                    Some(&repo_scope),
-                    baseline_chars,
-                    &Self::baseline_sample(&baseline_sample),
-                ));
-            }
-        }
-
-        // Vector-first candidate retrieval for better NL relevance.
-        if self.tool_enabled("mcp.vector.read.enabled", true) {
-            match self.vector_service().await {
-                Ok(service) => {
-                    match service
-                        .search(VectorSearchRequest {
-                            query: req.query.as_str(),
-                            search_type: SearchType::Hybrid,
-                            k: max_items * 2,
-                            filters: VectorSearchFilters {
-                                repository: req.repo_path.as_deref(),
-                                ..Default::default()
-                            },
-                        })
-                        .await
-                    {
-                        Ok(vector_results) => {
-                            for result in vector_results {
-                                if items.len() >= max_items || token_estimate >= max_tokens {
-                                    break;
-                                }
-                                let metadata = &result.result.metadata;
-                                let path = metadata
-                                    .get("path")
-                                    .and_then(|v| match v {
-                                        cortex_vector::MetadataValue::String(s) => Some(s.as_str()),
-                                        _ => None,
-                                    })
-                                    .unwrap_or_default();
-                                if !include_tests && path.contains("/test") {
-                                    continue;
-                                }
-                                if !filters.is_empty() && !filters.iter().any(|f| path.contains(f))
-                                {
-                                    continue;
-                                }
-                                let name = metadata
-                                    .get("name")
-                                    .and_then(|v| match v {
-                                        cortex_vector::MetadataValue::String(s) => Some(s.as_str()),
-                                        _ => None,
-                                    })
-                                    .unwrap_or_default()
-                                    .to_string();
-                                let kind = metadata
-                                    .get("kind")
-                                    .and_then(|v| match v {
-                                        cortex_vector::MetadataValue::String(s) => Some(s.as_str()),
-                                        _ => None,
-                                    })
-                                    .unwrap_or("CodeNode")
-                                    .to_string();
-                                let snippet = result
-                                    .result
-                                    .content
-                                    .clone()
-                                    .unwrap_or_default()
-                                    .chars()
-                                    .take(320)
-                                    .collect::<String>();
-                                let snippet = redact_secrets(&snippet);
-                                let lex = simple_lexical_score(&req.query, &name, &snippet);
-                                let vector_score = result.combined_score as f64;
-                                let graph_score = result
-                                    .graph_context
-                                    .as_ref()
-                                    .map(|ctx| {
-                                        ((ctx.callers_count + ctx.callees_count) as f64 / 20.0)
-                                            .min(1.0)
-                                    })
-                                    .unwrap_or(0.0);
-                                let score =
-                                    (vector_score * 0.65) + (lex * 0.25) + (graph_score * 0.10);
-                                token_estimate += snippet.len() / 4 + 32;
-                                items.push(json!({
-                                    "id": result.result.id,
-                                    "kind": kind,
-                                    "path": path,
-                                    "name": name,
-                                    "snippet": snippet,
-                                    "score": score,
-                                    "why": {
-                                        "vector": vector_score,
-                                        "graph": graph_score,
-                                        "lexical": lex
-                                    }
-                                }));
-                            }
-                        }
-                        Err(err) => {
-                            global_metrics().record_vector_fallback();
-                            warnings.push(warning_with_reason(WARNING_FALLBACK_TO_LEXICAL, &err));
-                        }
-                    }
-                }
-                Err(err) => {
-                    global_metrics().record_vector_fallback();
-                    warnings.push(warning_with_reason(
-                        WARNING_VECTOR_STORE_UNAVAILABLE,
-                        &err.to_string(),
-                    ));
-                }
-            }
-        } else {
-            warnings.push("vector_read_disabled".to_string());
-        }
-
-        let rows = if items.len() >= max_items || token_estimate >= max_tokens {
-            Vec::new()
-        } else {
-            let analyzer = Analyzer::new(self.graph_client().await?);
-            analyzer
-                .find_code(&req.query, SearchKind::Pattern, None)
-                .await
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?
-        };
-
-        for row in rows {
-            if items.len() >= max_items || token_estimate >= max_tokens {
-                break;
-            }
-            let Some(node) = row.get("n") else {
-                continue;
-            };
-            let path = node
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if !include_tests && path.contains("/test") {
-                continue;
-            }
-            if !filters.is_empty() && !filters.iter().any(|f| path.contains(f)) {
-                continue;
-            }
-            let name = node
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let kind = node
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("CodeNode")
-                .to_string();
-            let snippet = node
-                .get("source")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .chars()
-                .take(320)
-                .collect::<String>();
-            let snippet = redact_secrets(&snippet);
-            let lex = simple_lexical_score(&req.query, &name, &snippet);
-            let tfidf = (snippet.len().min(200) as f64) / 200.0;
-            let centrality = 0.1;
-            let score = (lex * 0.5) + (tfidf * 0.4) + (centrality * 0.1);
-            token_estimate += snippet.len() / 4 + 32;
-            items.push(json!({
-                "id": node.get("id").cloned().unwrap_or(Value::Null),
-                "kind": kind,
-                "path": path,
-                "name": name,
-                "snippet": snippet,
-                "score": score,
-                "why": {
-                    "vector": 0.0,
-                    "graph": centrality,
-                    "lexical": lex,
-                    "tfidf": tfidf
-                }
-            }));
-        }
-        let partial = token_estimate >= max_tokens || items.len() >= max_items;
-        if items.is_empty() {
-            warnings.push("fallback_relaxed_no_results".to_string());
-        }
-
-        let graph_results: Vec<GraphSearchResult> = items
-            .iter()
-            .filter_map(|item| {
-                Some(GraphSearchResult {
-                    id: item.get("id").and_then(|v| v.as_str())?.to_string(),
-                    kind: item
-                        .get("kind")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("CodeNode")
-                        .to_string(),
-                    path: item.get("path").and_then(|v| v.as_str())?.to_string(),
-                    name: item.get("name").and_then(|v| v.as_str())?.to_string(),
-                    source: item
-                        .get("snippet")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string),
-                    line_number: item.get("line_number").and_then(|v| v.as_u64()),
-                })
-            })
-            .collect();
-
-        let mut capsule_config = crate::capsule::CapsuleConfig::default();
-        capsule_config.use_bm25 = true;
-        capsule_config.rerank_enabled = self.config.vector.rerank_enabled;
-        capsule_config.rerank_weights =
-            crate::rerank::rerank_weights_from_vector_config(&self.config.vector);
-        let mut capsule_builder = ContextCapsuleBuilder::with_config(capsule_config)
-            .with_max_items(max_items)
-            .with_max_tokens(max_tokens)
-            .with_include_tests(include_tests)
-            .with_intent(&intent);
-        let capsule_result =
-            capsule_builder.build(&req.query, graph_results, Some(&intent), &filters);
-        warnings.extend(capsule_result.warnings.clone());
-        token_estimate = capsule_result.token_estimate;
-        let capsule_items: Vec<Value> = capsule_result
-            .capsule_items
-            .iter()
-            .map(|item| {
-                json!({
-                    "id": item.id,
-                    "kind": item.kind,
-                    "path": item.path,
-                    "name": item.name,
-                    "snippet": item.snippet,
-                    "score": item.score,
-                    "why": {
-                        "vector": 0.0,
-                        "graph": item.why.centrality,
-                        "lexical": item.why.fts,
-                        "tfidf": item.why.tfidf,
-                        "proximity": item.why.proximity,
-                    },
-                    "line_number": item.line_number,
-                })
-            })
-            .collect();
-
-        let omitted = if partial || capsule_result.fallback_relaxed {
-            vec![OmittedItem {
-                reason: "token_or_item_budget_exceeded".to_string(),
-                path: None,
-                symbol: None,
-                estimated_tokens: Some(token_estimate),
-            }]
-        } else {
-            Vec::new()
-        };
-        let payload = json!({
-            "intent_detected": capsule_result.intent_detected,
-            "capsule_items": capsule_items,
-            "token_estimate": token_estimate,
-            "token_budget": max_tokens,
-            "threshold_used": capsule_result.threshold_used,
-            "fallback_relaxed": capsule_result.fallback_relaxed || !warnings.is_empty(),
-            "freshness": "unknown",
-            "source_policy": "snippets"
-        });
-        if self.tool_enabled("cache", true) {
-            let cache = self.tool_cache().await;
-            let key = L1Cache::make_key(
-                "get_context_capsule",
-                &repo_scope,
-                &capsule_cache_hash(
-                    &req.query,
-                    max_items,
-                    max_tokens,
-                    include_tests,
-                    &intent,
-                    &filters,
-                ),
-            );
-            cache.put(&key, payload.clone(), cache_revision);
-        }
-        let baseline_sample: String = capsule_items
-            .iter()
-            .filter_map(|item| item.get("snippet").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let baseline_chars = baseline_sample.chars().count().saturating_mul(8);
-        let payload_text = payload.to_string();
-        let etag = crate::rerank::content_etag(&payload_text);
-        if req.if_none_match.as_deref() == Some(etag.as_str()) {
-            return Ok(crate::savings::finish_not_modified_response(
-                self.savings_enabled(),
-                EnvelopeBuilder::new(started)
-                    .audit_tool("get_context_capsule")
-                    .partial(partial)
-                    .warnings(warnings.clone()),
-                &etag,
-                "get_context_capsule",
-                req.repo_path.as_deref().or(Some(repo_scope.as_str())),
-                baseline_chars,
-                &Self::baseline_sample(&baseline_sample),
-            ));
-        }
-        Ok(self.finish_counted_tool(
-            EnvelopeBuilder::new(started)
-                .audit_tool("get_context_capsule")
-                .etag(&etag)
-                .partial(partial)
-                .warnings(warnings.clone())
-                .cost_class("bounded")
-                .freshness(FreshnessState::Unknown)
-                .token_budget(TokenBudget {
-                    requested_tokens: max_tokens,
-                    estimated_tokens: token_estimate,
-                    hard_cap: true,
-                })
-                .scope(ResponseScope {
-                    repo_path: req.repo_path.clone(),
-                    branch: None,
-                    include_paths: filters.clone(),
-                    exclude_paths: Vec::new(),
-                })
-                .source_policy(SourcePolicy::Snippets)
-                .omitted(omitted)
-                .next_tools(vec![
-                    "get_signature".to_string(),
-                    "get_skeleton".to_string(),
-                    "get_test_context".to_string(),
-                ]),
-            payload,
-            "get_context_capsule",
-            req.repo_path.as_deref().or(Some(repo_scope.as_str())),
-            baseline_chars,
-            &Self::baseline_sample(&baseline_sample),
-        ))
+        crate::handlers::capsule::get_context_capsule(self, req).await
     }
 
     #[tool(
@@ -3203,90 +1893,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<PatchContextReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        if req.task.trim().is_empty() {
-            return Ok(envelope_error(
-                "INVALID_ARGUMENT",
-                "task must not be empty",
-                None,
-                started,
-            ));
-        }
-        let default_b = mcp_scaled_budget(6000, 512, 12000);
-        let budget = req.budget_tokens.unwrap_or(default_b).clamp(512, 12000);
-        let mode = req
-            .mode
-            .unwrap_or_else(|| detect_intent(&req.task).to_string());
-        let include_paths = req.include_paths.unwrap_or_default();
-        let exclude_paths = req.exclude_paths.unwrap_or_default();
-        let analyzer = Analyzer::new(self.graph_client().await?);
-        let client = self.graph_client().await?;
-        let repo_path = default_repo_path();
-        let params = crate::intelligence::PatchContextParams {
-            task: req.task.clone(),
-            mode: Some(mode.clone()),
-            budget_tokens: budget as u32,
-            scope: crate::intelligence::ScopeFilters::new(
-                include_paths.clone(),
-                exclude_paths.clone(),
-            ),
-        };
-        let pack =
-            crate::intelligence::build_patch_pack(&client, &analyzer, &repo_path, &params, None)
-                .await;
-        let data = crate::intelligence::compute_patch_context(&analyzer, &params).await;
-        let estimated_tokens = data.estimated_tokens;
-        let omitted = if estimated_tokens >= budget {
-            vec![OmittedItem {
-                reason: "budget_exhausted_before_all_candidates".to_string(),
-                path: None,
-                symbol: None,
-                estimated_tokens: None,
-            }]
-        } else {
-            Vec::new()
-        };
-        let baseline_sample = serde_json::to_string(&pack.data).unwrap_or_default();
-        let baseline_chars = baseline_sample.chars().count().saturating_mul(5);
-        let etag = crate::rerank::content_etag(&baseline_sample);
-        if let Some(resp) = self.maybe_not_modified(
-            "get_patch_context",
-            Some(repo_path.as_str()),
-            req.if_none_match.as_deref(),
-            &etag,
-            baseline_chars,
-            &Self::baseline_sample(&baseline_sample),
-            EnvelopeBuilder::new(started).audit_tool("get_patch_context"),
-        ) {
-            return Ok(resp);
-        }
-        Ok(self.finish_counted_tool(
-            EnvelopeBuilder::new(started)
-                .audit_tool("get_patch_context")
-                .etag(&etag)
-                .cost_class("bounded")
-                .freshness(pack.meta.freshness)
-                .token_budget(TokenBudget {
-                    requested_tokens: pack.meta.budget_tokens as usize,
-                    estimated_tokens: pack.meta.estimated_tokens,
-                    hard_cap: true,
-                })
-                .scope(ResponseScope {
-                    repo_path: Some(repo_path.clone()),
-                    branch: None,
-                    include_paths: include_paths.clone(),
-                    exclude_paths: exclude_paths.clone(),
-                })
-                .source_policy(pack.meta.source_policy)
-                .omitted(omitted)
-                .next_tools(pack.meta.suggested_next_tools)
-                .warnings(pack.meta.warnings),
-            pack.data,
-            "get_patch_context",
-            Some(repo_path.as_str()),
-            baseline_chars,
-            &Self::baseline_sample(&baseline_sample),
-        ))
+        crate::handlers::capsule::get_patch_context(self, req).await
     }
 
     #[tool(
@@ -3296,68 +1903,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<DeltaContextReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        let default_b = mcp_scaled_budget(6000, 512, 12000);
-        let budget = req.budget_tokens.unwrap_or(default_b).clamp(512, 12000);
-        let source_branch = req.source_branch.unwrap_or_else(|| "HEAD".to_string());
-        let target_branch = req.target_branch.unwrap_or_else(|| "main".to_string());
-        let repo_path = req.repo_path.unwrap_or_else(default_repo_path);
-        let include_paths = req.include_paths.unwrap_or_default();
-        let exclude_paths = req.exclude_paths.unwrap_or_default();
-        let client = self.graph_client().await?;
-        let scope =
-            crate::intelligence::ScopeFilters::new(include_paths.clone(), exclude_paths.clone());
-        let pack = crate::intelligence::build_delta_pack(
-            &client,
-            &repo_path,
-            &source_branch,
-            &target_branch,
-            budget as u32,
-            &scope,
-            None,
-        )
-        .await;
-        let baseline_sample = serde_json::to_string(&pack.data).unwrap_or_default();
-        let baseline_chars = baseline_sample.chars().count().saturating_mul(5);
-        let etag = crate::rerank::content_etag(&baseline_sample);
-        if let Some(resp) = self.maybe_not_modified(
-            "get_delta_context",
-            Some(repo_path.as_str()),
-            req.if_none_match.as_deref(),
-            &etag,
-            baseline_chars,
-            &Self::baseline_sample(&baseline_sample),
-            EnvelopeBuilder::new(started).audit_tool("get_delta_context"),
-        ) {
-            return Ok(resp);
-        }
-        Ok(self.finish_counted_tool(
-            EnvelopeBuilder::new(started)
-                .audit_tool("get_delta_context")
-                .etag(&etag)
-                .cost_class("bounded")
-                .freshness(pack.meta.freshness)
-                .token_budget(TokenBudget {
-                    requested_tokens: pack.meta.budget_tokens as usize,
-                    estimated_tokens: pack.meta.estimated_tokens,
-                    hard_cap: true,
-                })
-                .scope(ResponseScope {
-                    repo_path: Some(repo_path.clone()),
-                    branch: None,
-                    include_paths: include_paths.clone(),
-                    exclude_paths: exclude_paths.clone(),
-                })
-                .source_policy(pack.meta.source_policy)
-                .omitted(Vec::new())
-                .next_tools(pack.meta.suggested_next_tools)
-                .warnings(pack.meta.warnings),
-            pack.data,
-            "get_delta_context",
-            Some(repo_path.as_str()),
-            baseline_chars,
-            &Self::baseline_sample(&baseline_sample),
-        ))
+        crate::handlers::capsule::get_delta_context(self, req).await
     }
 
     #[tool(
@@ -3459,11 +2005,10 @@ impl CortexHandler {
         let started = Instant::now();
         let include_related = req.include_related.unwrap_or(true);
         if req.symbol.trim().is_empty() {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "INVALID_ARGUMENT",
                 "symbol must not be empty",
                 None,
-                started,
             ));
         }
         let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
@@ -3692,7 +2237,7 @@ impl CortexHandler {
     }
 
     #[tool(
-        description = "Recommend the smallest safe CodeCortex MCP tool sequence for an AI-agent task. Use before tool-heavy work to reduce calls, tokens, and source exposure."
+        description = "Recommend the smallest safe + smartest CodeCortex MCP tool sequence (or A2A subagent spawn) for a task. Considers freshness, A2A availability, complexity, and cost. Use first for any non-trivial work."
     )]
     async fn recommend_tools(
         &self,
@@ -3732,6 +2277,80 @@ impl CortexHandler {
                 }
             }
         }
+        sequence.truncate(limit);
+
+        // === Smarter A2A-aware post-processing (makes recommend "smarter") ===
+        // For review/impact-style or explicitly complex tasks, recommend A2A spawn early
+        // when the host can use it. This is the key "smarter orchestration" improvement.
+        let complex_intents = ["review", "impact", "incident", "patch"];
+        let task_lower = req.task.to_ascii_lowercase();
+        let wants_orchestration = complex_intents.contains(&intent.as_str())
+            || task_lower.contains("multi")
+            || task_lower.contains("review")
+            || task_lower.contains("consensus")
+            || task_lower.contains("orchestrat")
+            || task_lower.contains("plan")
+            || task_lower.contains("complex");
+
+        let mut a2a_suggestion: Option<Value> = None;
+
+        // Simple complexity heuristic for smarter recommendations (WS1)
+        let complexity_score: f32 = {
+            let mut s = 0.2f32;
+            let t = req.task.to_lowercase();
+            if t.len() > 60 {
+                s += 0.15;
+            }
+            if t.len() > 120 {
+                s += 0.1;
+            }
+            if [
+                "review",
+                "impact",
+                "consensus",
+                "patch",
+                "plan",
+                "multi",
+                "complex",
+                "orchestrat",
+            ]
+            .iter()
+            .any(|k| t.contains(k))
+            {
+                s += 0.25;
+            }
+            if req.budget_tokens.unwrap_or(0) > 5000 {
+                s += 0.1;
+            }
+            s.min(0.95)
+        };
+
+        if wants_orchestration || complexity_score > 0.55 {
+            let workflow = match intent.as_str() {
+                "review" => "pr_review",
+                "impact" => "impact_review",
+                "patch" => "patch_plan",
+                "incident" => "consensus_review",
+                _ => "consensus_review",
+            };
+            if !sequence.iter().any(|t| t == &"cortex_a2a_spawn_session") {
+                sequence.insert(0, "cortex_a2a_spawn_session");
+            }
+            a2a_suggestion = Some(json!({
+                "recommended": true,
+                "workflow": workflow,
+                "reason": "Complex or review/consensus task detected. Prefer A2A subagent for isolation + blackboard + suggested_next_tools handoff to host.",
+                "note": "Enable [a2a] + mcp.tools.a2a_spawn_session in config to activate the spawn tool. Delegations use the strict M2M structured contract (YAML + <input_payload> + Procedural English + output_schema).",
+                "m2m_contract": "build_structured_a2a_prompt / extract_input_payload in cortex-a2a; auto in cortex_a2a_send_message (use_structured=true) and manage spawn path. Runners parse; artifacts include rationale + confidence.",
+                "complexity_score": complexity_score,
+                "suggested_spawn_args": {
+                    "workflow": workflow,
+                    "task": req.task,
+                    "budget_tokens": req.budget_tokens.unwrap_or(6000)
+                }
+            }));
+        }
+
         sequence.truncate(limit);
 
         let recommendations: Vec<Value> = sequence
@@ -3778,7 +2397,17 @@ impl CortexHandler {
                 "artifact": req.artifact,
                 "budget_tokens": req.budget_tokens,
                 "warnings": warnings,
-                "recommendations": recommendations
+                "recommendations": recommendations,
+                "a2a_suggestion": a2a_suggestion,
+                // Smarter top-level rationale + contract tie-in (post M2M wiring)
+                "rationale": if a2a_suggestion.is_some() {
+                    "Complex task detected. Structured A2A (M2M YAML+XML contract) recommended for isolation, blackboard collaboration, and artifact-driven next steps with rationale/confidence."
+                } else {
+                    "Direct tool sequence based on intent, freshness, and profile. Use A2A spawn for multi-role review/consensus when enabled."
+                },
+                "structured_a2a_available": a2a_suggestion.is_some(),
+                "complexity_score": complexity_score,
+                "m2m_contract_hint": "For A2A delegations prefer the structured YAML+<input_payload> form (builder in cortex-a2a::services, auto-wrapped in send_message/manage). Runners extract; artifacts carry rationale."
             })))
     }
 
@@ -3855,7 +2484,8 @@ impl CortexHandler {
                 "symbol_hint": req.symbol_hint,
                 "artifact": req.artifact,
                 "budget_tokens": req.budget_tokens,
-                "cards": cards
+                "cards": cards,
+                "smart_routing_note": "Call recommend_tools for complexity_score, m2m_contract_hint, rationale, and structured A2A preference on complex tasks. It promotes the M2M contract and A2A spawn."
             })))
     }
 
@@ -3868,11 +2498,10 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if req.query.trim().is_empty() {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "INVALID_ARGUMENT",
                 "query must not be empty",
                 None,
-                started,
             ));
         }
         let max_results = req.max_results.unwrap_or(8);
@@ -3881,12 +2510,9 @@ impl CortexHandler {
         let mut promoted = lazy_tools::lock_promoted(&self.promoted_tools);
         let result =
             lazy_tools::tools_search(&all_tools, &mut promoted, &req.query, max_results, promote);
-        Ok(envelope_success(
-            serde_json::to_value(&result).unwrap_or_else(|_| json!({})),
-            started,
-            vec!["tool_profile".to_string()],
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started)
+            .warnings(vec!["tool_profile".to_string()])
+            .success(serde_json::to_value(&result).unwrap_or_else(|_| json!({}))))
     }
 
     #[tool(
@@ -3899,12 +2525,9 @@ impl CortexHandler {
         let started = Instant::now();
         let promoted = lazy_tools::lock_promoted(&self.promoted_tools);
         let report = lazy_tools::tool_profile(&promoted, req.tool.as_deref());
-        Ok(envelope_success(
-            serde_json::to_value(&report).unwrap_or_else(|_| json!({})),
-            started,
-            vec!["tools_search".to_string()],
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started)
+            .warnings(vec!["tools_search".to_string()])
+            .success(serde_json::to_value(&report).unwrap_or_else(|_| json!({}))))
     }
 
     #[tool(
@@ -3974,69 +2597,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<ImpactGraphReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        if !self.tool_enabled("mcp.impact_graph.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "get_impact_graph is disabled by feature flag",
-                None,
-                started,
-            ));
-        }
-        if req.symbol.trim().is_empty() {
-            return Ok(envelope_error(
-                "INVALID_ARGUMENT",
-                "symbol must not be empty",
-                None,
-                started,
-            ));
-        }
-        let repo_scope = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
-        let cache_revision = repo_scope.clone();
-        if self.tool_enabled("cache", true) {
-            let cache = self.tool_cache().await;
-            let key = L1Cache::make_key("get_impact_graph", &repo_scope, &tool_params_hash(&req));
-            if let (Some(cached), _) = cache.get::<Value>(&key, &cache_revision) {
-                return Ok(envelope_success(cached, started, Vec::new(), false));
-            }
-        }
-        let depth = req.depth.unwrap_or(4).clamp(1, 8) as usize;
-        let analyzer = Analyzer::new(self.graph_client().await?);
-        let client = self.graph_client().await?;
-        let budget = req.budget_tokens.unwrap_or(8000) as u32;
-        let params = crate::intelligence::ImpactGraphParams {
-            symbol: req.symbol.clone(),
-            depth,
-            include_importers: req.include_importers.unwrap_or(true),
-            budget_tokens: budget,
-            symbol_type: req
-                .symbol_type
-                .clone()
-                .unwrap_or_else(|| "auto".to_string()),
-        };
-        let include_paths = vec![repo_scope.clone()];
-        let pack = crate::intelligence::build_impact_pack(
-            &client,
-            &analyzer,
-            &repo_scope,
-            &include_paths,
-            &params,
-            None,
-        )
-        .await;
-        let payload = pack.data.clone();
-        if self.tool_enabled("cache", true) {
-            let cache = self.tool_cache().await;
-            let key = L1Cache::make_key("get_impact_graph", &repo_scope, &tool_params_hash(&req));
-            cache.put(&key, payload, cache_revision);
-        }
-        Ok(pack.to_envelope(
-            "get_impact_graph",
-            started,
-            include_paths,
-            Vec::new(),
-            Vec::new(),
-        ))
+        crate::handlers::impact::get_impact_graph(self, req).await
     }
 
     #[tool(
@@ -4048,12 +2609,7 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.logic_flow.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "search_logic_flow is disabled by feature flag",
-                None,
-                started,
-            ));
+            return Ok(self.unavailable(started, "search_logic_flow is disabled by feature flag"));
         }
         let max_paths = req.max_paths.unwrap_or(5).clamp(1, 20);
         let max_depth = if req.from_symbol == req.to_symbol {
@@ -4073,42 +2629,35 @@ impl CortexHandler {
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         if from_hits.is_empty() {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "NOT_FOUND",
                 format!("from_symbol '{}' not found", req.from_symbol),
                 None,
-                started,
             ));
         }
         if to_hits.is_empty() {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "NOT_FOUND",
                 format!("to_symbol '{}' not found", req.to_symbol),
                 None,
-                started,
             ));
         }
         let same_symbol = req.from_symbol == req.to_symbol;
         if same_symbol {
             let node = &from_hits[0];
-            return Ok(envelope_success(
-                json!({
-                    "self_reference": true,
-                    "paths": [{
-                        "nodes": [{
-                            "name": node.name,
-                            "path": node.file_path,
-                            "line": node.line_number,
-                            "kind": node.kind
-                        }],
-                        "edges": []
+            return Ok(EnvelopeBuilder::new(started).success(json!({
+                "self_reference": true,
+                "paths": [{
+                    "nodes": [{
+                        "name": node.name,
+                        "path": node.file_path,
+                        "line": node.line_number,
+                        "kind": node.kind
                     }],
-                    "searched_depth": max_depth
-                }),
-                started,
-                Vec::new(),
-                false,
-            ));
+                    "edges": []
+                }],
+                "searched_depth": max_depth
+            })));
         }
         let kinds = callable_kinds_cypher_list();
         let cypher = format!(
@@ -4147,17 +2696,19 @@ impl CortexHandler {
         } else {
             Vec::new()
         };
-        Ok(envelope_success(
-            json!({
-                "paths": paths,
-                "searched_depth": max_depth,
-                "from": req.from_symbol,
-                "to": req.to_symbol
-            }),
-            started,
-            warnings,
-            partial,
-        ))
+        let mut b = EnvelopeBuilder::new(started);
+        if partial {
+            b = b.partial(true);
+        }
+        for w in warnings {
+            b = b.warning(w);
+        }
+        Ok(b.success(json!({
+            "paths": paths,
+            "searched_depth": max_depth,
+            "from": req.from_symbol,
+            "to": req.to_symbol
+        })))
     }
 
     #[tool(
@@ -4167,15 +2718,13 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<SkeletonReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        if !self.tool_enabled("mcp.skeleton.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "get_skeleton is disabled by feature flag",
-                None,
-                started,
-            ));
-        }
+        let started = match self.ensure_enabled(
+            "mcp.skeleton.enabled",
+            "get_skeleton is disabled by feature flag",
+        ) {
+            Ok(s) => s,
+            Err(res) => return Ok(res),
+        };
         let mode = req.mode.unwrap_or_else(|| "minimal".to_string());
         let content = fs::read_to_string(&req.path)
             .map_err(|e| McpError::invalid_params(format!("unable to read path: {e}"), None))?;
@@ -4219,15 +2768,13 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<IndexStatusReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        if !self.tool_enabled("mcp.index_status.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "index_status is disabled by feature flag",
-                None,
-                started,
-            ));
-        }
+        let started = match self.ensure_enabled(
+            "mcp.index_status.enabled",
+            "index_status is disabled by feature flag",
+        ) {
+            Ok(s) => s,
+            Err(res) => return Ok(res),
+        };
         let include_jobs = req.include_jobs.unwrap_or(true);
         let include_watcher = req.include_watcher.unwrap_or(true);
         let path = req.repo_path.unwrap_or_else(default_repo_path);
@@ -4263,8 +2810,7 @@ impl CortexHandler {
             format!("cortex vector-index {}", shell_quote(&path)),
             format!("cortex watch {}", shell_quote(&path)),
         ];
-        Ok(envelope_success(
-            json!({
+        Ok(EnvelopeBuilder::new(started).success(json!({
                 "health": if health { "ok" } else { "degraded" },
                 "repo_path": path,
                 "freshness": {
@@ -4295,11 +2841,7 @@ impl CortexHandler {
                     "completed": job_list.iter().filter(|j| j.state == JobState::Completed).count(),
                     "failed": job_list.iter().filter(|j| j.state == JobState::Failed).count()
                 }
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+            })))
     }
 
     #[tool(
@@ -4311,11 +2853,10 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.workspace_setup.enabled", true) {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "UNAVAILABLE",
                 "workspace_setup is disabled by feature flag",
                 None,
-                started,
             ));
         }
         let repo = req.repo_path.unwrap_or_else(default_repo_path);
@@ -4342,6 +2883,14 @@ impl CortexHandler {
             }
         }
 
+        // Autoconfig hook: derive profile from index (drives later agent/skill selection + editor guidance)
+        let mut project_profile: Option<ProjectProfile> = None;
+        if let Ok(client) = self.graph_client().await {
+            if let Ok(p) = Analyzer::new(client).project_profile(&repo).await {
+                project_profile = Some(p);
+            }
+        }
+
         let mut created = Vec::<String>::new();
         let mut warnings = Vec::<String>::new();
         let mut agent_pack: Option<AgentPackInstallResult> = None;
@@ -4360,6 +2909,8 @@ impl CortexHandler {
                         opts.non_interactive = non_interactive;
                         opts.install_mcp = generate_configs;
                         opts.install_cursor_mcp = install_cursor_mcp;
+                        opts.profile = project_profile.clone();
+                        opts.targets = req.targets.clone();
                         match install_agent_pack(opts) {
                             Ok(result) => {
                                 created.extend(result.installed.clone());
@@ -4376,6 +2927,304 @@ impl CortexHandler {
                     "agent pack not found: set CORTEX_AGENT_PACK or run from a repo containing plugin/codecortex"
                         .to_string(),
                 ),
+            }
+            if let Some(p) = &project_profile {
+                // Improved auto skill/agents management: dynamic from profile + tech stack
+                let manifest_path = repo_path.join(".ai-sync.toml");
+                let should_write = !manifest_path.exists() || overwrite;
+                if should_write {
+                    let primary = p
+                        .primary_language
+                        .clone()
+                        .unwrap_or_else(|| "rust".to_string());
+                    let struct_v = if p.structure.is_empty() {
+                        "monorepo".to_string()
+                    } else {
+                        p.structure.clone()
+                    };
+                    let signals = p.signals.join(",");
+
+                    // Use shared helper (profile + tech stack). Catalogs loaded post-manifest for A2A; A2A result can patch.
+                    let activation = crate::agent_pack::recommended_activation(p, None);
+                    let skills = activation.skills;
+                    let agents = activation.agents;
+
+                    let content = format!(
+                        r#"project_name = "autoconfig-{}"
+
+[project_profile]
+enabled = true
+description = "Auto-populated from CodeCortex index profile (primary {}, signals {}, tech-stack aware)"
+structure = ["{}"]
+tasks = ["code-intelligence", "autoconfig", "patch-planning"]
+language_hints = ["{}"]
+
+[activation]
+mcp_servers = [{}]
+skills = [{}]
+agents = [{}]
+
+[targets]
+cursor = true
+grok = true
+cli = true
+"#,
+                        repo.replace(['/', '\\', ':'], "-"),
+                        primary,
+                        signals,
+                        struct_v,
+                        primary,
+                        activation
+                            .mcp_servers
+                            .iter()
+                            .map(|s| format!("\"{}\"", s))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        skills
+                            .iter()
+                            .map(|s| format!("\"{}\"", s))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        agents
+                            .iter()
+                            .map(|a| format!("\"{}\"", a))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    if fs::write(&manifest_path, content).is_ok() {
+                        created.push(".ai-sync.toml".to_string());
+                    }
+                }
+                // Phase 2+: richer A2A with actual catalog lookup
+                let profile_json = serde_json::to_string(p).unwrap_or_default();
+
+                // Actual catalog lookup: try to load workspace/ or share indexes (rich by_lang/by_task)
+                let mut catalogs = serde_json::json!({});
+                let mut cat_candidates = vec![
+                    "workspace/mcp/index.json".to_string(),
+                    "workspace/skills/index.json".to_string(),
+                    "workspace/agents/index.json".to_string(),
+                    "../workspace/mcp/index.json".to_string(),
+                    "../workspace/skills/index.json".to_string(),
+                    "../workspace/agents/index.json".to_string(),
+                    "share/codex-cortex-catalogs/mcp/index.json".to_string(),
+                ];
+                // More catalog sources: from resolved pack (plugin/share), parent dirs
+                if let Some(pr) = resolve_agent_pack(&repo_path, None) {
+                    let pstr = pr.to_string_lossy();
+                    cat_candidates.push(format!("{}/../../workspace/mcp/index.json", pstr));
+                    cat_candidates.push(format!("{}/../workspace/mcp/index.json", pstr));
+                    cat_candidates.push(format!(
+                        "{}/mcp/index.json",
+                        pstr.replace("plugin/codecortex", "share/codecortex-agent-pack")
+                    ));
+                    // load relative indexes if in share/plugin
+                    if let Ok(s) = std::fs::read_to_string(format!("{}/../agents/index.json", pstr))
+                    {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                            catalogs["agents_pack"] = v;
+                        }
+                    }
+                }
+                for (i, c) in cat_candidates.iter().enumerate() {
+                    if let Ok(s) = std::fs::read_to_string(c) {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                            let key = match i % 3 {
+                                0 => "mcp",
+                                1 => "skills",
+                                _ => "agents",
+                            };
+                            catalogs[key] = v;
+                        }
+                    }
+                }
+                // servers.toml as additional source
+                if let Ok(raw) = std::fs::read_to_string("mcp/servers.toml") {
+                    let svs: Vec<String> = raw
+                        .lines()
+                        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                        .take(20)
+                        .map(|s| s.trim().to_string())
+                        .collect();
+                    catalogs["servers_toml"] = serde_json::to_value(svs).unwrap_or_default();
+                }
+
+                // Filter to relevant based on profile (actual lookup, no hallucination)
+                let mut relevant = serde_json::json!({});
+                if let Some(primary) = &p.primary_language {
+                    for (cat_name, cat_val) in
+                        catalogs.as_object().unwrap_or(&serde_json::Map::new())
+                    {
+                        if let Some(by_lang) =
+                            cat_val.get("by_language").and_then(|b| b.get(primary))
+                        {
+                            relevant[cat_name]["by_language_match"] = by_lang.clone();
+                        }
+                        if let Some(by_task) = cat_val.get("by_task") {
+                            let mut task_matches = vec![];
+                            for sig in &p.signals {
+                                if let Some(items) = by_task.get(sig) {
+                                    task_matches.push((sig.clone(), items.clone()));
+                                }
+                            }
+                            if !task_matches.is_empty() {
+                                relevant[cat_name]["by_task_matches"] =
+                                    serde_json::to_value(task_matches).unwrap_or_default();
+                            }
+                        }
+                    }
+                }
+                if relevant.as_object().map_or(true, |m| m.is_empty()) {
+                    relevant = catalogs.clone(); // fallback to full if no match
+                }
+
+                let payload = serde_json::json!({
+                    "project_profile": p,
+                    "catalogs": relevant,
+                    "defaults_from_catalogs": catalogs.get("mcp").and_then(|m| m.get("defaults")).cloned()
+                }).to_string();
+
+                let a2a_task = cortex_a2a::services::build_structured_a2a_prompt(
+                    &format!("AUTOCFG-{}", uuid::Uuid::new_v4().simple()),
+                    "autoconfig-planner",
+                    &[
+                        "ANALYZE the project_profile and the provided catalogs (by_language, by_task, defaults, aliases)",
+                        "PERFORM actual lookup: select from catalogs.by_language[primary_language] and by_task entries that match signals (e.g. mcp_policy_sync, impact_analysis, feature_delivery)",
+                        "RECOMMEND activation (mcp/skills/agents) + custom guidance / patches ONLY using exact names from catalogs",
+                        "OUTPUT activation block + file patches for .ai-sync.toml / .cursor/rules / .grok and any new guidance",
+                    ],
+                    &[
+                        "USE EXACT profile data + catalog entries only - NO invented names",
+                        "PREFER codecortex-* and language-specific matches from catalogs",
+                        "OUTPUT valid JSON only per the schema",
+                    ],
+                    r#"  type: "object"
+  required: ["activation", "rationale", "suggested_files", "guidance_updates", "catalog_sources_used"]
+  properties:
+    activation:
+      type: "object"
+      properties:
+        mcp_servers: { type: "array", items: { type: "string" } }
+        skills: { type: "array", items: { type: "string" } }
+        agents: { type: "array", items: { type: "string" } }
+    rationale: { type: "string" }
+    suggested_files: { type: "array", items: { type: "string" } }
+    guidance_updates:
+      type: "object"
+      properties:
+        cursor_rules: { type: "array", items: { type: "string" } }
+        grok_guidance: { type: "string" }
+        manifest_patches: { type: "object" }
+    catalog_sources_used: { type: "array", items: { type: "string" } }"#,
+                    &payload,
+                );
+                // Use A2A result to patch manifest in one flow (wait for completion)
+                let spawn_req = A2aSpawnSessionReq {
+                    task: a2a_task.clone(),
+                    workflow: Some("patch_plan".to_string()),
+                    roles: None,
+                    include_paths: Some(vec![repo.clone()]),
+                    exclude_paths: None,
+                    exclude_globs: None,
+                    target_symbol: None,
+                    source_branch: None,
+                    target_branch: None,
+                    mode: None,
+                    return_immediately: Some(false),
+                    wait_for_completion: Some(true),
+                    budget_tokens: Some(4000),
+                    push_callback_url: None,
+                };
+                match self.cortex_a2a_spawn_session(Parameters(spawn_req)).await {
+                    Ok(a2a_res) => {
+                        // Parse activation from A2A result (look in data/artifacts)
+                        let mut act = serde_json::json!({
+                            "mcp_servers": ["codecortex"],
+                            "skills": ["codecortex", "codecortex-workflows", "codecortex-setup"],
+                            "agents": ["codecortex-analyzer", "codecortex-patch-planner"]
+                        });
+                        if let Ok(res_str) = serde_json::to_string(&a2a_res) {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&res_str) {
+                                if let Some(a) = v
+                                    .get("activation")
+                                    .or_else(|| v.pointer("/data/activation"))
+                                    .or_else(|| v.pointer("/artifacts/0/data"))
+                                {
+                                    if a.is_object() {
+                                        act = a.clone();
+                                    }
+                                }
+                            }
+                        }
+                        // Actually patch using A2A activation result
+                        let mcp_s = act["mcp_servers"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str().map(|s| format!("\"{}\"", s)))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or("\"codecortex\"".to_string());
+                        let sk = act["skills"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str().map(|s| format!("\"{}\"", s)))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or("\"codecortex\"".to_string());
+                        let ag = act["agents"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str().map(|s| format!("\"{}\"", s)))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or("\"codecortex-analyzer\"".to_string());
+                        let content = format!(
+                            r#"project_name = "autoconfig-{}"
+
+[project_profile]
+enabled = true
+description = "Auto-populated from CodeCortex index + A2A result"
+structure = ["{}"]
+tasks = ["code-intelligence", "autoconfig"]
+language_hints = ["{}"]
+
+[activation]
+mcp_servers = [{}]
+skills = [{}]
+agents = [{}]
+
+[targets]
+cursor = true
+grok = true
+cli = true
+"#,
+                            repo.replace(['/', '\\', ':'], "-"),
+                            p.structure,
+                            p.primary_language.as_deref().unwrap_or("rust"),
+                            mcp_s,
+                            sk,
+                            ag
+                        );
+                        if std::fs::write(&manifest_path, content).is_ok() {
+                            created.push(".ai-sync.toml (patched from A2A result)".to_string());
+                        }
+                        created.push("a2a-result-used-for-manifest".to_string());
+                    }
+                    Err(e) => warnings.push(format!(
+                        "A2A autoconfig result note: {e} (static manifest fallback)"
+                    )),
+                }
+            } else {
+                warnings.push(
+                    "No index-derived project_profile (stale/unknown/empty). Index the repo then re-run for profile-driven autoconfig of agents/skills/hooks and tailored editor guidance."
+                        .to_string(),
+                );
             }
         } else if generate_configs {
             let mcp_path = repo_path.join("mcp.json");
@@ -4432,6 +3281,50 @@ impl CortexHandler {
                     created.push(".cursor/mcp.json".to_string());
                 }
             }
+
+            // Even without full pack install, render profile guidance (both Cursor + Grok paths)
+            if let Some(prof) = &project_profile {
+                let primary = prof.primary_language.as_deref().unwrap_or("unknown");
+                let signals = prof.signals.join(", ");
+                let tops = prof.top_modules.join(", ");
+
+                // Cursor
+                {
+                    let dest = repo_path.join(".cursor/rules/codecortex-project.mdc");
+                    let _ = std::fs::create_dir_all(dest.parent().unwrap_or(&repo_path));
+                    let body = format!(
+                        r#"---
+description: Auto-generated project profile guidance (managed-by: codecortex-auto)
+alwaysApply: true
+---
+# CodeCortex — Project Profile Guidance
+
+Primary: {primary}
+Signals: {signals}
+Top modules: {tops}
+
+Use: check_health + index_status + get_project_profile first.
+Before edits: get_patch_context.
+Impact: get_impact_graph on {tops}.
+"#
+                    );
+                    if std::fs::write(&dest, body).is_ok() {
+                        created.push(".cursor/rules/codecortex-project.mdc".into());
+                    }
+                }
+
+                // Grok
+                {
+                    let grok_dest = repo_path.join(".grok/project-guidance.md");
+                    let _ = std::fs::create_dir_all(grok_dest.parent().unwrap_or(&repo_path));
+                    let grok_body = format!(
+                        "# CodeCortex Project Guidance (Grok)\n\nPrimary: {primary}\nSignals: {signals}\nTop: {tops}\n\nStart with get_project_profile + check_health. Use get_patch_context + get_impact_graph."
+                    );
+                    if std::fs::write(&grok_dest, grok_body).is_ok() {
+                        created.push(".grok/project-guidance.md".into());
+                    }
+                }
+            }
         }
 
         let mut hooks = Vec::<String>::new();
@@ -4467,19 +3360,30 @@ impl CortexHandler {
             }
         }
 
-        Ok(envelope_success(
-            json!({
-                "detected_agents": detected,
-                "created_files": created,
-                "hooks_installed": hooks,
-                "agent_pack": agent_pack,
-                "watch_started": watch_started,
-                "repositories_registered": [repo]
-            }),
-            started,
-            warnings,
-            false,
-        ))
+        // Persist lightweight profile artifact (index-driven auto-config evidence)
+        if let Some(p) = &project_profile {
+            let cortex_dir = repo_path.join(".cortex");
+            let _ = std::fs::create_dir_all(&cortex_dir);
+            let prof_path = cortex_dir.join("project-profile.json");
+            if let Ok(body) = serde_json::to_string_pretty(p) {
+                if std::fs::write(&prof_path, body).is_ok() {
+                    created.push(".cortex/project-profile.json".to_string());
+                }
+            }
+        }
+
+        let mut b = EnvelopeBuilder::new(started);
+        for w in warnings {
+            b = b.warning(w);
+        }
+        Ok(b.success(json!({
+            "detected_agents": detected,
+            "created_files": created,
+            "hooks_installed": hooks,
+            "agent_pack": agent_pack,
+            "project_profile": project_profile,
+            "repositories_registered": [repo]
+        })))
     }
 
     #[tool(
@@ -4545,14 +3449,17 @@ impl CortexHandler {
                             .push("push_callback_url ignored: [a2a.push].enabled is false".into());
                     }
                 }
-                Ok(envelope_success(
-                    serde_json::to_value(resp).unwrap_or_default(),
-                    started,
-                    Vec::new(),
-                    false,
-                ))
+                // Ensure rationale from smarter hub is surfaced in MCP response.
+                if resp.rationale.is_none() {
+                    resp.rationale = Some(
+                        "A2A subagent session spawned for smarter multi-agent orchestration. Inspect artifacts for rationale, intelligence packs, and suggested_next_tools. Use ctx_* or get_task to follow blackboard handoff."
+                            .to_string(),
+                    );
+                }
+                Ok(EnvelopeBuilder::new(started)
+                    .success(serde_json::to_value(resp).unwrap_or_default()))
             }
-            Err(e) => Ok(envelope_error("INTERNAL", &e.to_string(), None, started)),
+            Err(e) => Ok(EnvelopeBuilder::new(started).error("INTERNAL", &e.to_string(), None)),
         }
     }
 
@@ -4588,9 +3495,9 @@ impl CortexHandler {
                     }
                     v
                 };
-                Ok(envelope_success(body, started, Vec::new(), false))
+                Ok(EnvelopeBuilder::new(started).success(body))
             }
-            Err(e) => Ok(envelope_error("NOT_FOUND", &e.to_string(), None, started)),
+            Err(e) => Ok(EnvelopeBuilder::new(started).error("NOT_FOUND", &e.to_string(), None)),
         }
     }
 
@@ -4605,6 +3512,33 @@ impl CortexHandler {
             Err(e) => return Ok(e),
         };
         let include_paths = req.include_paths.clone().unwrap_or_default();
+        let raw = req.message.clone();
+        // Auto-generate structured M2M form (YAML+XML per contract) by default for send_message.
+        let message_text = if req.use_structured.unwrap_or(true) {
+            let wf = req.workflow.as_deref().unwrap_or("general");
+            let tid = req
+                .task_id
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            cortex_a2a::services::build_structured_a2a_prompt(
+                &tid,
+                wf,
+                &[
+                    "PARSE <input_payload> for the request.",
+                    "EXECUTE directives only; no padding.",
+                    "OUTPUT strictly per output_schema_contract.",
+                ],
+                &[
+                    "NO_CONVERSATIONAL_PADDING",
+                    "OUTPUT_ONLY_VALID_JSON_PER_SCHEMA",
+                    "IF MISSING USE null. DO NOT GUESS.",
+                ],
+                cortex_a2a::services::example_patch_plan_schema(),
+                &raw,
+            )
+        } else {
+            raw
+        };
         let wire_req = cortex_a2a::SendMessageRequestWire {
             message: cortex_a2a::A2aMessage {
                 message_id: uuid::Uuid::new_v4().to_string(),
@@ -4612,9 +3546,11 @@ impl CortexHandler {
                 task_id: req.task_id,
                 role: "user".to_string(),
                 parts: vec![cortex_a2a::A2aPart {
-                    text: Some(req.message),
+                    text: Some(message_text),
                     data: None,
-                    metadata: None,
+                    metadata: Some(
+                        serde_json::json!({"structured_m2m": true, "contract": "yaml_xml_procedural_v1"}),
+                    ),
                     media_type: None,
                 }],
                 metadata: None,
@@ -4626,13 +3562,11 @@ impl CortexHandler {
             }),
         };
         match hub.send_message_with_options(wire_req, req.workflow.as_deref(), &include_paths) {
-            Ok(resp) => Ok(envelope_success(
-                serde_json::to_value(resp).unwrap_or_default(),
-                started,
-                Vec::new(),
-                false,
-            )),
-            Err(e) => Ok(envelope_error("INTERNAL", &e.to_string(), None, started)),
+            Ok(resp) => Ok(EnvelopeBuilder::new(started)
+                .success(serde_json::to_value(resp).unwrap_or_default())),
+            Err(e) => {
+                Ok(EnvelopeBuilder::new(started).error("A2A_SEND_FAILED", e.to_string(), None))
+            }
         }
     }
 
@@ -4647,13 +3581,11 @@ impl CortexHandler {
             Err(e) => return Ok(e),
         };
         match hub.cancel_task(&req.task_id) {
-            Ok(wire) => Ok(envelope_success(
-                cortex_a2a::task_wire_to_spec_json(&wire).unwrap_or_default(),
-                started,
-                Vec::new(),
-                false,
-            )),
-            Err(e) => Ok(envelope_error("NOT_FOUND", &e.to_string(), None, started)),
+            Ok(wire) => Ok(EnvelopeBuilder::new(started)
+                .success(cortex_a2a::task_wire_to_spec_json(&wire).unwrap_or_default())),
+            Err(e) => {
+                Ok(EnvelopeBuilder::new(started).error("A2A_CANCEL_FAILED", e.to_string(), None))
+            }
         }
     }
 
@@ -4668,13 +3600,11 @@ impl CortexHandler {
             Err(e) => return Ok(e),
         };
         match hub.list_tasks_wire(req.context_id.as_deref()) {
-            Ok(list) => Ok(envelope_success(
-                serde_json::to_value(list).unwrap_or_default(),
-                started,
-                Vec::new(),
-                false,
-            )),
-            Err(e) => Ok(envelope_error("INTERNAL", &e.to_string(), None, started)),
+            Ok(list) => Ok(EnvelopeBuilder::new(started)
+                .success(serde_json::to_value(list).unwrap_or_default())),
+            Err(e) => {
+                Ok(EnvelopeBuilder::new(started).error("A2A_LIST_FAILED", e.to_string(), None))
+            }
         }
     }
 
@@ -4695,9 +3625,9 @@ impl CortexHandler {
                     "task": cortex_a2a::task_wire_to_spec_json(&wire).unwrap_or_default(),
                     "subscribe_sse": format!("http://{listen}/a2a/v1/tasks/{}/subscribe", req.task_id),
                 });
-                Ok(envelope_success(body, started, Vec::new(), false))
+                Ok(EnvelopeBuilder::new(started).success(body))
             }
-            Err(e) => Ok(envelope_error("NOT_FOUND", &e.to_string(), None, started)),
+            Err(e) => Ok(EnvelopeBuilder::new(started).error("NOT_FOUND", &e.to_string(), None)),
         }
     }
 
@@ -4712,24 +3642,14 @@ impl CortexHandler {
             Err(e) => return Ok(e),
         };
         if !self.config.a2a.push.enabled {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "push disabled",
-                None,
-                started,
-            ));
+            return Ok(EnvelopeBuilder::new(started).error("UNAVAILABLE", "push disabled", None));
         }
         let configs = if let Some(task_id) = req.task_id.as_deref().filter(|s| !s.is_empty()) {
             hub.push().list_for_task(task_id)
         } else {
             hub.push().list_all()
         };
-        Ok(envelope_success(
-            json!({ "configs": configs }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({ "configs": configs })))
     }
 
     #[tool(
@@ -4741,11 +3661,10 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.manage_codecortex.enabled", true) {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "UNAVAILABLE",
                 "manage_codecortex is disabled by feature flag",
                 None,
-                started,
             ));
         }
 
@@ -4756,11 +3675,28 @@ impl CortexHandler {
             .to_ascii_lowercase();
 
         if action == "spawn_a2a_session" {
+            let raw_task = req
+                .task
+                .clone()
+                .unwrap_or_else(|| "A2A session".to_string());
+            // Auto-generate structured form for the delegation when spawning via manage.
+            let structured_task = cortex_a2a::services::build_structured_a2a_prompt(
+                &format!("MNG-{}", uuid::Uuid::new_v4().simple()),
+                "gateway",
+                &[
+                    "PARSE <input_payload> for session task.",
+                    "COORDINATE roles per workflow.",
+                    "PRODUCE artifacts with rationale and suggested_next.",
+                ],
+                &[
+                    "NO_CONVERSATIONAL_PADDING",
+                    "OUTPUT_ONLY_VALID_JSON_PER_SCHEMA",
+                ],
+                cortex_a2a::services::example_patch_plan_schema(),
+                &raw_task,
+            );
             let spawn_req = A2aSpawnSessionReq {
-                task: req
-                    .task
-                    .clone()
-                    .unwrap_or_else(|| "A2A session".to_string()),
+                task: structured_task,
                 workflow: Some("consensus_review".to_string()),
                 roles: None,
                 include_paths: None,
@@ -4796,6 +3732,14 @@ impl CortexHandler {
         let auto_repair = req.auto_repair.unwrap_or(false);
         let mut warnings = Vec::<String>::new();
         let mut next_steps = Vec::<String>::new();
+
+        // Autoconfig support: index-derived profile for agents/skills/hooks decisions
+        let mut project_profile: Option<ProjectProfile> = None;
+        if let Ok(client) = self.graph_client().await {
+            if let Ok(p) = Analyzer::new(client).project_profile(&repo).await {
+                project_profile = Some(p);
+            }
+        }
 
         let health = match self.graph_client().await {
             Ok(_) => json!({
@@ -4859,7 +3803,9 @@ impl CortexHandler {
         if action == "bootstrap" && req.install_agent_pack.unwrap_or(true) {
             let pack_override = req.agent_pack_root.as_deref().map(PathBuf::from);
             if let Some(root) = resolve_agent_pack(&repo_path, pack_override.as_deref()) {
-                let opts = AgentPackInstallOptions::for_repo(&repo_path, &root);
+                let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &root);
+                opts.profile = project_profile.clone();
+                opts.targets = Some(vec!["cursor".to_string(), "grok".to_string()]);
                 match install_agent_pack(opts) {
                     Ok(result) => {
                         next_steps.push(format!(
@@ -4874,6 +3820,213 @@ impl CortexHandler {
             } else {
                 warnings.push(
                     "agent pack not found — set CORTEX_AGENT_PACK or use plugin/codecortex/cursor/install.sh"
+                        .to_string(),
+                );
+            }
+            if let Some(p) = &project_profile {
+                // Phase 2: manifest from profile also in manage bootstrap
+                let manifest_path = repo_path.join(".ai-sync.toml");
+                let should_write = !manifest_path.exists();
+                if should_write {
+                    let primary = p
+                        .primary_language
+                        .clone()
+                        .unwrap_or_else(|| "rust".to_string());
+                    let struct_v = if p.structure.is_empty() {
+                        "monorepo".to_string()
+                    } else {
+                        p.structure.clone()
+                    };
+                    let activation = crate::agent_pack::recommended_activation(p, None);
+                    let content = format!(
+                        r#"project_name = "autoconfig-{}"
+
+[project_profile]
+enabled = true
+description = "Auto from index (primary {})"
+structure = ["{}"]
+language_hints = ["{}"]
+
+[activation]
+mcp_servers = [{}]
+skills = [{}]
+agents = [{}]
+"#,
+                        repo.replace(['/', '\\', ':'], "-"),
+                        primary,
+                        struct_v,
+                        primary,
+                        activation
+                            .mcp_servers
+                            .iter()
+                            .map(|s| format!("\"{}\"", s))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        activation
+                            .skills
+                            .iter()
+                            .map(|s| format!("\"{}\"", s))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        activation
+                            .agents
+                            .iter()
+                            .map(|s| format!("\"{}\"", s))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    if fs::write(&manifest_path, content).is_ok() {
+                        next_steps.push(".ai-sync.toml written from profile".to_string());
+                    }
+                }
+                // Deeper A2A with actual catalog lookup (richer)
+                let profile_json = serde_json::to_string(p).unwrap_or_default();
+                let mut catalogs = serde_json::json!({});
+                let mut cat_candidates = vec![
+                    "workspace/mcp/index.json".to_string(),
+                    "workspace/skills/index.json".to_string(),
+                    "workspace/agents/index.json".to_string(),
+                ];
+                if let Some(pr) = resolve_agent_pack(&repo_path, None) {
+                    let pstr = pr.to_string_lossy();
+                    cat_candidates.push(format!("{}/../../workspace/mcp/index.json", pstr));
+                    cat_candidates.push(format!("{}/../workspace/mcp/index.json", pstr));
+                }
+                for (i, c) in cat_candidates.iter().enumerate() {
+                    if let Ok(s) = std::fs::read_to_string(c) {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                            let key = match i % 3 {
+                                0 => "mcp",
+                                1 => "skills",
+                                _ => "agents",
+                            };
+                            catalogs[key] = v;
+                        }
+                    }
+                }
+                if let Ok(raw) = std::fs::read_to_string("mcp/servers.toml") {
+                    catalogs["servers_toml"] =
+                        serde_json::to_value(raw.lines().take(15).collect::<Vec<_>>())
+                            .unwrap_or_default();
+                }
+                let mut relevant = serde_json::json!({});
+                if let Some(primary) = &p.primary_language {
+                    for (cat_name, cat_val) in
+                        catalogs.as_object().unwrap_or(&serde_json::Map::new())
+                    {
+                        if let Some(by_lang) =
+                            cat_val.get("by_language").and_then(|b| b.get(primary))
+                        {
+                            relevant[cat_name]["by_language_match"] = by_lang.clone();
+                        }
+                    }
+                }
+                let payload = serde_json::json!({ "project_profile": p, "catalogs": if relevant.as_object().map_or(true, |m| m.is_empty()) { catalogs.clone() } else { relevant } }).to_string();
+                let a2a_task = cortex_a2a::services::build_structured_a2a_prompt(
+                    &format!("MNG-AUTOCFG-{}", uuid::Uuid::new_v4().simple()),
+                    "autoconfig-planner",
+                    &[
+                        "ANALYZE profile + catalogs (lookup from all sources)",
+                        "RECOMMEND only exact from catalogs",
+                        "OUTPUT activation + rationale + guidance_updates",
+                    ],
+                    &["STRICT", "JSON only"],
+                    r#"  type: "object"
+  required: ["activation", "rationale", "guidance_updates"]
+  properties:
+    activation: { type: "object", properties: { mcp_servers: {type:"array"}, skills:{type:"array"}, agents:{type:"array"} } }
+    rationale: { type: "string" }
+    guidance_updates: { type: "object" }"#,
+                    &payload,
+                );
+                // spawn wait + patch manifest from A2A result
+                let spawn_req = A2aSpawnSessionReq {
+                    task: a2a_task.clone(),
+                    workflow: Some("patch_plan".to_string()),
+                    roles: None,
+                    include_paths: Some(vec![repo.clone()]),
+                    exclude_paths: None,
+                    exclude_globs: None,
+                    target_symbol: None,
+                    source_branch: None,
+                    target_branch: None,
+                    mode: None,
+                    return_immediately: Some(false),
+                    wait_for_completion: Some(true),
+                    budget_tokens: Some(4000),
+                    push_callback_url: None,
+                };
+                match self.cortex_a2a_spawn_session(Parameters(spawn_req)).await {
+                    Ok(a2a_res) => {
+                        let mut act = serde_json::json!({"mcp_servers":["codecortex"],"skills":["codecortex"],"agents":["codecortex-analyzer"]});
+                        if let Ok(s) = serde_json::to_string(&a2a_res) {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                                if let Some(a) =
+                                    v.get("activation").or(v.pointer("/data/activation"))
+                                {
+                                    if a.is_object() {
+                                        act = a.clone();
+                                    }
+                                }
+                            }
+                        }
+                        let mcp_s = act["mcp_servers"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(|s| format!("\"{}\"", s)))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or("\"codecortex\"".into());
+                        let sk = act["skills"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(|s| format!("\"{}\"", s)))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or("\"codecortex\"".into());
+                        let ag = act["agents"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(|s| format!("\"{}\"", s)))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or("\"codecortex-analyzer\"".into());
+                        let content = format!(
+                            r#"project_name = "autoconfig-{}"
+
+[project_profile]
+enabled = true
+description = "From index + A2A"
+structure = ["{}"]
+language_hints = ["{}"]
+
+[activation]
+mcp_servers = [{}]
+skills = [{}]
+agents = [{}]
+"#,
+                            repo.replace(['/', '\\', ':'], "-"),
+                            p.structure,
+                            p.primary_language.as_deref().unwrap_or("rust"),
+                            mcp_s,
+                            sk,
+                            ag
+                        );
+                        if std::fs::write(&manifest_path, content).is_ok() {
+                            next_steps.push(".ai-sync.toml patched from A2A result".to_string());
+                        }
+                    }
+                    Err(e) => warnings.push(format!("A2A result patch: {}", e)),
+                }
+            } else {
+                warnings.push(
+                    "Profile not available from index (bootstrap may be less tailored). Run add_code_to_graph or index then retry manage_codecortex with bootstrap."
                         .to_string(),
                 );
             }
@@ -4953,24 +4106,23 @@ impl CortexHandler {
                 .to_string(),
         );
 
-        Ok(envelope_success(
-            json!({
-                "action": action,
-                "health": health,
-                "index_status": index_status,
-                "diagnose_summary": diagnose_summary,
-                "freshness": freshness_label,
-                "recommendations": recommendations,
-                "watcher": index_status.get("watcher"),
-                "agent_pack": agent_pack,
-                "watch_started": watch_started,
-                "repair_job": repair_job,
-                "next_steps": next_steps,
-            }),
-            started,
-            warnings,
-            false,
-        ))
+        let mut b = EnvelopeBuilder::new(started);
+        for w in warnings {
+            b = b.warning(w);
+        }
+        Ok(b.success(json!({
+            "action": action,
+            "health": health,
+            "index_status": index_status,
+            "diagnose_summary": diagnose_summary,
+            "freshness": freshness_label,
+            "recommendations": recommendations,
+            "watcher": index_status.get("watcher"),
+            "agent_pack": agent_pack,
+            "project_profile": project_profile,  // surfaced for bootstrap/assess when computed
+            "repair_job": repair_job,
+            "next_steps": next_steps,
+        })))
     }
 
     #[tool(description = "Submit LSP-derived call edges with dedup and rejection stats")]
@@ -4980,19 +4132,17 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.lsp_ingest.enabled", true) {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "UNAVAILABLE",
                 "submit_lsp_edges is disabled by feature flag",
                 None,
-                started,
             ));
         }
         if req.edges.is_empty() {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "INVALID_ARGUMENT",
                 "edges must not be empty",
                 None,
-                started,
             ));
         }
         let merge_mode = req.merge_mode.unwrap_or_else(|| "upsert".to_string());
@@ -5050,17 +4200,12 @@ impl CortexHandler {
                 }
             }
         }
-        Ok(envelope_success(
-            json!({
-                "ingested": ingested,
-                "deduped": deduped,
-                "rejected": rejected,
-                "reasons": reasons
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "ingested": ingested,
+            "deduped": deduped,
+            "rejected": rejected,
+            "reasons": reasons
+        })))
     }
 
     #[tool(
@@ -5070,114 +4215,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<SaveObservationReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        if !self.tool_enabled("mcp.memory.write.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "save_observation is disabled by feature flag",
-                None,
-                started,
-            ));
-        }
-        if req.text.trim().is_empty() {
-            return Ok(envelope_error(
-                "INVALID_ARGUMENT",
-                "text must not be empty",
-                None,
-                started,
-            ));
-        }
-        if req.text.len() > 8 * 1024 {
-            return Ok(envelope_error(
-                "INVALID_ARGUMENT",
-                "text too large; max 8KB",
-                None,
-                started,
-            ));
-        }
-        if looks_sensitive(req.text.as_str()) {
-            return Ok(envelope_error(
-                "SENSITIVE_CONTENT_DETECTED",
-                "observation appears to contain sensitive content",
-                None,
-                started,
-            ));
-        }
-        let store = self.memory_store().await?;
-        let session_id = req
-            .session_id
-            .unwrap_or_else(|| "default-session".to_string());
-        if store
-            .is_rate_limited(session_id.as_str())
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?
-        {
-            return Ok(envelope_error(
-                "RATE_LIMITED",
-                "too many writes in short period",
-                None,
-                started,
-            ));
-        }
-        let linked_symbols = req.symbol_refs.clone().unwrap_or_default();
-        let mut warnings = Vec::new();
-        let embedding = if self.tool_enabled("mcp.vector.write.enabled", true) {
-            match self.vector_service().await {
-                Ok(service) => match service.embed_query(req.text.as_str()).await {
-                    Ok(embedding) => {
-                        global_metrics().record_embeddings_generated(1);
-                        Some(embedding)
-                    }
-                    Err(err) => {
-                        global_metrics().record_vector_fallback();
-                        warnings.push(warning_with_reason(WARNING_EMBEDDER_TIMEOUT, &err));
-                        None
-                    }
-                },
-                Err(err) => {
-                    global_metrics().record_vector_fallback();
-                    warnings.push(warning_with_reason(
-                        WARNING_VECTOR_STORE_UNAVAILABLE,
-                        &err.to_string(),
-                    ));
-                    None
-                }
-            }
-        } else {
-            warnings.push("vector_write_disabled".to_string());
-            None
-        };
-        let obs_id = format!("obs-{}", now_millis());
-        let rec = ObservationRecord {
-            observation_id: obs_id.clone(),
-            repo_id: req.repo_path.clone(),
-            session_id,
-            created_at: now_millis(),
-            created_by: "mcp".to_string(),
-            text: req.text,
-            symbol_refs: linked_symbols.clone(),
-            confidence: req.confidence.unwrap_or(0.8).clamp(0.0, 1.0),
-            stale: false,
-            classification: req.classification.unwrap_or_else(|| "internal".to_string()),
-            severity: req.severity.unwrap_or_else(|| "info".to_string()),
-            tags: req.tags.unwrap_or_default(),
-            source_revision: "unknown".to_string(),
-            embedding,
-        };
-        store
-            .save(&observation_from_record(&rec))
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        append_audit_event("save_observation", obs_id.as_str())
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({
-                "observation_id": obs_id,
-                "linked_symbols": linked_symbols.len(),
-                "stale": false
-            }),
-            started,
-            warnings,
-            false,
-        ))
+        crate::handlers::memory::save_observation(self, req).await
     }
 
     #[tool(description = "Get session observations with stale/fresh metadata")]
@@ -5185,44 +4223,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<SessionContextReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        if !self.tool_enabled("mcp.memory.read.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "get_session_context is disabled by feature flag",
-                None,
-                started,
-            ));
-        }
-        let store = self.memory_store().await?;
-        let include_previous = req.include_previous.unwrap_or(3);
-        let max_items = req.max_items.unwrap_or(100).min(200);
-        let include_stale = req.include_stale.unwrap_or(false);
-        let session_id = req
-            .session_id
-            .clone()
-            .unwrap_or_else(|| "default-session".to_string());
-        let mut items: Vec<ObservationRecord> = store
-            .search(
-                req.repo_path.as_str(),
-                None,
-                None,
-                include_stale,
-                max_items.saturating_mul(4).max(max_items),
-            )
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?
-            .into_iter()
-            .filter(|o| o.session_id == session_id || include_previous > 0)
-            .map(|o| record_from_observation(&o))
-            .collect();
-        items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        items.truncate(max_items);
-        Ok(envelope_success(
-            json!({ "items": items }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        crate::handlers::memory::get_session_context(self, req).await
     }
 
     #[tool(
@@ -5232,113 +4233,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<SearchMemoryReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        if !self.tool_enabled("mcp.memory.read.enabled", true) {
-            return Ok(envelope_error(
-                "UNAVAILABLE",
-                "search_memory is disabled by feature flag",
-                None,
-                started,
-            ));
-        }
-        if req.query.trim().is_empty() {
-            return Ok(envelope_error(
-                "INVALID_ARGUMENT",
-                "query must not be empty",
-                None,
-                started,
-            ));
-        }
-        let store = self.memory_store().await?;
-        let max_items = req.max_items.unwrap_or(20).min(100);
-        let include_stale = req.include_stale.unwrap_or(false);
-        let mut results = Vec::<Value>::new();
-        let mut warnings = Vec::new();
-        let query_embedding = if self.tool_enabled("mcp.vector.read.enabled", true) {
-            match self.vector_service().await {
-                Ok(service) => match service.embed_query(req.query.as_str()).await {
-                    Ok(embedding) => {
-                        global_metrics().record_embeddings_generated(1);
-                        Some(embedding)
-                    }
-                    Err(err) => {
-                        global_metrics().record_vector_fallback();
-                        warnings.push(warning_with_reason(WARNING_FALLBACK_TO_LEXICAL, &err));
-                        None
-                    }
-                },
-                Err(err) => {
-                    global_metrics().record_vector_fallback();
-                    warnings.push(warning_with_reason(
-                        WARNING_VECTOR_STORE_UNAVAILABLE,
-                        &err.to_string(),
-                    ));
-                    None
-                }
-            }
-        } else {
-            warnings.push("vector_read_disabled".to_string());
-            None
-        };
-        let candidates = store
-            .search(
-                req.repo_path.as_str(),
-                Some(req.query.as_str()),
-                None,
-                include_stale,
-                max_items.saturating_mul(8).max(100),
-            )
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        for obs in candidates {
-            let rec = record_from_observation(&obs);
-            if rec.stale && !include_stale {
-                continue;
-            }
-            let bm25 =
-                simple_lexical_score(req.query.as_str(), rec.text.as_str(), rec.text.as_str());
-            let tfidf = ((rec.text.len().min(180)) as f64) / 180.0;
-            let recency = 1.0;
-            let graph_proximity = if rec.symbol_refs.is_empty() { 0.0 } else { 0.2 };
-            let staleness_penalty = if rec.stale { -0.2 } else { 0.0 };
-            let semantic = match (&query_embedding, &rec.embedding) {
-                (Some(query), Some(obs_vec)) => cosine_similarity(query, obs_vec),
-                _ => 0.0,
-            };
-            let score =
-                (semantic * 1.2) + bm25 + tfidf + recency + graph_proximity + staleness_penalty;
-            results.push(json!({
-                "id": rec.observation_id,
-                "text": rec.text,
-                "score": score,
-                "classification": rec.classification,
-                "stale": rec.stale,
-                "why": {
-                    "semantic": semantic,
-                    "bm25": bm25,
-                    "tfidf": tfidf,
-                    "recency": recency,
-                    "graph_proximity": graph_proximity,
-                    "staleness_penalty": staleness_penalty
-                }
-            }));
-        }
-        results.sort_by(|a, b| {
-            let left = b.get("score").and_then(Value::as_f64).unwrap_or(0.0);
-            let right = a.get("score").and_then(Value::as_f64).unwrap_or(0.0);
-            left.partial_cmp(&right)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let partial = results.is_empty();
-        if partial {
-            warnings.push("memory_empty".to_string());
-        }
-        results.truncate(max_items);
-        Ok(envelope_success(
-            json!({ "results": results }),
-            started,
-            warnings,
-            partial,
-        ))
+        crate::handlers::memory::search_memory(self, req).await
     }
 
     #[tool(
@@ -5352,12 +4247,7 @@ impl CortexHandler {
             .list_repositories()
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({ "repositories": repos }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({ "repositories": repos })))
     }
 
     #[tool(
@@ -5369,23 +4259,17 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if req.dry_run.unwrap_or(false) {
-            return Ok(envelope_success(
-                json!({
-                    "dry_run": true,
-                    "would_delete_repository": req.path,
-                    "action": "delete_repository"
-                }),
-                started,
-                Vec::new(),
-                false,
-            ));
+            return Ok(EnvelopeBuilder::new(started).success(json!({
+                "dry_run": true,
+                "would_delete_repository": req.path,
+                "action": "delete_repository"
+            })));
         }
         if req.confirm != Some(true) {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "CONFIRMATION_REQUIRED",
                 "delete_repository requires confirm=true (or dry_run=true)",
                 None,
-                started,
             ));
         }
         self.graph_client()
@@ -5393,12 +4277,7 @@ impl CortexHandler {
             .delete_repository(&req.path)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({ "deleted": req.path }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({ "deleted": req.path })))
     }
 
     #[tool(description = "Get node-count statistics for all indexed repositories")]
@@ -5408,12 +4287,29 @@ impl CortexHandler {
             .repository_stats()
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({ "stats": stats }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({ "stats": stats })))
+    }
+
+    #[tool(
+        description = "Return rich project profile (languages, frameworks, signals, structure) derived from the indexed graph + manifests. Cheap preflight input for auto-config of agents/skills/hooks and editor integrations."
+    )]
+    async fn get_project_profile(
+        &self,
+        Parameters(req): Parameters<ProjectProfileReq>,
+    ) -> Result<CallToolResult, McpError> {
+        let started = Instant::now();
+        let repo = req.repo_path.unwrap_or_else(default_repo_path);
+        // Freshness pre-gate (metadata only)
+        let freshness = self.repo_freshness_label(&repo).await;
+        let profile = Analyzer::new(self.graph_client().await?)
+            .project_profile(&repo)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "profile": profile,
+            "freshness": freshness,
+            "repo_path": repo,
+        })))
     }
 
     #[tool(description = "Check status of a background indexing job by ID")]
@@ -5422,23 +4318,13 @@ impl CortexHandler {
         Parameters(req): Parameters<JobStatusReq>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        Ok(envelope_success(
-            json!({ "job": self.jobs.get(&req.id) }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({ "job": self.jobs.get(&req.id) })))
     }
 
     #[tool(description = "List all background jobs")]
     async fn list_jobs(&self) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        Ok(envelope_success(
-            json!({ "jobs": self.jobs.list() }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({ "jobs": self.jobs.list() })))
     }
 
     #[tool(description = "Load a .ccx graph bundle file into memory")]
@@ -5449,16 +4335,11 @@ impl CortexHandler {
         let started = Instant::now();
         let bundle = BundleStore::import(PathBuf::from(&req.path).as_path())
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({
-                "path": req.path,
-                "nodes": bundle.nodes.len(),
-                "edges": bundle.edges.len()
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "path": req.path,
+            "nodes": bundle.nodes.len(),
+            "edges": bundle.edges.len()
+        })))
     }
 
     #[tool(description = "Export a repository graph to a .ccx bundle file")]
@@ -5473,17 +4354,12 @@ impl CortexHandler {
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         BundleStore::export(PathBuf::from(&req.output_path).as_path(), &bundle)
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(envelope_success(
-            json!({
-                "repository_path": req.repository_path,
-                "output_path": req.output_path,
-                "nodes": bundle.nodes.len(),
-                "edges": bundle.edges.len()
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "repository_path": req.repository_path,
+            "output_path": req.output_path,
+            "nodes": bundle.nodes.len(),
+            "edges": bundle.edges.len()
+        })))
     }
 
     #[tool(
@@ -5497,11 +4373,10 @@ impl CortexHandler {
         let signature_enabled = self.tool_enabled("mcp.signature.enabled", true)
             || self.tool_enabled("mcp.skeleton.enabled", true);
         if !signature_enabled {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "UNAVAILABLE",
                 "get_signature is disabled by feature flag",
                 None,
-                started,
             ));
         }
 
@@ -5525,11 +4400,10 @@ impl CortexHandler {
                 .suggest_names(&req.symbol, 8)
                 .await
                 .unwrap_or_default();
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "NOT_FOUND",
                 format!("Symbol '{}' not found in repository", req.symbol),
                 Some(json!({ "suggestions": suggestions })),
-                started,
             ));
         }
 
@@ -5725,11 +4599,10 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.skeleton.enabled", true) {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "UNAVAILABLE",
                 "find_tests is disabled by feature flag",
                 None,
-                started,
             ));
         }
 
@@ -5874,33 +4747,25 @@ impl CortexHandler {
         };
 
         if tests.is_empty() {
-            return Ok(envelope_success(
-                json!({
-                    "tests": [],
-                    "count": 0,
-                    "symbol": req.symbol,
-                    "coverage_estimate": 0.0,
-                    "warning": "No tests found for this symbol. Consider adding unit tests."
-                }),
-                started,
-                vec!["no_tests_found".to_string()],
-                false,
-            ));
+            let mut b = EnvelopeBuilder::new(started);
+            b = b.warning("no_tests_found".to_string());
+            return Ok(b.success(json!({
+                "tests": [],
+                "count": 0,
+                "symbol": req.symbol,
+                "coverage_estimate": 0.0,
+                "warning": "No tests found for this symbol. Consider adding unit tests."
+            })));
         }
 
-        Ok(envelope_success(
-            json!({
+        Ok(EnvelopeBuilder::new(started).success(json!({
                 "tests": tests,
                 "count": tests.len(),
                 "symbol": req.symbol,
                 "coverage_estimate": coverage_estimate.min(1.0),
                 "has_unit_tests": tests.iter().any(|t| t.get("kind") == Some(&json!("unit"))),
                 "has_integration_tests": tests.iter().any(|t| t.get("kind") == Some(&json!("integration")))
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+            })))
     }
 
     #[tool(
@@ -5912,21 +4777,19 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.skeleton.enabled", true) {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "UNAVAILABLE",
                 "explain_result is disabled by feature flag",
                 None,
-                started,
             ));
         }
 
         let query = req.query.trim();
         if query.is_empty() {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "INVALID_ARGUMENT",
                 "query must not be empty",
                 None,
-                started,
             ));
         }
 
@@ -6003,34 +4866,29 @@ impl CortexHandler {
             why_included.insert(symbol.clone(), json!(reason));
         }
 
-        Ok(envelope_success(
-            json!({
-                "query": query,
-                "interpretation": interpretation,
-                "detected_intent": intent,
-                "query_type": query_type,
-                "steps": steps,
-                "search_strategy": search_strategy,
-                "estimated_results": simulated_matches.len(),
-                "why_included": why_included,
-                "tips": if simulated_matches.is_empty() {
-                    vec![
-                        "Try using partial names or prefixes",
-                        "Check spelling of symbol names",
-                        "Use broader search terms"
-                    ]
-                } else {
-                    vec![
-                        "Results are ranked by relevance score",
-                        "Related symbols are included via graph traversal",
-                        "Use path_filter to narrow results to specific directories"
-                    ]
-                }
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "query": query,
+            "interpretation": interpretation,
+            "detected_intent": intent,
+            "query_type": query_type,
+            "steps": steps,
+            "search_strategy": search_strategy,
+            "estimated_results": simulated_matches.len(),
+            "why_included": why_included,
+            "tips": if simulated_matches.is_empty() {
+                vec![
+                    "Try using partial names or prefixes",
+                    "Check spelling of symbol names",
+                    "Use broader search terms"
+                ]
+            } else {
+                vec![
+                    "Results are ranked by relevance score",
+                    "Related symbols are included via graph traversal",
+                    "Use path_filter to narrow results to specific directories"
+                ]
+            }
+        })))
     }
 
     async fn simulate_query_matches(&self, query: &str, _repo_path: &str) -> Vec<(String, String)> {
@@ -6066,11 +4924,10 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.impact_graph.enabled", true) {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "UNAVAILABLE",
                 "analyze_refactoring is disabled by feature flag",
                 None,
-                started,
             ));
         }
 
@@ -6110,11 +4967,10 @@ impl CortexHandler {
                 .to_string();
             (path, kind)
         } else {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "NOT_FOUND",
                 format!("Symbol '{}' not found in repository", req.symbol),
                 None,
-                started,
             ));
         };
 
@@ -6181,16 +5037,11 @@ impl CortexHandler {
             "detailed": detailed
         });
 
-        Ok(envelope_success(
-            result,
-            started,
-            if !safe_to_refactor {
-                vec!["breaking_change_detected".to_string()]
-            } else {
-                Vec::new()
-            },
-            false,
-        ))
+        let mut b = EnvelopeBuilder::new(started);
+        if !safe_to_refactor {
+            b = b.warning("breaking_change_detected".to_string());
+        }
+        Ok(b.success(result))
     }
 
     async fn analyze_signature_change(
@@ -6584,16 +5435,11 @@ impl CortexHandler {
             }
         });
 
-        Ok(envelope_success(
-            result,
-            started,
-            if status != "ok" {
-                vec!["issues_detected".to_string()]
-            } else {
-                Vec::new()
-            },
-            false,
-        ))
+        let mut b = EnvelopeBuilder::new(started);
+        if status != "ok" {
+            b = b.warning("issues_detected".to_string());
+        }
+        Ok(b.success(result))
     }
 
     #[tool(
@@ -6605,11 +5451,10 @@ impl CortexHandler {
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         if !self.tool_enabled("mcp.skeleton.enabled", true) {
-            return Ok(envelope_error(
+            return Ok(EnvelopeBuilder::new(started).error(
                 "UNAVAILABLE",
                 "find_patterns is disabled by feature flag",
                 None,
-                started,
             ));
         }
 
@@ -6679,30 +5524,22 @@ impl CortexHandler {
         }
 
         if results.is_empty() {
-            return Ok(envelope_success(
-                json!({
-                    "patterns": [],
-                    "count": 0,
-                    "pattern_summary": {},
-                    "message": "No patterns found. Try lowering min_confidence or indexing more code."
-                }),
-                started,
-                vec!["no_patterns_found".to_string()],
-                false,
-            ));
+            let mut b = EnvelopeBuilder::new(started);
+            b = b.warning("no_patterns_found".to_string());
+            return Ok(b.success(json!({
+                "patterns": [],
+                "count": 0,
+                "pattern_summary": {},
+                "message": "No patterns found. Try lowering min_confidence or indexing more code."
+            })));
         }
 
-        Ok(envelope_success(
-            json!({
-                "patterns": results,
-                "count": results.len(),
-                "pattern_summary": pattern_counts,
-                "patterns_detected": pattern_counts.keys().cloned().collect::<Vec<_>>()
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "patterns": results,
+            "count": results.len(),
+            "pattern_summary": pattern_counts,
+            "patterns_detected": pattern_counts.keys().cloned().collect::<Vec<_>>()
+        })))
     }
 
     async fn detect_pattern(
@@ -6869,20 +5706,16 @@ impl CortexHandler {
     async fn check_health(&self) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         let ok = self.graph_client().await.is_ok();
-        Ok(envelope_success(
-            json!({
-                "graph": if ok { "connected" } else { "unreachable" },
-                "backend": GraphClient::configured_backend(&self.config).to_string(),
-                "analyzer": analyzer_capabilities_json()
-            }),
-            started,
-            if ok {
-                Vec::new()
-            } else {
-                vec!["degraded".to_string()]
-            },
-            !ok,
-        ))
+        let mut b = EnvelopeBuilder::new(started);
+        if !ok {
+            b = b.warning("degraded".to_string());
+            b = b.partial(true);
+        }
+        Ok(b.success(json!({
+            "graph": if ok { "connected" } else { "unreachable" },
+            "backend": GraphClient::configured_backend(&self.config).to_string(),
+            "analyzer": analyzer_capabilities_json()
+        })))
     }
 
     #[tool(description = "List all registered projects with their Git branch status")]
@@ -6896,17 +5729,12 @@ impl CortexHandler {
             .filter(|p| p.status == ProjectStatus::Watching)
             .count();
 
-        Ok(envelope_success(
-            json!({
-                "projects": projects,
-                "current_project": current.map(|p| p.path.display().to_string()),
-                "total": total,
-                "active": active
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "projects": projects,
+            "current_project": current.map(|p| p.path.display().to_string()),
+            "total": total,
+            "active": active
+        })))
     }
 
     #[tool(description = "Add a project to the registry for Git-aware indexing")]
@@ -6926,37 +5754,26 @@ impl CortexHandler {
         match self.projects.add_project(&path, Some(config)) {
             Ok(state) => {
                 let summary = cortex_core::ProjectSummary::from(&state);
-                Ok(envelope_success(
-                    json!({
-                        "project": summary,
-                        "message": format!("Added project at {}", req.path)
-                    }),
-                    started_at,
-                    Vec::new(),
-                    false,
-                ))
+                Ok(EnvelopeBuilder::new(started_at).success(json!({
+                    "project": summary,
+                    "message": format!("Added project at {}", req.path)
+                })))
             }
             Err(cortex_watcher::RegistryError::ProjectAlreadyExists(_)) => {
                 let summary = self
                     .projects
                     .get_project(&path)
                     .map(|s| cortex_core::ProjectSummary::from(&s));
-                Ok(envelope_success(
-                    json!({
-                        "project": summary,
-                        "message": format!("Project already registered at {}", req.path),
-                        "already_exists": true
-                    }),
-                    started_at,
-                    Vec::new(),
-                    false,
-                ))
+                Ok(EnvelopeBuilder::new(started_at).success(json!({
+                    "project": summary,
+                    "message": format!("Project already registered at {}", req.path),
+                    "already_exists": true
+                })))
             }
-            Err(e) => Ok(envelope_error(
+            Err(e) => Ok(EnvelopeBuilder::new(started_at).error(
                 "ADD_PROJECT_FAILED",
                 e.to_string(),
                 None,
-                started_at,
             )),
         }
     }
@@ -6970,21 +5787,15 @@ impl CortexHandler {
         let path = PathBuf::from(&req.path);
 
         match self.projects.remove_project(&path) {
-            Ok(()) => Ok(envelope_success(
-                json!({
-                    "path": req.path,
-                    "removed": true,
-                    "message": format!("Removed project at {}", req.path)
-                }),
-                started_at,
-                Vec::new(),
-                false,
-            )),
-            Err(e) => Ok(envelope_error(
+            Ok(()) => Ok(EnvelopeBuilder::new(started_at).success(json!({
+                "path": req.path,
+                "removed": true,
+                "message": format!("Removed project at {}", req.path)
+            }))),
+            Err(e) => Ok(EnvelopeBuilder::new(started_at).error(
                 "REMOVE_PROJECT_FAILED",
                 e.to_string(),
                 None,
-                started_at,
             )),
         }
     }
@@ -7001,11 +5812,10 @@ impl CortexHandler {
             let config = cortex_core::ProjectConfig::default();
             if let Err(e) = self.projects.add_project(&path, Some(config)) {
                 if !matches!(e, cortex_watcher::RegistryError::ProjectAlreadyExists(_)) {
-                    return Ok(envelope_error(
+                    return Ok(EnvelopeBuilder::new(started_at).error(
                         "SET_PROJECT_FAILED",
                         format!("add_project before set_current: {e}"),
                         None,
-                        started_at,
                     ));
                 }
             }
@@ -7014,22 +5824,16 @@ impl CortexHandler {
         match self.projects.set_current_project(&path, req.branch.clone()) {
             Ok(pr) => {
                 let project = self.projects.get_project(&path);
-                Ok(envelope_success(
-                    json!({
-                        "project": project.map(|p| cortex_core::ProjectSummary::from(&p)),
-                        "branch": pr.branch,
-                        "message": format!("Set current project to {} on branch {}", req.path, pr.branch)
-                    }),
-                    started_at,
-                    Vec::new(),
-                    false,
-                ))
+                Ok(EnvelopeBuilder::new(started_at).success(json!({
+                    "project": project.map(|p| cortex_core::ProjectSummary::from(&p)),
+                    "branch": pr.branch,
+                    "message": format!("Set current project to {} on branch {}", req.path, pr.branch)
+                })))
             }
-            Err(e) => Ok(envelope_error(
+            Err(e) => Ok(EnvelopeBuilder::new(started_at).error(
                 "SET_PROJECT_FAILED",
                 e.to_string(),
                 None,
-                started_at,
             )),
         }
     }
@@ -7057,7 +5861,7 @@ impl CortexHandler {
             })
         };
 
-        Ok(envelope_success(data, started, Vec::new(), false))
+        Ok(EnvelopeBuilder::new(started).success(data))
     }
 
     #[tool(description = "List all branches for a project with index status")]
@@ -7101,17 +5905,12 @@ impl CortexHandler {
             })
             .unwrap_or_default();
 
-        Ok(envelope_success(
-            json!({
-                "project": path.display().to_string(),
-                "current_branch": current_branch,
-                "branches": branches,
-                "total": branches.len()
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "project": path.display().to_string(),
+            "current_branch": current_branch,
+            "branches": branches,
+            "total": branches.len()
+        })))
     }
 
     #[tool(description = "Refresh Git info for a project (detect branch changes)")]
@@ -7125,23 +5924,15 @@ impl CortexHandler {
         let branch_change = self.projects.check_branch_change(&path).ok();
 
         match self.projects.refresh_git_info(&path) {
-            Ok(git_info) => Ok(envelope_success(
-                json!({
-                    "path": req.path,
-                    "git_info": git_info,
-                    "branch_changed": branch_change.flatten(),
-                    "message": "Refreshed Git info"
-                }),
-                started_at,
-                Vec::new(),
-                false,
-            )),
-            Err(e) => Ok(envelope_error(
-                "REFRESH_FAILED",
-                e.to_string(),
-                None,
-                started_at,
-            )),
+            Ok(git_info) => Ok(EnvelopeBuilder::new(started_at).success(json!({
+                "path": req.path,
+                "git_info": git_info,
+                "branch_changed": branch_change.flatten(),
+                "message": "Refreshed Git info"
+            }))),
+            Err(e) => {
+                Ok(EnvelopeBuilder::new(started_at).error("REFRESH_FAILED", e.to_string(), None))
+            }
         }
     }
 
@@ -7187,20 +5978,15 @@ impl CortexHandler {
             "current"
         };
 
-        Ok(envelope_success(
-            json!({
-                "path": project_path.display().to_string(),
-                "freshness": freshness,
-                "project": project,
-                "branch_health": branch_health,
-                "stale_branches": stale_branches,
-                "queue": queue,
-                "daemon": daemon_status,
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "path": project_path.display().to_string(),
+            "freshness": freshness,
+            "project": project,
+            "branch_health": branch_health,
+            "stale_branches": stale_branches,
+            "queue": queue,
+            "daemon": daemon_status,
+        })))
     }
 
     #[tool(
@@ -7233,11 +6019,10 @@ impl CortexHandler {
                 "branch_changed": branch_change,
             }),
             Err(err) => {
-                return Ok(envelope_error(
+                return Ok(EnvelopeBuilder::new(started_at).error(
                     "PROJECT_SYNC_REFRESH_FAILED",
                     err.to_string(),
                     None,
-                    started_at,
                 ));
             }
         };
@@ -7312,21 +6097,16 @@ impl CortexHandler {
 
         let branch_health =
             cortex_watcher::project_branch_health(&daemon_paths, &project_path).unwrap_or_default();
-        Ok(envelope_success(
-            json!({
-                "sync_status": "synced",
-                "path": project_path.display().to_string(),
-                "stages": {
-                    "refresh": refresh_stage,
-                    "index": index_stage,
-                    "cleanup": cleanup_stage,
-                },
-                "branch_health": branch_health,
-            }),
-            started_at,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started_at).success(json!({
+            "sync_status": "synced",
+            "path": project_path.display().to_string(),
+            "stages": {
+                "refresh": refresh_stage,
+                "index": index_stage,
+                "cleanup": cleanup_stage,
+            },
+            "branch_health": branch_health,
+        })))
     }
 
     #[tool(
@@ -7404,21 +6184,16 @@ impl CortexHandler {
             })
             .collect::<Vec<_>>();
 
-        Ok(envelope_success(
-            json!({
-                "path": project_path.display().to_string(),
-                "source_branch": diff.source_branch,
-                "target_branch": diff.target_branch,
-                "ahead_count": diff.ahead_count,
-                "behind_count": diff.behind_count,
-                "ahead_commits": ahead_commits,
-                "behind_commits": behind_commits,
-                "changed_files": changed_files,
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "path": project_path.display().to_string(),
+            "source_branch": diff.source_branch,
+            "target_branch": diff.target_branch,
+            "ahead_count": diff.ahead_count,
+            "behind_count": diff.behind_count,
+            "ahead_commits": ahead_commits,
+            "behind_commits": behind_commits,
+            "changed_files": changed_files,
+        })))
     }
 
     #[tool(description = "Get daemon queue status for project indexing jobs")]
@@ -7439,16 +6214,11 @@ impl CortexHandler {
             jobs
         };
 
-        Ok(envelope_success(
-            json!({
-                "count": filtered.len(),
-                "jobs": filtered,
-                "daemon": cortex_watcher::daemon_status(&daemon_paths).ok(),
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "count": filtered.len(),
+            "jobs": filtered,
+            "daemon": cortex_watcher::daemon_status(&daemon_paths).ok(),
+        })))
     }
 
     #[tool(description = "Get project daemon metrics for watch/index orchestration")]
@@ -7496,20 +6266,15 @@ impl CortexHandler {
             }
         };
 
-        Ok(envelope_success(
-            json!({
-                "project_path": project_path.map(|p| p.display().to_string()),
-                "counters": counters,
-                "derived": {
-                    "avg_queue_wait_ms": avg_queue_wait_ms,
-                    "avg_index_duration_ms": avg_index_duration_ms
-                },
-                "queue_size": queue.len(),
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        Ok(EnvelopeBuilder::new(started).success(json!({
+            "project_path": project_path.map(|p| p.display().to_string()),
+            "counters": counters,
+            "derived": {
+                "avg_queue_wait_ms": avg_queue_wait_ms,
+                "avg_index_duration_ms": avg_index_duration_ms
+            },
+            "queue_size": queue.len(),
+        })))
     }
 
     #[tool(
@@ -7519,21 +6284,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<CtxStatsReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        let buffer = self.response_buffer.lock().await;
-        let data = if let Some(response_id) = req.response_id.as_deref() {
-            let entry = match buffer.entry_detail(Some(response_id)) {
-                Ok(entry) => entry,
-                Err(e) => return Ok(envelope_error("NOT_FOUND", e, None, started)),
-            };
-            json!({ "entry": entry })
-        } else {
-            json!({
-                "buffer": buffer.stats(),
-                "latest_response_id": buffer.latest_id(),
-            })
-        };
-        Ok(envelope_success(data, started, Vec::new(), false))
+        crate::handlers::ctx::ctx_stats(self, req).await
     }
 
     #[tool(
@@ -7543,28 +6294,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<CtxGrepReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        let before = req.before.unwrap_or(0);
-        let after = req.after.unwrap_or(0);
-        let buffer = self.response_buffer.lock().await;
-        let matches = match buffer.grep(req.response_id.as_deref(), &req.pattern, before, after) {
-            Ok(matches) => matches,
-            Err(e) => return Ok(envelope_error("NOT_FOUND", e, None, started)),
-        };
-        Ok(envelope_success(
-            json!({
-                "response_id": req
-                    .response_id
-                    .or_else(|| buffer.latest_id())
-                    .unwrap_or_default(),
-                "pattern": req.pattern,
-                "match_count": matches.len(),
-                "matches": matches,
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        crate::handlers::ctx::ctx_grep(self, req).await
     }
 
     #[tool(
@@ -7574,26 +6304,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<CtxSliceReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        let buffer = self.response_buffer.lock().await;
-        let slice = match buffer.slice(req.response_id.as_deref(), req.from, req.to) {
-            Ok(slice) => slice,
-            Err(e) => return Ok(envelope_error("INVALID_ARGUMENT", e, None, started)),
-        };
-        Ok(envelope_success(
-            json!({
-                "response_id": req
-                    .response_id
-                    .or_else(|| buffer.latest_id())
-                    .unwrap_or_default(),
-                "from": req.from,
-                "to": req.to,
-                "slice": slice,
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        crate::handlers::ctx::ctx_slice(self, req).await
     }
 
     #[tool(description = "Return the first N lines from a buffered tool response (default 20).")]
@@ -7601,26 +6312,7 @@ impl CortexHandler {
         &self,
         Parameters(req): Parameters<CtxPeekReq>,
     ) -> Result<CallToolResult, McpError> {
-        let started = Instant::now();
-        let lines = req.lines.unwrap_or(20);
-        let buffer = self.response_buffer.lock().await;
-        let preview = match buffer.peek(req.response_id.as_deref(), lines) {
-            Ok(preview) => preview,
-            Err(e) => return Ok(envelope_error("NOT_FOUND", e, None, started)),
-        };
-        Ok(envelope_success(
-            json!({
-                "response_id": req
-                    .response_id
-                    .or_else(|| buffer.latest_id())
-                    .unwrap_or_default(),
-                "lines": lines,
-                "preview": preview,
-            }),
-            started,
-            Vec::new(),
-            false,
-        ))
+        crate::handlers::ctx::ctx_peek(self, req).await
     }
 }
 
@@ -8141,14 +6833,14 @@ fn filter_rows_by_paths(rows: Vec<Value>, filters: &AnalyzePathFilters) -> Vec<V
         .collect()
 }
 
-fn tool_params_hash<T: Serialize>(req: &T) -> String {
+pub(crate) fn tool_params_hash<T: Serialize>(req: &T) -> String {
     let payload = serde_json::to_value(req).unwrap_or_else(|_| json!({}));
     let mut hasher = DefaultHasher::new();
     payload.to_string().hash(&mut hasher);
     format!("{:x}", hasher.finish())
 }
 
-fn capsule_cache_hash(
+pub(crate) fn capsule_cache_hash(
     query: &str,
     max_items: usize,
     max_tokens: usize,
@@ -8169,123 +6861,19 @@ fn capsule_cache_hash(
     format!("{:x}", hasher.finish())
 }
 
-fn observation_from_record(rec: &ObservationRecord) -> Observation {
-    Observation {
-        observation_id: rec.observation_id.clone(),
-        repo_id: rec.repo_id.clone(),
-        session_id: rec.session_id.clone(),
-        created_at: rec.created_at as i64,
-        last_accessed: rec.created_at as i64,
-        access_count: 0,
-        created_by: rec.created_by.clone(),
-        text: rec.text.clone(),
-        symbol_refs: rec.symbol_refs.clone(),
-        confidence: rec.confidence,
-        importance: 1.0,
-        stale: rec.stale,
-        classification: rec
-            .classification
-            .parse()
-            .unwrap_or(Classification::Internal),
-        severity: rec.severity.parse().unwrap_or(MemorySeverity::Info),
-        tags: rec.tags.clone(),
-        source_revision: rec.source_revision.clone(),
-        linked_to: Vec::new(),
-        source_file: None,
-    }
-}
-
-fn record_from_observation(obs: &Observation) -> ObservationRecord {
-    ObservationRecord {
-        observation_id: obs.observation_id.clone(),
-        repo_id: obs.repo_id.clone(),
-        session_id: obs.session_id.clone(),
-        created_at: obs.created_at.max(0) as u128,
-        created_by: obs.created_by.clone(),
-        text: obs.text.clone(),
-        symbol_refs: obs.symbol_refs.clone(),
-        confidence: obs.confidence,
-        stale: obs.stale,
-        classification: obs.classification.to_string(),
-        severity: obs.severity.to_string(),
-        tags: obs.tags.clone(),
-        source_revision: obs.source_revision.clone(),
-        embedding: None,
-    }
-}
-
+// Legacy migrate delegate (impl moved to handlers/memory.rs)
 fn migrate_json_memory_db(store: &MemoryStore) -> anyhow::Result<()> {
-    let json_path = legacy_memory_json_path();
-    if !json_path.exists() {
-        return Ok(());
-    }
-    let marker = json_path.with_extension("json.migrated");
-    if marker.exists() {
-        return Ok(());
-    }
-    let raw = fs::read_to_string(&json_path)?;
-    let db: MemoryDb = serde_json::from_str(&raw).unwrap_or_default();
-    for rec in db.observations {
-        store.save(&observation_from_record(&rec))?;
-    }
-    fs::write(marker, b"migrated")?;
-    Ok(())
+    crate::handlers::memory::migrate_json_memory_db(store)
 }
 
-fn legacy_memory_json_path() -> PathBuf {
-    if let Ok(p) = std::env::var("CORTEX_MEMORY_JSON_PATH") {
-        return PathBuf::from(p);
-    }
-    CortexConfig::config_path()
-        .parent()
-        .map(|p| p.join("memory.json"))
-        .unwrap_or_else(|| PathBuf::from(".cortex-memory.json"))
-}
-
-fn now_millis() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+pub(crate) fn now_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct MemoryDb {
-    observations: Vec<ObservationRecord>,
-}
-
-fn audit_log_path() -> PathBuf {
-    if let Ok(p) = std::env::var("CORTEX_MEMORY_AUDIT_PATH") {
-        return PathBuf::from(p);
-    }
-    CortexConfig::config_path()
-        .parent()
-        .map(|p| p.join("memory-audit.log"))
-        .unwrap_or_else(|| PathBuf::from(".cortex-memory-audit.log"))
-}
-
-fn append_audit_event(action: &str, target_id: &str) -> anyhow::Result<()> {
-    let path = audit_log_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let line = serde_json::json!({
-        "actor": "mcp",
-        "action": action,
-        "timestamp_ms": now_millis(),
-        "target_id": target_id
-    })
-    .to_string();
-    use std::io::Write;
-    let mut f = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path)?;
-    writeln!(f, "{line}")?;
-    Ok(())
-}
-
-fn looks_sensitive(text: &str) -> bool {
+pub(crate) fn looks_sensitive(text: &str) -> bool {
     let lowered = text.to_lowercase();
     [
         "password=",
@@ -8298,16 +6886,37 @@ fn looks_sensitive(text: &str) -> bool {
     .any(|pat| lowered.contains(pat))
 }
 
-fn simple_lexical_score(query: &str, title: &str, body: &str) -> f64 {
+pub(crate) fn simple_lexical_score(query: &str, title: &str, body: &str) -> f64 {
     let q = query.to_lowercase();
     let t = title.to_lowercase();
     let b = body.to_lowercase();
+    // full phrase bonus (preserve existing behavior for exact)
     let title_hit = if t.contains(q.as_str()) { 1.0 } else { 0.0 };
     let body_hit = if b.contains(q.as_str()) { 1.0 } else { 0.0 };
-    (title_hit * 0.7) + (body_hit * 0.3)
+    let base = (title_hit * 0.7) + (body_hit * 0.3);
+    // token overlap for multi-word / partial keyword queries (improves search_memory recall)
+    let qtokens: Vec<&str> = q
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() > 1)
+        .collect();
+    if qtokens.is_empty() {
+        return base;
+    }
+    let mut hits = 0usize;
+    for qt in &qtokens {
+        if t.contains(qt) || b.contains(qt) {
+            hits += 1;
+        }
+    }
+    let token_f = (hits as f64) / (qtokens.len() as f64) * 0.5;
+    if base > 0.0 {
+        base + token_f * 0.5
+    } else {
+        token_f
+    }
 }
 
-fn cosine_similarity(left: &[f32], right: &[f32]) -> f64 {
+pub(crate) fn cosine_similarity(left: &[f32], right: &[f32]) -> f64 {
     if left.is_empty() || right.is_empty() || left.len() != right.len() {
         return 0.0;
     }
@@ -8327,11 +6936,11 @@ fn cosine_similarity(left: &[f32], right: &[f32]) -> f64 {
     dot / (left_norm.sqrt() * right_norm.sqrt())
 }
 
-fn warning_with_reason(code: &str, reason: &str) -> String {
+pub(crate) fn warning_with_reason(code: &str, reason: &str) -> String {
     format!("{code}:{reason}")
 }
 
-fn detect_intent(query: &str) -> &'static str {
+pub(crate) fn detect_intent(query: &str) -> &'static str {
     let q = query.to_lowercase();
     if q.contains("debug") || q.contains("error") {
         "debug"
@@ -8510,7 +7119,7 @@ fn shell_quote(value: &str) -> String {
     }
 }
 
-fn redact_secrets(input: &str) -> String {
+pub(crate) fn redact_secrets(input: &str) -> String {
     input
         .lines()
         .map(|line| {
@@ -8926,7 +7535,7 @@ mod tests {
         let h = CortexHandler::new(CortexConfig::default());
         let out = h
             .save_observation(Parameters(SaveObservationReq {
-                repo_path: ".".to_string(),
+                repo_path: Some(".".to_string()),
                 text: "note".to_string(),
                 severity: None,
                 confidence: None,
@@ -8952,7 +7561,7 @@ mod tests {
         let h = CortexHandler::new(CortexConfig::default());
         let out = h
             .get_session_context(Parameters(SessionContextReq {
-                repo_path: ".".to_string(),
+                repo_path: Some(".".to_string()),
                 session_id: None,
                 include_previous: None,
                 max_items: None,
@@ -8976,7 +7585,7 @@ mod tests {
         let out = h
             .search_memory(Parameters(SearchMemoryReq {
                 query: "call target".to_string(),
-                repo_path: ".".to_string(),
+                repo_path: Some(".".to_string()),
                 max_items: None,
                 include_stale: None,
             }))

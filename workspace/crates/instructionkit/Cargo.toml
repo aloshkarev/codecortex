@@ -1,0 +1,10 @@
+[package]
+name = "instructionkit"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+sync-core = { path = "../sync-core" }

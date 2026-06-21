@@ -6,5 +6,6 @@
       "args": ["mcp", "start"],
       "env": {}
     }
-  }
+  },
+  "_a2a_note": "Enable A2A + use `cortex mcp config --for zed --with-a2a`. Generate SOTA agent/plan prompts per model via the prompt-engineering skill."
 }

@@ -197,6 +197,29 @@ pub struct Repository {
     pub watched: bool,
 }
 
+/// Lightweight project profile derived primarily from the code graph index
+/// (lang distribution, manifests, import signals) + FS fallbacks.
+/// Used to drive autoconfig of agents, skills, hooks, rules, and editor integrations.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProjectProfile {
+    /// Repository path this profile describes (if known).
+    pub repository: Option<String>,
+    /// (language, node_count) pairs, sorted by count desc. E.g. [("rust", 12430), ("json", 420)].
+    pub languages: Vec<(String, i64)>,
+    pub primary_language: Option<String>,
+    /// Detected frameworks / major libs (e.g. "tokio", "axum", "tree-sitter", "falkordb").
+    pub frameworks: Vec<String>,
+    /// High-level architecture / capability signals (e.g. ["mcp", "a2a", "indexer", "monorepo", "cli"]).
+    pub signals: Vec<String>,
+    /// "monorepo" | "workspace" | "single-crate" | "unknown"
+    pub structure: String,
+    pub crate_count: Option<i64>,
+    /// Top-level modules / crates (names or relative paths).
+    pub top_modules: Vec<String>,
+    /// Snapshot of index freshness at profile time (optional).
+    pub freshness: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

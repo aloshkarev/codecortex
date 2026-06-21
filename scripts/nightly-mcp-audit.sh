@@ -13,8 +13,8 @@ export CORTEX_AUDIT_A2A_CHAIN=1
 export CORTEX_BIN="${CORTEX_BIN:-$ROOT/target/release/cortex-cli}"
 
 if [[ ! -x "$CORTEX_BIN" ]]; then
-  echo "Building cortex-cli release binary..." >&2
-  (cd "$ROOT" && cargo build -p cortex-cli --release)
+  echo "Building cortex-cli release binary (CARGO_INCREMENTAL=0)..." >&2
+  (cd "$ROOT" && CARGO_INCREMENTAL=0 cargo build -p cortex-cli --release)
 fi
 
 # Minimal tree for smoke long/destructive tools on fixture

@@ -450,6 +450,7 @@ mod integration {
         "check_health",
         "list_indexed_repositories",
         "get_repository_stats",
+        "get_project_profile",
         "list_jobs",
         "check_job_status",
         "find_code",

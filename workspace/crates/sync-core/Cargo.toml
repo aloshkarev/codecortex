@@ -1,0 +1,15 @@
+[package]
+name = "sync-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tempfile.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+url.workspace = true
+handlebars.workspace = true

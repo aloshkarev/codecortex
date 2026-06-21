@@ -1,0 +1,68 @@
+[codecortex]
+args = [
+    "mcp",
+    "start",
+]
+command = "cortex"
+criticality = "high"
+description = "Code graph intelligence for indexing, analysis, and AI-assisted refactors"
+enabled = true
+retry_count = 3
+timeout_ms = 12000
+
+[context7]
+args = [
+    "-y",
+    "@upstash/context7-mcp",
+]
+command = "npx"
+criticality = "high"
+description = "Up-to-date library and API documentation MCP"
+enabled = true
+retry_count = 3
+timeout_ms = 12000
+
+[cursor_ide_browser]
+command = "cursor-ide-browser"
+criticality = "high"
+enabled = true
+retry_count = 2
+timeout_ms = 10000
+
+[docker_mcp]
+args = [
+    "mcp",
+    "gateway",
+    "run",
+]
+command = "docker"
+criticality = "high"
+description = "Container-aware MCP runtime and tool bridge"
+enabled = true
+retry_count = 2
+timeout_ms = 10000
+
+[sync-mcp]
+args = [
+    "run",
+    "-p",
+    "sync-mcp",
+    "--",
+    "--project-root",
+    ".",
+    "--global-root",
+    ".",
+]
+command = "cargo"
+criticality = "high"
+description = "AI Config Sync Orchestrator - Automates agent, skill, and rule management"
+enabled = true
+retry_count = 2
+timeout_ms = 10000
+
+[user_dash_api]
+command = "user-dash-api"
+criticality = "medium"
+enabled = true
+retry_count = 2
+timeout_ms = 8000

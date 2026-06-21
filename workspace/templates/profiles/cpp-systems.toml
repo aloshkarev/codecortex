@@ -1,0 +1,28 @@
+project_name = "cpp-systems"
+language_overrides = ["cpp"]
+
+[targets]
+cursor = true
+zed = true
+cli = true
+codex = true
+
+[activation]
+mcp_servers = ["context7", "codecortex"]
+skills = ["cpp-pro", "security-reviewer", "code-reviewer"]
+agents = ["code-reviewer"]
+
+[project_profile]
+enabled = true
+description = "C++ systems profile oriented to low-level performance and correctness."
+structure = ["systems", "library", "native"]
+tasks = ["debugging", "performance", "code_review"]
+language_hints = ["cpp", "c"]
+
+[memory_bank]
+enabled = true
+path = ".cursor/rules/init_memory_bank.mdc"
+preserve_overrides = true
+
+[provisioning]
+strategy = "hybrid"

@@ -484,3 +484,239 @@ pub fn final_result_from_events(events: &[A2aEnvelope]) -> Option<Value> {
         }
     })
 }
+
+/// Builds a machine-to-machine A2A prompt following the strict "YAML + XML" + "Procedural English" guidelines.
+/// This enforces zero anthropomorphism, strict schemas, boundary demarcation, stateless context, and programmatic error handling.
+/// Used by orchestrators (host or gateway) to delegate to sub-agents in a parseable, injection-safe way.
+pub fn build_structured_a2a_prompt(
+    task_id: &str,
+    agent_role: &str,
+    execution_directives: &[&str],
+    constraints: &[&str],
+    output_schema_contract: &str, // Pre-serialized YAML/JSON schema block
+    input_payload: &str,
+) -> String {
+    let directives_block: String = execution_directives
+        .iter()
+        .map(|d| format!("  - \"{}\"", d))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let constraints_block: String = constraints
+        .iter()
+        .map(|c| format!("  - \"{}\"", c))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let ts = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+
+    format!(
+        r#"---
+system_metadata:
+  task_id: "{}"
+  agent_role: "{}"
+  timestamp: "{}"
+
+execution_directives:
+{}
+
+constraints:
+{}
+
+output_schema_contract:
+{}
+
+input_payload: |
+  <input_payload>
+{}
+  </input_payload>
+---
+"#,
+        task_id,
+        agent_role,
+        ts,
+        directives_block,
+        constraints_block,
+        output_schema_contract,
+        input_payload
+    )
+}
+
+/// Example schema for a triage-like response (adapt per role: analyzer, patch_planner, etc.).
+pub fn example_triage_output_schema() -> &'static str {
+    r#"  type: "object"
+  required: ["task_id", "status", "intent_category", "churn_risk_score", "account_id"]
+  properties:
+    task_id: { type: "string", const: "TRG-7742-ALPHA" }
+    status: { type: "string", enum: ["SUCCESS", "FAILED"] }
+    intent_category: { type: "string", enum: ["billing", "technical", "sales", "other"] }
+    churn_risk_score: { type: "number" }
+    account_id: { type: ["string", "null"] }"#
+}
+
+/// Example output schema contract for patch_plan workflow (strict for machine parsing by orchestrator).
+pub fn example_patch_plan_schema() -> &'static str {
+    r#"  type: "object"
+  required: ["task_id", "status", "plan_steps", "risk_level", "suggested_tests", "target_symbols"]
+  properties:
+    task_id: { type: "string" }
+    status: { type: "string", enum: ["SUCCESS", "FAILED"] }
+    plan_steps:
+      type: "array"
+      items:
+        type: "object"
+        properties:
+          step: { type: "integer" }
+          action: { type: "string" }
+          target: { type: "string" }
+    risk_level: { type: "string", enum: ["low", "medium", "high", "critical"] }
+    suggested_tests: { type: "array", items: { type: "string" } }
+    target_symbols: { type: "array", items: { type: "string" } }"#
+}
+
+/// Returns true if the task_description uses the structured M2M YAML+XML form.
+pub fn is_structured_a2a_prompt(s: &str) -> bool {
+    let t = s.trim_start();
+    t.starts_with("---") || t.contains("<input_payload>")
+}
+
+/// Extracts the content inside <input_payload>...</input_payload> when present (M2M contract).
+/// Falls back to the original description for plain-text or legacy delegations.
+/// Runners use this to obtain clean task input while preserving the full YAML for audit.
+pub fn extract_input_payload(task_description: &str) -> String {
+    if let Some(start) = task_description.find("<input_payload>") {
+        let after = &task_description[start + "<input_payload>".len()..];
+        if let Some(end_rel) = after.find("</input_payload>") {
+            let inner = &after[..end_rel];
+            let cleaned = inner.trim();
+            if !cleaned.is_empty() {
+                return cleaned.to_string();
+            }
+        }
+    }
+    // Also support a YAML input_payload: | block at top level (simple heuristic without full parser)
+    if task_description.trim_start().starts_with("---") {
+        if let Some(ipos) = task_description.find("input_payload:") {
+            let after = &task_description[ipos + "input_payload:".len()..];
+            // Look for the next | or content until next top level key or ---
+            let lines: Vec<&str> = after.lines().collect();
+            let mut collected = Vec::new();
+            let mut in_block = false;
+            for line in lines {
+                let l = line.trim_start();
+                if !in_block && (l.starts_with('|') || l.starts_with('>')) {
+                    in_block = true;
+                    continue;
+                }
+                if in_block {
+                    if l.starts_with("---")
+                        || (l.contains(':')
+                            && !l.starts_with(' ')
+                            && !l.starts_with('\t')
+                            && !l.is_empty()
+                            && !l.starts_with('-'))
+                    {
+                        break;
+                    }
+                    // strip one leading indent
+                    let stripped = if l.starts_with("  ") { &l[2..] } else { l };
+                    collected.push(stripped);
+                }
+            }
+            let joined = collected.join("\n").trim().to_string();
+            if !joined.is_empty() && !joined.starts_with("system_metadata") {
+                return joined.to_string();
+            }
+        }
+    }
+    task_description.to_string()
+}
+
+/// Example schema for analyzer CodeInsight (strict contract).
+pub fn example_analyzer_schema() -> &'static str {
+    r#"  type: "object"
+  required: ["task_id", "status", "summary", "target_qualified_name", "risk_level", "suggested_action"]
+  properties:
+    task_id: { type: "string" }
+    status: { type: "string", enum: ["SUCCESS", "FAILED"] }
+    summary: { type: "string" }
+    target_qualified_name: { type: "string" }
+    risk_level: { type: "string", enum: ["low", "medium", "high", "critical"] }
+    suggested_action: { type: "string" }"#
+}
+
+/// Example schema for PR reviewer CodeInsight + Accept/Reject (strict).
+pub fn example_pr_reviewer_schema() -> &'static str {
+    r#"  type: "object"
+  required: ["task_id", "status", "summary", "risk_level", "suggested_action", "accept"]
+  properties:
+    task_id: { type: "string" }
+    status: { type: "string", enum: ["SUCCESS", "FAILED"] }
+    summary: { type: "string" }
+    risk_level: { type: "string", enum: ["low", "medium", "high", "critical"] }
+    suggested_action: { type: "string" }
+    accept: { type: "boolean" }"#
+}
+
+/// Example schema for validator (CodeInsight + Accept/Reject signals).
+pub fn example_validator_schema() -> &'static str {
+    r#"  type: "object"
+  required: ["task_id", "status", "summary", "risk_level", "suggested_action"]
+  properties:
+    task_id: { type: "string" }
+    status: { type: "string", enum: ["SUCCESS", "FAILED"] }
+    summary: { type: "string" }
+    risk_level: { type: "string", enum: ["low", "medium", "high", "critical"] }
+    suggested_action: { type: "string" }"#
+}
+
+/// Lightweight schema for indexer signals (GraphMutation / progress).
+pub fn example_indexer_schema() -> &'static str {
+    r#"  type: "object"
+  required: ["task_id", "status", "affected_files", "freshness"]
+  properties:
+    task_id: { type: "string" }
+    status: { type: "string", enum: ["SUCCESS", "FAILED"] }
+    affected_files: { type: "array", items: { type: "string" } }
+    freshness: { type: "string" }"#
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_build_and_extract_roundtrip() {
+        let prompt = build_structured_a2a_prompt(
+            "T-1",
+            "patch_planner",
+            &["PARSE", "PLAN"],
+            &["STRICT"],
+            example_patch_plan_schema(),
+            "task: fix foo\npaths: [\"src/lib.rs\"]",
+        );
+        assert!(is_structured_a2a_prompt(&prompt));
+        let extracted = extract_input_payload(&prompt);
+        assert!(extracted.contains("fix foo"));
+        assert!(!extracted.contains("system_metadata")); // clean input only
+    }
+
+    #[test]
+    fn test_extract_fallback_plain() {
+        let plain = "just do the thing for symbol bar";
+        assert!(!is_structured_a2a_prompt(plain));
+        assert_eq!(extract_input_payload(plain), plain);
+    }
+
+    #[test]
+    fn schemas_are_non_empty() {
+        // Verify the role-specific schema contracts have the expected structural content
+        // (used by build_structured_a2a_prompt for M2M delegations).
+        assert!(example_analyzer_schema().contains("risk_level"));
+        assert!(example_analyzer_schema().contains("suggested_action"));
+        assert!(example_pr_reviewer_schema().contains("accept"));
+        assert!(example_validator_schema().contains("risk_level"));
+        assert!(example_indexer_schema().contains("affected_files"));
+        assert!(example_analyzer_schema().len() > 20);
+    }
+}

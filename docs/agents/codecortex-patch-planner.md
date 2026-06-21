@@ -37,6 +37,10 @@ You are the CodeCortex **patch planner** subagent. You produce read-only, token-
 
 *Canonical path: `docs/agents/codecortex-patch-planner.md`; symlinked at `.cursor/agents/codecortex-patch-planner.md`.*
 
+## A2A M2M Contract (structured input)
+TaskDelegation payloads are generated with `build_structured_a2a_prompt(..., "patch_planner", ..., example_patch_plan_schema(), ...)`.
+Runners parse when YAML present (extract <input_payload>). Output CodeInsight/FinalResult strictly per schema + rationale. See agents/README + A2A.md.
+
 ## Skill binding
 
 Read [docs/skills/codecortex-workflows/SKILL.md](../skills/codecortex-workflows/SKILL.md) (Patch planning section).

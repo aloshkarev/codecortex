@@ -3,7 +3,7 @@
 //! All queries use parameterized inputs to prevent Cypher injection attacks.
 
 use crate::{ReviewAnalyzer, ReviewInput, ReviewReport};
-use cortex_core::{Result, SearchKind};
+use cortex_core::{Language, ProjectProfile, Result, SearchKind};
 use cortex_graph::GraphClient;
 use serde_json::Value;
 
@@ -689,6 +689,184 @@ impl Analyzer {
             .await
     }
 
+    /// Derive a ProjectProfile primarily from graph (lang counts, signals) with FS fallback.
+    /// Safe on empty/stale indexes: returns defaults + warnings in consuming layers.
+    pub async fn project_profile(&self, repo_path: &str) -> Result<ProjectProfile> {
+        let mut profile = ProjectProfile {
+            repository: Some(repo_path.to_string()),
+            structure: "unknown".to_string(),
+            ..Default::default()
+        };
+
+        // 1. Language distribution via graph (best effort)
+        if let Ok(rows) = self
+            .graph
+            .query_with_param(
+                "MATCH (n)
+                 WHERE n.path CONTAINS $repo OR n.repository_path = $repo
+                 RETURN coalesce(n.lang, 'unknown') AS lang, count(*) AS c
+                 ORDER BY c DESC LIMIT 12",
+                "repo",
+                repo_path,
+            )
+            .await
+        {
+            let mut langs: Vec<(String, i64)> = rows
+                .into_iter()
+                .filter_map(|r| {
+                    let l = r
+                        .get("lang")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let c = r.get("c").and_then(|v| v.as_i64()).unwrap_or(0);
+                    if c > 0 { Some((l, c)) } else { None }
+                })
+                .collect();
+            if !langs.is_empty() {
+                profile.languages = langs.clone();
+                profile.primary_language = langs.first().map(|(l, _)| l.clone());
+            }
+        }
+
+        // 2. Rough crate / structure signals from common files + graph hints
+        let root = std::path::Path::new(repo_path);
+        let has_cargo_workspace = root.join("Cargo.toml").exists()
+            && std::fs::read_to_string(root.join("Cargo.toml"))
+                .map(|s| s.contains("[workspace]"))
+                .unwrap_or(false);
+        if has_cargo_workspace {
+            profile.structure = "monorepo".to_string();
+            profile.signals.push("rust-workspace".to_string());
+        } else if root.join("Cargo.toml").exists() {
+            profile.structure = "single-crate".to_string();
+        }
+
+        if root.join("crates").is_dir() || root.join("packages").is_dir() {
+            profile.signals.push("monorepo".to_string());
+        }
+
+        // Detect other languages/tech stacks for broader auto skill/agent selection from profile
+        if root.join("package.json").exists() || root.join("tsconfig.json").exists() {
+            profile.signals.push("typescript".to_string());
+            profile.signals.push("javascript".to_string());
+        }
+        if root.join("pyproject.toml").exists() || root.join("requirements.txt").exists() {
+            profile.signals.push("python".to_string());
+        }
+        if root.join("go.mod").exists() {
+            profile.signals.push("go".to_string());
+        }
+
+        // 3. Framework / ecosystem signals + tech stack from Cargo.toml (deps, features for better autoconfig)
+        let cargo_toml = root.join("Cargo.toml");
+        if cargo_toml.exists() {
+            if let Ok(s) = std::fs::read_to_string(&cargo_toml) {
+                for (needle, sig) in [
+                    ("tokio", "tokio"),
+                    ("axum", "axum"),
+                    ("actix", "actix-web"),
+                    ("falkordb", "falkordb"),
+                    ("tree-sitter", "tree-sitter"),
+                    ("serde", "serde"),
+                    ("clap", "cli"),
+                    ("mcp", "mcp"),
+                    ("a2a", "a2a"),
+                    ("diesel", "database"),
+                    ("sqlx", "database"),
+                    ("reqwest", "http-client"),
+                    ("hyper", "http-server"),
+                    ("tracing", "observability"),
+                    ("tower", "tower"),
+                    ("tonic", "grpc"),
+                    ("redis", "cache"),
+                    ("surrealdb", "database"),
+                    ("opentelemetry", "observability"),
+                    ("criterion", "bench"),
+                    ("anyhow", "error-handling"),
+                    ("thiserror", "error-handling"),
+                ] {
+                    if s.contains(needle) {
+                        profile.frameworks.push(sig.to_string());
+                        if !profile.signals.contains(&sig.to_string()) {
+                            profile.signals.push(sig.to_string());
+                        }
+                    }
+                }
+                // Tech stack: extract top dependencies (deps + dev-deps) for richer skill/agent recs from profile
+                for section in ["[dependencies]", "[dev-dependencies]"] {
+                    if let Some(deps) = s.split(section).nth(1) {
+                        let dep_lines: Vec<_> = deps
+                            .lines()
+                            .take(30)
+                            .filter(|l| l.contains('=') && !l.trim_start().starts_with('#'))
+                            .map(|l| {
+                                // handle key = ".." and key = { .. }
+                                let t = l.split('=').next().unwrap_or("").trim().to_string();
+                                if t.contains('{') {
+                                    t.split('{').next().unwrap_or(&t).trim().to_string()
+                                } else {
+                                    t
+                                }
+                            })
+                            .filter(|d| !d.is_empty() && d.len() > 1 && !d.starts_with('['))
+                            .collect();
+                        for d in dep_lines.iter().take(12) {
+                            if !profile.signals.iter().any(|sig| sig.contains(d)) {
+                                profile.signals.push(format!("dep-{}", d));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Extra workspace / resolver signals for richer profile (drives agents/skills selection)
+        // (re-parse is cheap)
+        if let Ok(s) = std::fs::read_to_string(&cargo_toml) {
+            if s.contains("[workspace]") && s.contains("members") {
+                profile.signals.push("workspace-members".to_string());
+            }
+            if s.contains("resolver = \"2\"") || s.contains("resolver=\"2\"") {
+                profile.signals.push("modern-cargo".to_string());
+            }
+        }
+
+        // Dedup signals
+        profile.signals.sort();
+        profile.signals.dedup();
+
+        // 4. Top modules heuristic: top dirs under src/ or crates/
+        let mut tops = vec![];
+        for base in ["crates", "src"] {
+            let p = root.join(base);
+            if p.is_dir() {
+                if let Ok(rd) = std::fs::read_dir(&p) {
+                    for e in rd.flatten() {
+                        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                            tops.push(e.file_name().to_string_lossy().to_string());
+                            if tops.len() >= 6 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        profile.top_modules = tops;
+
+        // crude crate count if monorepo layout
+        if profile.structure == "monorepo" {
+            profile.crate_count = Some(
+                std::fs::read_dir(root.join("crates"))
+                    .map(|rd| rd.filter_map(|e| e.ok()).count() as i64)
+                    .unwrap_or(0),
+            );
+        }
+
+        Ok(profile)
+    }
+
     /// Find all code nodes in a specific file
     pub async fn find_by_file(&self, file_path: &str) -> Result<Vec<Value>> {
         self.graph
@@ -1020,5 +1198,13 @@ mod tests {
             "crate::module"
         ));
         assert!(!import_path_matches_module("std::{io, fs}", "serde::json"));
+    }
+
+    #[test]
+    fn project_profile_default_sane() {
+        // Default construct + basic field expectations (no graph needed)
+        let p: ProjectProfile = Default::default();
+        assert!(p.languages.is_empty());
+        assert!(p.structure == "" || p.structure == "unknown");
     }
 }

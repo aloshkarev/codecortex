@@ -59,12 +59,22 @@
 
 mod cli_indexing;
 mod commands;
+mod output;
+mod scope;
 mod setup_wizard;
+
+use output::{OutputFormat, print_formatted};
+use scope::{
+    ProjectScope, default_project_scope_root, effective_search_repo_scope,
+    filter_repository_stats_to_scope, merge_filters_with_scope, navigation_scope,
+    resolve_project_scope,
+};
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{Shell, generate};
+use cortex_a2a::{A2aHub, SpawnSessionRequest, services::build_structured_a2a_prompt};
 #[cfg(feature = "rich-formats")]
-use comfy_table::{Cell, Color, ContentArrangement, Table, presets::UTF8_FULL};
+// comfy_table imports moved to output.rs (used only by table formatting)
 use cortex_analyzer::{
     AnalyzePathFilters, Analyzer, ApiSurfaceComparison, CodeSmell, CrossProjectAnalyzer,
     NavigationEngine, ProjectAnalysisContext, RefactoringEngine, RefactoringRecommendation,
@@ -75,6 +85,7 @@ use cortex_analyzer::{
     detect_inappropriate_intimacy_with_context, detect_shotgun_surgery,
     detect_shotgun_surgery_with_context,
 };
+use cortex_core::ProjectProfile;
 use cortex_core::{CortexConfig, FileChangeType, FileDiff, GitOperations, SearchKind};
 use cortex_graph::{BundleStore, CrossProjectQueryBuilder, GraphClient, is_branch_index_current};
 use cortex_indexer::{IndexChangePlan, Indexer};
@@ -98,20 +109,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing_subscriber::EnvFilter;
-
-/// Output format for CLI commands
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
-enum OutputFormat {
-    /// JSON output (default)
-    #[default]
-    Json,
-    /// Pretty JSON with indentation
-    JsonPretty,
-    /// YAML output
-    Yaml,
-    /// Table format for tabular data
-    Table,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum IndexModeArg {
@@ -491,6 +488,25 @@ enum McpCommand {
         #[arg(long)]
         metadata: bool,
     },
+    /// Generate ready-to-use MCP config (and optional A2A subagent wiring) for popular editors/CLIs.
+    Config {
+        /// Target editor/CLI (cursor, zed, hermes, codex, claude, gemini, grok)
+        #[arg(long = "for", value_name = "EDITOR")]
+        for_editor: String,
+        /// Also emit A2A subagent orchestration config (spawn, blackboard, roles).
+        #[arg(long)]
+        with_a2a: bool,
+        /// Output format for the generated config
+        #[arg(long = "output-format", value_enum, default_value_t = ConfigFormat::Json)]
+        output_format: ConfigFormat,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum ConfigFormat {
+    Json,
+    Toml,
+    Text,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1097,23 +1113,26 @@ async fn main() -> anyhow::Result<()> {
             verbose,
             reset,
         } => run_savings(json, verbose, reset, format)?,
-        Commands::Workspace { command } => run_workspace_command(*command, format)?,
+        Commands::Workspace { command } => run_workspace_command(*command, format).await?,
     }
     Ok(())
 }
 
-fn run_workspace_command(command: WorkspaceCommand, format: OutputFormat) -> anyhow::Result<()> {
+async fn run_workspace_command(
+    command: WorkspaceCommand,
+    format: OutputFormat,
+) -> anyhow::Result<()> {
     match command {
         WorkspaceCommand::Bootstrap {
             path,
             pack,
             overwrite,
             watch,
-        } => run_workspace_bootstrap(path, pack, overwrite, watch, format),
+        } => run_workspace_bootstrap(path, pack, overwrite, watch, format).await,
     }
 }
 
-fn run_workspace_bootstrap(
+async fn run_workspace_bootstrap(
     path: Option<PathBuf>,
     pack: Option<PathBuf>,
     overwrite: bool,
@@ -1131,15 +1150,250 @@ fn run_workspace_bootstrap(
         })?,
     };
 
+    // Fetch real ProjectProfile
+    let mut project_profile: Option<cortex_core::ProjectProfile> = None;
+    let mut config = CortexConfig::load()?;
+    if let Ok(client) = cortex_graph::GraphClient::connect(&config).await {
+        if let Ok(p) = cortex_analyzer::Analyzer::new(client)
+            .project_profile(&repo_path.display().to_string())
+            .await
+        {
+            project_profile = Some(p);
+        }
+    }
+
     let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &pack_root);
     opts.overwrite = overwrite;
     opts.non_interactive = overwrite;
+    opts.profile = project_profile.clone();
+    opts.targets = Some(vec!["cursor".to_string(), "grok".to_string()]);
     let result = install_agent_pack(opts).map_err(|e| anyhow::anyhow!(e))?;
 
     let mut out = serde_json::json!({
         "agent_pack": result,
         "watch": null
     });
+
+    // Populate .ai-sync.toml from profile
+    // The shared recommended_activation auto-discovers catalogs (workspace/pack/share + by_language/by_task)
+    // when passed None, for consistent tech-stack-driven skills/agents.
+    if let Some(p) = &project_profile {
+        let manifest_path = repo_path.join(".ai-sync.toml");
+        let should_write = !manifest_path.exists() || overwrite;
+        if should_write {
+            let primary = p
+                .primary_language
+                .clone()
+                .unwrap_or_else(|| "rust".to_string());
+            let struct_v = if p.structure.is_empty() {
+                "monorepo".to_string()
+            } else {
+                p.structure.clone()
+            };
+            let activation = cortex_mcp::agent_pack::recommended_activation(p, None);
+            let skills = activation.skills;
+            let agents = activation.agents;
+
+            let content = format!(
+                r#"project_name = "autoconfig-{}"
+
+[project_profile]
+enabled = true
+description = "Auto-populated from CodeCortex index profile (primary {})"
+structure = ["{}"]
+tasks = ["code-intelligence", "autoconfig", "patch-planning"]
+language_hints = ["{}"]
+
+[activation]
+mcp_servers = [{}]
+skills = [{}]
+agents = [{}]
+
+[targets]
+cursor = true
+grok = true
+cli = true
+"#,
+                repo_path
+                    .display()
+                    .to_string()
+                    .replace(['/', '\\', ':'], "-"),
+                primary,
+                struct_v,
+                primary,
+                activation
+                    .mcp_servers
+                    .iter()
+                    .map(|s| format!("\"{}\"", s))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                skills
+                    .iter()
+                    .map(|s| format!("\"{}\"", s))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                agents
+                    .iter()
+                    .map(|a| format!("\"{}\"", a))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            if std::fs::write(&manifest_path, content).is_ok() {
+                out["created"] = serde_json::json!([".ai-sync.toml"]);
+            }
+        }
+    }
+
+    // Richer catalog loading for CLI output (pack, servers, share, workspace indexes, profile filter)
+    let mut catalogs = serde_json::json!({});
+    let mut cat_candidates: Vec<String> = vec![
+        "workspace/mcp/index.json".into(),
+        "workspace/skills/index.json".into(),
+        "workspace/agents/index.json".into(),
+        "../workspace/mcp/index.json".into(),
+    ];
+    if let Some(pr) = resolve_agent_pack(&repo_path, None) {
+        let pstr = pr.to_string_lossy().to_string();
+        cat_candidates.push(format!("{}/../../workspace/mcp/index.json", pstr));
+        cat_candidates.push(format!("{}/../workspace/mcp/index.json", pstr));
+        cat_candidates.push(format!(
+            "{}/mcp/index.json",
+            pstr.replace("plugin/codecortex", "share/codecortex-agent-pack")
+        ));
+    }
+    for (i, c) in cat_candidates.iter().enumerate() {
+        if let Ok(s) = std::fs::read_to_string(c) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                let key = match i % 3 {
+                    0 => "mcp",
+                    1 => "skills",
+                    _ => "agents",
+                };
+                catalogs[key] = v;
+            }
+        }
+    }
+    if let Ok(raw) = std::fs::read_to_string("mcp/servers.toml") {
+        let svs: Vec<String> = raw
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(20)
+            .map(|s| s.trim().to_string())
+            .collect();
+        catalogs["servers_toml"] = serde_json::to_value(svs).unwrap_or_default();
+    }
+    let mut relevant_catalogs = serde_json::json!({});
+    if let Some(p) = &project_profile {
+        if let Some(primary) = &p.primary_language {
+            for (cat_name, cat_val) in catalogs.as_object().unwrap_or(&serde_json::Map::new()) {
+                if let Some(by_lang) = cat_val.get("by_language").and_then(|b| b.get(primary)) {
+                    relevant_catalogs[cat_name]["by_language_match"] = by_lang.clone();
+                }
+                if let Some(by_task) = cat_val.get("by_task") {
+                    let mut matches = vec![];
+                    for sig in &p.signals {
+                        if let Some(items) = by_task.get(sig) {
+                            matches.push((sig.clone(), items.clone()));
+                        }
+                    }
+                    if !matches.is_empty() {
+                        relevant_catalogs[cat_name]["by_task_matches"] =
+                            serde_json::to_value(matches).unwrap_or_default();
+                    }
+                }
+            }
+        }
+    }
+    if relevant_catalogs.as_object().map_or(true, |m| m.is_empty()) {
+        relevant_catalogs = catalogs.clone();
+    }
+
+    // Full A2A spawn from CLI
+    let mut a2a_result = serde_json::json!({"note": "A2A not enabled or no profile"});
+    if config.a2a.enabled {
+        if let Some(p) = &project_profile {
+            let payload = serde_json::json!({
+                "project_profile": p,
+                "catalogs": relevant_catalogs,
+            })
+            .to_string();
+            let structured_task = build_structured_a2a_prompt(
+                &format!(
+                    "CLI-AUTOCFG-{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                ),
+                "autoconfig-planner",
+                &[
+                    "ANALYZE profile + catalogs",
+                    "RECOMMEND activation/guidance from indexes",
+                    "OUTPUT activation + patches",
+                ],
+                &["USE exact catalog names", "JSON per schema"],
+                r#"type object with activation, rationale, suggested_files, guidance_updates"#,
+                &payload,
+            );
+            let hub = A2aHub::new(config.a2a.clone());
+            let spawn = SpawnSessionRequest {
+                task: structured_task,
+                workflow: "patch_plan".to_string(),
+                roles: vec![],
+                include_paths: vec![repo_path.display().to_string()],
+                exclude_paths: vec![],
+                exclude_globs: vec![],
+                target_symbol: None,
+                source_branch: None,
+                target_branch: None,
+                mode: None,
+                return_immediately: false,
+                wait_for_completion: true,
+                budget_tokens: 4000,
+            };
+            match hub.spawn_session_async(spawn).await {
+                Ok(resp) => {
+                    a2a_result = serde_json::json!({
+                        "task_id": resp.task_id,
+                        "status": resp.status,
+                        "result": resp.result,
+                        "freshness": resp.freshness,
+                        "suggested_next_tools": resp.suggested_next_tools,
+                        "rationale": resp.rationale,
+                        "artifact_count": resp.artifact_count,
+                    });
+                }
+                Err(e) => {
+                    a2a_result = serde_json::json!({"error": e.to_string()});
+                }
+            }
+        }
+    } else {
+        a2a_result["note"] = "Enable [a2a] in ~/.cortex/config.toml for full spawn".into();
+    }
+
+    // Surface profile + richer catalogs + full A2A result in output
+    let mut cli_profile = serde_json::json!({});
+    if let Some(p) = &project_profile {
+        cli_profile = serde_json::json!({
+            "primary_language": p.primary_language,
+            "structure": p.structure,
+            "signals": p.signals,
+            "top_modules": p.top_modules,
+            "recommended_guidance": {
+                "cursor": ".cursor/rules/codecortex-project.mdc",
+                "grok": ".grok/project-guidance.md"
+            },
+            "catalogs": relevant_catalogs,
+            "a2a_autoconfig": a2a_result
+        });
+    } else {
+        cli_profile = serde_json::json!({"note": "Index not available or graph not connected. Run `cortex index` then retry for full profile-driven autoconfig + A2A spawn.", "catalogs": relevant_catalogs});
+        if repo_path.join("Cargo.toml").exists() {
+            cli_profile["detected"] = "rust (from Cargo.toml)".into();
+        }
+    }
+    out["profile_autoconfig"] = cli_profile;
 
     if watch {
         let watch_path = repo_path.display().to_string();
@@ -1301,8 +1555,252 @@ async fn run_mcp(
                 }
             }
         }
+        McpCommand::Config {
+            for_editor,
+            with_a2a,
+            output_format,
+        } => {
+            let editor = for_editor.to_lowercase().replace([' ', '-'], "");
+            // Fetch profile for richer config if graph available (increase effectiveness)
+            let profile = {
+                let mut p = None;
+                if let Ok(client) = cortex_graph::GraphClient::connect(config).await {
+                    if let Ok(pp) = cortex_analyzer::Analyzer::new(client)
+                        .project_profile(".")
+                        .await
+                    {
+                        p = Some(pp);
+                    }
+                }
+                p
+            };
+            // Richer catalogs for A2A integration in config
+            let mut catalogs = serde_json::json!({});
+            let cat_cands = [
+                "workspace/mcp/index.json",
+                "workspace/skills/index.json",
+                "workspace/agents/index.json",
+                "mcp/servers.toml",
+            ];
+            for c in &cat_cands {
+                if let Ok(s) = std::fs::read_to_string(c) {
+                    if c.ends_with(".json") {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                            let key = if c.contains("mcp") {
+                                "mcp"
+                            } else if c.contains("skills") {
+                                "skills"
+                            } else {
+                                "agents"
+                            };
+                            catalogs[key] = v;
+                        }
+                    } else {
+                        catalogs["servers_toml"] =
+                            serde_json::to_value(s.lines().take(10).collect::<Vec<_>>())
+                                .unwrap_or_default();
+                    }
+                }
+            }
+            let mut relevant = serde_json::json!({});
+            if let Some(pp) = &profile {
+                if let Some(pl) = &pp.primary_language {
+                    for (k, v) in catalogs.as_object().unwrap_or(&serde_json::Map::new()) {
+                        if let Some(by) = v.get("by_language").and_then(|b| b.get(pl)) {
+                            relevant[k]["by_language"] = by.clone();
+                        }
+                    }
+                }
+            }
+            let snippet = generate_editor_mcp_config(&editor, with_a2a, &profile, &relevant);
+            match output_format {
+                ConfigFormat::Json => println!("{}", serde_json::to_string_pretty(&snippet)?),
+                ConfigFormat::Toml => {
+                    // Simple TOML-ish output for common cases
+                    if let Some(obj) = snippet.as_object() {
+                        for (k, v) in obj {
+                            println!("{k} = {}", serde_json::to_string(v)?);
+                        }
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&snippet)?);
+                    }
+                }
+                ConfigFormat::Text => {
+                    println!("# {} MCP config (with A2A={})", editor, with_a2a);
+                    println!("{}", serde_json::to_string_pretty(&snippet)?);
+                    if with_a2a {
+                        println!("\n# Add to ~/.cortex/config.toml for A2A subagents:");
+                        println!("[a2a]\nenabled = true\n[mcp.tools]\na2a_spawn_session = true");
+                    }
+                    // Enhanced: profile + A2A + catalog driven autoconfig
+                    println!("\n# For index-aware agents/skills/hooks guidance:");
+                    println!("#   cortex mcp tools --metadata");
+                    println!("#   get_project_profile first (uses current index)");
+                    println!(
+                        "#   then: cortex workspace bootstrap (full A2A spawn + manifest patch from result + catalogs)"
+                    );
+                    println!(
+                        "#   or MCP: manage_codecortex(action=bootstrap, install_agent_pack=true)"
+                    );
+                    println!(
+                        "#   Profile-aware guidance: .cursor/rules/codecortex-project.mdc + .grok/project-guidance.md"
+                    );
+                    if let Some(p) = &profile {
+                        println!(
+                            "#   Detected profile: primary={:?} signals={:?}",
+                            p.primary_language, p.signals
+                        );
+                    }
+                    if !relevant
+                        .as_object()
+                        .unwrap_or(&serde_json::Map::new())
+                        .is_empty()
+                    {
+                        println!("#   Catalogs used for A2A autoconfig recommendations");
+                    }
+                    // A2A automation integration: print profile-specific structured prompt for effectiveness
+                    if let Some(p) = &profile {
+                        let payload =
+                            serde_json::json!({"project_profile": p, "catalogs": relevant})
+                                .to_string();
+                        let prompt = build_structured_a2a_prompt(
+                            "MCP-CONFIG-A2A",
+                            "autoconfig-planner",
+                            &["ANALYZE profile + catalogs", "RECOMMEND from indexes"],
+                            &["EXACT names only"],
+                            r#"type object with activation, rationale"#,
+                            &payload,
+                        );
+                        println!("\n# Profile-driven A2A prompt for autoconfig (copy to spawn):");
+                        println!("# {}", &prompt[..prompt.len().min(200)]);
+                    }
+                }
+            }
+        }
     }
     Ok(())
+}
+
+fn generate_editor_mcp_config(
+    editor: &str,
+    with_a2a: bool,
+    profile: &Option<cortex_core::ProjectProfile>,
+    catalogs: &serde_json::Value,
+) -> serde_json::Value {
+    let mut base = match editor {
+        "cursor" | "claude" => serde_json::json!({
+            "mcpServers": {
+                "codecortex": {
+                    "command": "cortex",
+                    "args": ["mcp", "start"]
+                }
+            }
+        }),
+        "zed" => serde_json::json!({
+            "context_servers": {
+                "codecortex": {
+                    "source": "custom",
+                    "command": "cortex",
+                    "args": ["mcp", "start"],
+                    "env": {}
+                }
+            }
+        }),
+        "codex" => serde_json::json!({
+            "mcpServers": {
+                "codecortex": { "command": "cortex", "args": ["mcp", "start"] }
+            }
+        }),
+        "hermes" | "gemini" => serde_json::json!({
+            "mcpServers": {
+                "codecortex": { "command": "cortex", "args": ["mcp", "start"] }
+            }
+        }),
+        "grok" | "grokcli" | "grokbuild" => serde_json::json!({
+            "mcpServers": {
+                "codecortex": { "command": "cortex", "args": ["mcp", "start"] }
+            }
+        }),
+        _ => {
+            serde_json::json!({ "note": format!("Unknown editor '{}'. Using generic stdio MCP config.", editor),
+                     "mcpServers": { "codecortex": { "command": "cortex", "args": ["mcp", "start"] } } })
+        }
+    };
+
+    if let Some(p) = profile {
+        // Enrich base with profile for autoconfig awareness
+        if let Some(obj) = base.as_object_mut() {
+            obj.insert("profile_hint".to_string(), serde_json::json!({
+                "primary": p.primary_language,
+                "signals": p.signals,
+                "note": "Use get_project_profile + cortex workspace bootstrap for profile-driven autoconfig"
+            }));
+        }
+    }
+
+    if !with_a2a {
+        return base;
+    }
+
+    // Rich host-specific A2A + prompt guidance, profile-aware, catalog integrated, autoconfig
+    let profile_info = if let Some(p) = profile {
+        format!(
+            " Current project profile: primary={:?}, signals={:?}. Use get_project_profile first. Run 'cortex workspace bootstrap' for profile-driven .ai-sync.toml + guidance + A2A.",
+            p.primary_language, p.signals
+        )
+    } else {
+        "".to_string()
+    };
+    let catalog_note = if !catalogs
+        .as_object()
+        .unwrap_or(&serde_json::Map::new())
+        .is_empty()
+    {
+        " Catalogs loaded for autoconfig (by_language/by_task from workspace, pack, servers.toml)."
+    } else {
+        ""
+    };
+    let guidance = match editor {
+        "cursor" | "claude" => {
+            format!("Enable [a2a] + mcp.tools.a2a_spawn_session. Delegations use structured M2M contract (auto via builder in hub; rationale in artifacts). Use cortex_a2a_spawn_session + poll. See docs/A2A.md + codecortex-a2a.mdc. Profile-aware autoconfig: bootstrap first for manifest/guidance.{}{}", profile_info, catalog_note)
+        }
+        "zed" => {
+            format!("context_servers set. Add A2A orchestration to Zed instructions. Spawn via MCP then use suggested_next_tools. Use prompt-engineering skill for Gemini/Qwen-style instructions. Profile-aware: use get_project_profile + bootstrap.{}{}", profile_info, catalog_note)
+        }
+        "codex" | "hermes" => {
+            format!("MCP stdio. Inject codecortex_a2a_* prompts or model-specific system from codecortex_generate_model_prompt (gpt-5.5 / kimi). Enable A2A in config and prefer spawn for reviews. Use profile-driven bootstrap for autoconfig.{}{}", profile_info, catalog_note)
+        }
+        "grok" | "grokcli" | "grokbuild" => {
+            format!("MCP via mcpServers (usually ~/.grok/settings.json or .grok/settings.json or auto-discovered by Grok Build). Grok auto-imports AGENTS.md, plugins, hooks, skills from project. Use cortex mcp config --for grok --with-a2a and run plugin/codecortex/grok/install.sh for full pack. Profile autoconfig: bootstrap writes .grok/project-guidance.md + spawns A2A.{}{}", profile_info, catalog_note)
+        }
+        _ => {
+            "Enable A2A subagents in ~/.cortex/config.toml: [a2a] enabled=true ; [mcp.tools] a2a_spawn_session=true. Use cortex_a2a_spawn_session for consensus_review / patch_plan etc. See docs/A2A.md, plugin agents, and run `codecortex_generate_model_prompt` for host+model variants (fable 5 / opus 4.8 / gpt 5.5 / kimi 2.7 / glm 5.2 / gemini 3.1 pro / qwen 3.7).".to_string()
+        }
+    };
+
+    // Add autoconfig and A2A integration to output for effectiveness
+    let mut out = serde_json::json!({
+        "mcp": base,
+        "a2a_guidance": guidance,
+        "prompt_skill": "Use docs/skills/codecortex-prompt-engineering or codecortex_generate_model_prompt MCP prompt for SOTA agent/plan prompts per model.",
+        "next_steps": [
+            "cortex doctor   # check Editor/A2A readiness",
+            "cortex mcp config --for <host> --with-a2a",
+            "cortex setup   # wizard for full merge + A2A",
+            "cortex workspace bootstrap  # profile-driven autoconfig + full A2A spawn with catalogs"
+        ]
+    });
+    if let Some(p) = profile {
+        out["profile"] = serde_json::json!(p);
+    }
+    if !catalogs
+        .as_object()
+        .unwrap_or(&serde_json::Map::new())
+        .is_empty()
+    {
+        out["catalogs_for_autoconfig"] = catalogs.clone();
+    }
+    out
 }
 
 fn daemon_queue_bypass_enabled() -> bool {
@@ -1786,143 +2284,8 @@ fn normalize_scope_path_str(value: &str) -> String {
         .to_string()
 }
 
-#[derive(Debug, Clone)]
-enum ProjectScope {
-    SingleProject {
-        repository_path: String,
-        branch: Option<String>,
-    },
-    AllProjects {
-        repository_filter: Option<Vec<String>>,
-    },
-    ExplicitProject {
-        repository_path: String,
-        branch: Option<String>,
-    },
-}
-
-fn resolve_project_scope(cli: &Cli) -> ProjectScope {
-    if cli.all_projects {
-        return ProjectScope::AllProjects {
-            repository_filter: None,
-        };
-    }
-
-    if let Some(project_path) = &cli.project {
-        let repository_path = cli_indexing::graph_repository_scope(project_path);
-        let branch = cli_indexing::resolve_git_context(project_path).map(|(_, b, _)| b);
-        return ProjectScope::ExplicitProject {
-            repository_path,
-            branch,
-        };
-    }
-
-    let registry = cortex_watcher::ProjectRegistry::new();
-    if let Some(project) = registry.get_current_project() {
-        return ProjectScope::SingleProject {
-            repository_path: cli_indexing::graph_repository_scope(&project.path),
-            branch: Some(project.branch),
-        };
-    }
-
-    let cwd = std::env::current_dir().unwrap_or_default();
-    if let Some(git_root) = cli_indexing::find_git_repository_root(&cwd)
-        && registry.get_project(&git_root).is_some()
-    {
-        let branch = cli_indexing::resolve_git_context(&git_root).map(|(_, b, _)| b);
-        return ProjectScope::SingleProject {
-            repository_path: cli_indexing::graph_repository_scope(&git_root),
-            branch,
-        };
-    }
-
-    ProjectScope::AllProjects {
-        repository_filter: None,
-    }
-}
-
-fn navigation_scope(scope: &ProjectScope) -> anyhow::Result<(String, Option<String>)> {
-    match scope {
-        ProjectScope::SingleProject {
-            repository_path,
-            branch,
-        }
-        | ProjectScope::ExplicitProject {
-            repository_path,
-            branch,
-        } => Ok((repository_path.clone(), branch.clone())),
-        ProjectScope::AllProjects { .. } => anyhow::bail!(
-            "navigation commands require a single project scope; use --project <path>"
-        ),
-    }
-}
-
-fn default_project_scope_root() -> Option<PathBuf> {
-    let registry = cortex_watcher::ProjectRegistry::new();
-    if let Some(project) = registry.get_current_project() {
-        return Some(project.path);
-    }
-
-    let cwd = std::env::current_dir().ok()?;
-    cli_indexing::find_git_repository_root(&cwd).or(Some(cwd))
-}
-
-fn merge_filters_with_scope(
-    mut filters: AnalyzePathFilters,
-    scope: &ProjectScope,
-) -> AnalyzePathFilters {
-    let scope_path = match scope {
-        ProjectScope::SingleProject {
-            repository_path, ..
-        }
-        | ProjectScope::ExplicitProject {
-            repository_path, ..
-        } => repository_path.clone(),
-        ProjectScope::AllProjects { .. } => return filters,
-    };
-    if scope_path.is_empty() {
-        return filters;
-    }
-    let has_scope = filters
-        .include_paths
-        .iter()
-        .any(|p| normalize_scope_path_str(p.as_str()) == scope_path);
-    if !has_scope {
-        filters.include_paths.push(scope_path);
-    }
-    filters
-}
-
-fn default_project_scope_root_str() -> Option<String> {
-    default_project_scope_root().map(|p| normalize_scope_path_str(p.to_string_lossy().as_ref()))
-}
-
-fn effective_search_repo_scope(repo: Option<&str>, scope: &ProjectScope) -> Option<String> {
-    repo.map(std::borrow::ToOwned::to_owned)
-        .or_else(|| match scope {
-            ProjectScope::SingleProject {
-                repository_path, ..
-            }
-            | ProjectScope::ExplicitProject {
-                repository_path, ..
-            } => Some(repository_path.clone()),
-            ProjectScope::AllProjects { .. } => None,
-        })
-}
-
-fn filter_repository_stats_to_scope(rows: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
-    let Some(scope) = default_project_scope_root_str() else {
-        return rows;
-    };
-    rows.into_iter()
-        .filter(|row| {
-            row.get("repository")
-                .and_then(|v| v.as_str())
-                .map(|repo| normalize_scope_path_str(repo) == scope)
-                .unwrap_or(false)
-        })
-        .collect()
-}
+// Scope logic moved to scope.rs (extracted per code-review recommendations to centralize
+// project resolution and filter merging, reducing duplication in the main god file).
 
 fn print_cross_project_results(
     format: OutputFormat,
@@ -2546,44 +2909,43 @@ async fn run_analyze_review(
         Some(max_findings)
     };
 
-    let (base_ref, head_ref, files, local_repo_path) = if gitlab_project.is_some()
-        || mr_iid.is_some()
-    {
-        #[cfg(not(feature = "gitlab"))]
-        {
-            anyhow::bail!(
-                "GitLab review requires the `gitlab` feature (enabled by default via `full`)"
-            );
-        }
-        #[cfg(feature = "gitlab")]
-        {
-            let project = gitlab_project.ok_or_else(|| {
-                anyhow::anyhow!("--gitlab-project is required in GitLab review mode")
-            })?;
-            let iid =
-                mr_iid.ok_or_else(|| anyhow::anyhow!("--mr-iid is required in GitLab review mode"))?;
-            let token = gitlab_token
-                .map(str::to_string)
-                .or_else(|| std::env::var("GITLAB_TOKEN").ok())
-                .ok_or_else(|| anyhow::anyhow!("--gitlab-token or GITLAB_TOKEN is required"))?;
-            let (base_ref, head_ref, files) =
-                load_gitlab_review_inputs(api_base, &token, project, iid, filters).await?;
-            (base_ref, head_ref, files, None)
-        }
-    } else {
-        let repo_input_path = resolve_analysis_repo_path(path)?;
-        let repo_path =
-            cli_indexing::find_git_repository_root(&repo_input_path).unwrap_or(repo_input_path);
-        let local_base = base.unwrap_or("main");
-        let local_head = head.unwrap_or("HEAD");
-        let files = load_local_review_inputs(&repo_path, local_base, local_head, filters)?;
-        (
-            Some(local_base.to_string()),
-            Some(local_head.to_string()),
-            files,
-            Some(repo_path.display().to_string()),
-        )
-    };
+    let (base_ref, head_ref, files, local_repo_path) =
+        if gitlab_project.is_some() || mr_iid.is_some() {
+            #[cfg(not(feature = "gitlab"))]
+            {
+                anyhow::bail!(
+                    "GitLab review requires the `gitlab` feature (enabled by default via `full`)"
+                );
+            }
+            #[cfg(feature = "gitlab")]
+            {
+                let project = gitlab_project.ok_or_else(|| {
+                    anyhow::anyhow!("--gitlab-project is required in GitLab review mode")
+                })?;
+                let iid = mr_iid
+                    .ok_or_else(|| anyhow::anyhow!("--mr-iid is required in GitLab review mode"))?;
+                let token = gitlab_token
+                    .map(str::to_string)
+                    .or_else(|| std::env::var("GITLAB_TOKEN").ok())
+                    .ok_or_else(|| anyhow::anyhow!("--gitlab-token or GITLAB_TOKEN is required"))?;
+                let (base_ref, head_ref, files) =
+                    load_gitlab_review_inputs(api_base, &token, project, iid, filters).await?;
+                (base_ref, head_ref, files, None)
+            }
+        } else {
+            let repo_input_path = resolve_analysis_repo_path(path)?;
+            let repo_path =
+                cli_indexing::find_git_repository_root(&repo_input_path).unwrap_or(repo_input_path);
+            let local_base = base.unwrap_or("main");
+            let local_head = head.unwrap_or("HEAD");
+            let files = load_local_review_inputs(&repo_path, local_base, local_head, filters)?;
+            (
+                Some(local_base.to_string()),
+                Some(local_head.to_string()),
+                files,
+                Some(repo_path.display().to_string()),
+            )
+        };
 
     let nav_branch = base_ref.clone();
     let review_input = ReviewInput {
@@ -4580,130 +4942,8 @@ fn print_interactive_results(results: &[serde_json::Value]) {
     }
 }
 
-fn print_formatted(format: OutputFormat, value: &serde_json::Value) -> anyhow::Result<()> {
-    match format {
-        OutputFormat::Json => {
-            println!("{}", serde_json::to_string(value)?);
-        }
-        OutputFormat::JsonPretty => {
-            println!("{}", serde_json::to_string_pretty(value)?);
-        }
-        OutputFormat::Yaml => {
-            #[cfg(feature = "rich-formats")]
-            println!("{}", serde_yml::to_string(value)?);
-            #[cfg(not(feature = "rich-formats"))]
-            anyhow::bail!(
-                "YAML output requires the `rich-formats` feature (enabled by default via `full`)"
-            );
-        }
-        OutputFormat::Table => {
-            #[cfg(feature = "rich-formats")]
-            print_as_table(value)?;
-            #[cfg(not(feature = "rich-formats"))]
-            anyhow::bail!(
-                "table output requires the `rich-formats` feature (enabled by default via `full`)"
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Try to print JSON value as a table. Falls back to pretty JSON if not tabular.
-#[cfg(feature = "rich-formats")]
-fn print_as_table(value: &serde_json::Value) -> anyhow::Result<()> {
-    match value {
-        serde_json::Value::Array(items) if !items.is_empty() => {
-            // Try to print array of objects as table
-            if let Some(first) = items.first()
-                && let serde_json::Value::Object(_) = first
-            {
-                print_objects_as_table(items)?;
-                return Ok(());
-            }
-            // Fallback for non-object arrays
-            println!("{}", serde_json::to_string_pretty(value)?);
-        }
-        serde_json::Value::Object(map) => {
-            // Single object - print as key-value table
-            let mut table = Table::new();
-            table.load_preset(UTF8_FULL);
-            table.set_content_arrangement(ContentArrangement::Dynamic);
-            table.set_header(vec![
-                Cell::new("Key").fg(Color::Cyan),
-                Cell::new("Value").fg(Color::Green),
-            ]);
-            for (k, v) in map {
-                let value_str = match v {
-                    serde_json::Value::String(s) => s.clone(),
-                    serde_json::Value::Number(n) => n.to_string(),
-                    serde_json::Value::Bool(b) => b.to_string(),
-                    serde_json::Value::Null => "null".to_string(),
-                    _ => serde_json::to_string_pretty(v).unwrap_or_default(),
-                };
-                table.add_row(vec![k, &value_str]);
-            }
-            println!("{table}");
-        }
-        _ => {
-            // Fallback to pretty JSON
-            println!("{}", serde_json::to_string_pretty(value)?);
-        }
-    }
-    Ok(())
-}
-
-/// Print an array of objects as a table
-#[cfg(feature = "rich-formats")]
-fn print_objects_as_table(items: &[serde_json::Value]) -> anyhow::Result<()> {
-    let mut table = Table::new();
-    table.load_preset(UTF8_FULL);
-    table.set_content_arrangement(ContentArrangement::Dynamic);
-
-    // Collect all unique keys from all objects
-    let mut headers: Vec<&str> = Vec::new();
-    for item in items {
-        if let serde_json::Value::Object(map) = item {
-            for key in map.keys() {
-                if !headers.contains(&key.as_str()) {
-                    headers.push(key);
-                }
-            }
-        }
-    }
-
-    // Set headers with styling
-    let header_cells: Vec<Cell> = headers
-        .iter()
-        .map(|h| Cell::new(*h).fg(Color::Cyan))
-        .collect();
-    table.set_header(header_cells);
-
-    // Add rows
-    for item in items {
-        if let serde_json::Value::Object(map) = item {
-            let row: Vec<String> = headers
-                .iter()
-                .map(|h| {
-                    map.get(*h)
-                        .map(|v| match v {
-                            serde_json::Value::String(s) => s.clone(),
-                            serde_json::Value::Number(n) => n.to_string(),
-                            serde_json::Value::Bool(b) => b.to_string(),
-                            serde_json::Value::Null => "null".to_string(),
-                            serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-                                serde_json::to_string(v).unwrap_or_default()
-                            }
-                        })
-                        .unwrap_or_default()
-                })
-                .collect();
-            table.add_row(row);
-        }
-    }
-
-    println!("{table}");
-    Ok(())
-}
+// Output formatting moved to output.rs (pure, extracted per strict review).
+// See output.rs for print_formatted, OutputFormat, and table helpers.
 
 fn init_logging(verbose: u8) -> anyhow::Result<()> {
     let level = match verbose {

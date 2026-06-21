@@ -26,12 +26,27 @@ pub fn graph_repository_path_for_index(scan_path: &Path, override_path: Option<&
     canonical_display_path(scan_path)
 }
 
+/// Lossy canonical `PathBuf` (falls back to the input on error).
+/// Single source of truth for lossy canonicalization used for keys, walks, and display.
+pub(crate) fn canonicalize_lossy(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Lossy canonical path string for stable FalkorDB `repository_path` / branch-index keys.
 pub fn canonical_display_path(path: &Path) -> String {
-    path.canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        .display()
-        .to_string()
+    canonicalize_lossy(path).display().to_string()
+}
+
+/// Normalize a root (file -> parent; else the path) with lossy canonicalization.
+/// Exact original semantics preserved for nonexistent paths (fallback to raw input on error).
+pub(crate) fn normalize_root(path: &Path) -> PathBuf {
+    if path.is_file() {
+        path.parent()
+            .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+            .unwrap_or_else(|| path.to_path_buf())
+    } else {
+        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    }
 }
 
 #[cfg(test)]

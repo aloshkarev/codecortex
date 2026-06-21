@@ -1,0 +1,19 @@
+[sources]
+allowed_git_hosts = ["github.com", "gitlab.com", "bitbucket.org"]
+allowed_registry_hosts = ["registry.example", "artifacts.example.com"]
+
+[runtime]
+default_timeout_ms = 8000
+max_timeout_ms = 20000
+default_retry_count = 2
+max_retry_count = 5
+
+[merge]
+preserve_user_sections = true
+preserve_unknown_servers = true
+managed_by = "agentsync"
+
+[healthcheck]
+enabled = true
+fail_open = false
+required_servers = ["context7", "docker_mcp", "codecortex"]

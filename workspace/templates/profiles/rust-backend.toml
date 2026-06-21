@@ -1,0 +1,28 @@
+project_name = "rust-backend"
+language_overrides = ["rust"]
+
+[targets]
+cursor = true
+zed = true
+cli = true
+codex = true
+
+[activation]
+mcp_servers = ["context7", "docker_mcp", "codecortex"]
+skills = ["rust-engineer", "code-reviewer"]
+agents = ["rust-code-reviewer", "rust-code-debugger"]
+
+[project_profile]
+enabled = true
+description = "Rust backend service profile with reliability and security focus."
+structure = ["service", "api", "backend"]
+tasks = ["code_review", "debugging", "performance"]
+language_hints = ["rust"]
+
+[memory_bank]
+enabled = true
+path = ".cursor/rules/init_memory_bank.mdc"
+preserve_overrides = true
+
+[provisioning]
+strategy = "hybrid"

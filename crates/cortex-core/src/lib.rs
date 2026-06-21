@@ -117,15 +117,15 @@ pub use ignore::{
 pub use index_scope::{
     canonical_display_path, find_git_repository_root, graph_repository_path_for_index,
 };
-#[cfg(feature = "full")]
-pub use path_scope::AnalyzePathFilters;
 pub use language::Language;
 #[cfg(feature = "full")]
 pub use mcp_config::{McpConfig, McpNetworkConfig, McpProfileKind, McpToolsConfig};
 pub use model::{
     CodeEdge, CodeNode, EdgeKind, EntityKind, FreshnessReport, IndexFreshness, IndexedFile,
-    Repository, SearchKind,
+    ProjectProfile, Repository, SearchKind,
 };
+#[cfg(feature = "full")]
+pub use path_scope::AnalyzePathFilters;
 #[cfg(feature = "full")]
 pub use project::{
     BranchIndexInfo, BranchInfo, GitInfo, ProjectConfig, ProjectRef, ProjectState, ProjectStatus,

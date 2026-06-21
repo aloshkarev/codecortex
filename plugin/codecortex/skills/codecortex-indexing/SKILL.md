@@ -24,7 +24,7 @@ cortex vector-index /path/to/repo   # optional, for semantic/hybrid search
 cortex mcp start
 ```
 
-MCP equivalent preflight: `workspace_setup`, `check_health`, then `index_status` / `vector_index_status`.
+MCP preflight: `check_health` + `index_status` + `get_project_profile` (tech stack signals for autoconfig) then `workspace_setup` or `manage_codecortex(bootstrap)` (uses shared recommended_activation + catalogs).
 
 ## Core workflow
 

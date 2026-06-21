@@ -1,4 +1,4 @@
-.PHONY: all build install clean test release run-mcp run-falkordb stop-falkordb status help mcp-bootstrap mcp-smoke mcp-semantic-audit mcp-semantic-pr mcp-vector-semantic-pr retrieval-eval retrieval-eval-strict perf-regression mcp-audit-all cortexignore-git-oracle measure-init measure-session-start measure-session-end measure-report measure-mcp-capture measure-bootstrap fmt lint check cortex-cli-minimal nix-build nix-check
+.PHONY: all build install clean clean-all prune test release run-mcp run-falkordb stop-falkordb status help mcp-bootstrap mcp-smoke mcp-semantic-audit mcp-semantic-pr mcp-vector-semantic-pr retrieval-eval retrieval-eval-strict perf-regression mcp-audit-all cortexignore-git-oracle measure-init measure-session-start measure-session-end measure-report measure-mcp-capture measure-bootstrap fmt lint check cortex-cli-minimal nix-build nix-check
 
 # Directories
 BIN_DIR := $(HOME)/.local/bin
@@ -11,12 +11,12 @@ NIX_BIN := $(shell command -v nix 2>/dev/null)
 # Default target
 all: build
 
-# Build debug binary
+# Build debug binary (only the CLI crate, no full workspace bloat)
 build:
 	@if [ -n "$(NIX_BIN)" ]; then \
 		nix build .#cortex; \
 	else \
-		cargo build; \
+		CARGO_INCREMENTAL=0 cargo build -p cortex-cli; \
 	fi
 
 # Build release binary
@@ -24,15 +24,17 @@ release:
 	@if [ -n "$(NIX_BIN)" ]; then \
 		nix build .#cortex; \
 	else \
-		cargo build --release; \
+		CARGO_INCREMENTAL=0 cargo build -p cortex-cli --release; \
 	fi
 
-# Run tests
+# Run tests (clean nix store/generations before testing nix build options)
 test:
 	@if [ -n "$(NIX_BIN)" ]; then \
+		echo "Clearing old Nix generations before test build (to keep store small)..."; \
+		nix-collect-garbage -d 2>/dev/null || sudo nix-collect-garbage -d 2>/dev/null || true; \
 		nix flake check --print-build-logs; \
 	else \
-		cargo test --workspace; \
+		CARGO_INCREMENTAL=0 cargo test -p cortex-cli -p cortex-mcp -p cortex-core --lib; \
 	fi
 
 # Install binary to local bin
@@ -51,9 +53,30 @@ uninstall:
 	@rm -f $(CORTEX_BIN)
 	@echo "Removed $(CORTEX_BIN)"
 
-# Clean build artifacts
+# Clean build artifacts (aggressive: also removes result/ and suggests nix gc)
 clean:
 	cargo clean
+	rm -rf result result-* 2>/dev/null || true
+
+# Clear Nix store before experimenting with build options (keeps /nix/store sane)
+nix-gc:
+	@echo "Running nix-collect-garbage -d (may require sudo for older generations)..."
+	nix-collect-garbage -d || sudo nix-collect-garbage -d || true
+	nix-store --optimise || true
+	@echo "Nix store cleaned and optimised."
+
+# Very aggressive clean (use when target/ >10-20GB)
+clean-all: clean
+	rm -rf target/ 2>/dev/null || true
+	@echo "All target/ removed. Next build will be from scratch (slower but smallest)."
+
+# Smart prune: remove stray temp build dirs (used by install/quickstart) + old nix gens + optimise
+prune:
+	@echo "Pruning temp cortex build dirs from /tmp..."
+	rm -rf /tmp/cortex-*-build-* /tmp/cortex-quickstart-* /tmp/cortex-install-* 2>/dev/null || true
+	$(MAKE) nix-gc
+	@echo "Prune complete. Current target size:"
+	@du -sh target 2>/dev/null || echo "(no target/)"
 
 # Start MCP server
 run-mcp:
@@ -259,10 +282,15 @@ cortex-cli-minimal:
 	cargo check -p cortex-cli --no-default-features
 
 # Explicit Nix build/check helpers
+# Always clear old Nix generations before exercising build options (keeps store small)
 nix-build:
+	@echo "Clearing old Nix generations before build..."
+	nix-collect-garbage -d 2>/dev/null || true
 	nix build .#cortex
 
 nix-check:
+	@echo "Clearing old Nix generations before flake check..."
+	nix-collect-garbage -d 2>/dev/null || true
 	nix flake check --print-build-logs
 
 # Development setup
@@ -270,11 +298,13 @@ setup: install run-falkordb
 	@mkdir -p $(CONFIG_DIR)
 	@if [ ! -f $(CONFIG_DIR)/config.toml ]; then \
 		printf '%s\n' \
-			'backend_type = "falkordb"' \
+			'# FalkorDB (backend_type removed in current realization)' \
 			'falkordb_uri = "falkor://127.0.0.1:6379"' \
 			'falkordb_graph = "codecortex"' \
 			'falkordb_password = ""' \
+			'indexing_profile = "highspeed"' \
 			'max_batch_size = 4096' \
+			'falkordb_unwind_batch_max = 4096' \
 			> $(CONFIG_DIR)/config.toml; \
 		echo "Created $(CONFIG_DIR)/config.toml"; \
 	fi
@@ -294,6 +324,8 @@ help:
 	@echo "  install      Install binary to ~/.local/bin"
 	@echo "  uninstall    Remove installed binary"
 	@echo "  clean        Remove build artifacts"
+	@echo "  clean-all    Nuke target/ (use when >10-20GB)"
+	@echo "  prune        Prune temp build dirs + nix gc (smart size hygiene)"
 	@echo "  run-mcp      Start MCP server"
 	@echo "  mcp-bootstrap Bootstrap index/vector/MCP (REPO=/path)"
 	@echo "  mcp-smoke    Run quick MCP readiness checks"

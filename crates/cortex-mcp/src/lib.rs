@@ -1,6 +1,6 @@
 //! # CodeCortex MCP Server Library
 //!
-//! Model Context Protocol server implementation with 46 production-ready tools.
+//! Model Context Protocol server implementation with 84 production-ready tools.
 //!
 //! ## Overview
 //!
@@ -50,7 +50,7 @@
 //! // Tools are automatically registered and available to MCP clients
 //! let tools = cortex_mcp::tool_names();
 //! assert!(!tools.is_empty());
-//! assert_eq!(tools.len(), 46);
+//! assert_eq!(tools.len(), 84);
 //! ```
 //!
 //! ## Quality Metrics
@@ -98,6 +98,7 @@ pub mod contracts;
 mod flags;
 pub mod handler;
 mod handler_guides;
+mod handlers;
 pub mod host_guard;
 mod impact;
 pub mod intelligence;
@@ -112,6 +113,7 @@ mod metrics;
 mod network_server;
 mod project_tools;
 pub mod quality;
+mod requests;
 mod rerank;
 mod response_buffer;
 mod savings;
@@ -123,7 +125,8 @@ mod tools;
 mod vector_service;
 
 pub use agent_pack::{
-    AgentPackInstallOptions, AgentPackInstallResult, install_agent_pack, resolve_agent_pack,
+    AgentPackInstallOptions, AgentPackInstallResult, RecommendedActivation, install_agent_pack,
+    recommended_activation, resolve_agent_pack,
 };
 pub use audit::{ToolAuditEvent, log_tool_audit};
 pub use cache::{CacheHierarchy, CacheStats, L1Cache, L2Cache};

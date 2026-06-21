@@ -32,4 +32,4 @@ MCP: `check_health`, then `diagnose` if doctor-equivalent checks fail.
 
 - Graph writes batch via configured `max_batch_size` / `falkordb_unwind_batch_max`.
 - Incremental indexing uses Git changed files; deletions trigger full rebuild.
-- See [FALKORDB.md](../../../../docs/FALKORDB.md) and root `README.md` for tuning and profiling.
+- See [FALKORDB.md](../../../FALKORDB.md) and root `README.md` for tuning and profiling.

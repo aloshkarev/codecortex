@@ -1,6 +1,6 @@
 # CodeCortex rules, skills, and agents index
 
-Maps user intent → Cursor rule → skill → subagent → first MCP tool. Keep this table aligned with [agents/README.md](../agents/README.md).
+Maps user intent → Cursor rule → skill → subagent → first MCP tool. Keep this table aligned with [docs/agents/README.md](../agents/README.md).
 
 | User intent | Rule | Skill | Subagent | MCP start |
 | --- | --- | --- | --- | --- |
@@ -42,5 +42,5 @@ Full tool metadata: `codecortex://tools/catalog` or `cortex mcp tools --metadata
 | --- | --- |
 | Rules | `.cursor/rules/codecortex-*.mdc` |
 | Hooks | `docs/cursor/hooks.json` (via `.cursor/hooks.json`) |
-| Skills | `skills/` → `.cursor/skills/` |
-| Agents | `agents/` → `.cursor/agents/` |
+| Skills | `docs/skills/` → `.cursor/skills/` |
+| Agents | `docs/agents/` → `.cursor/agents/` |

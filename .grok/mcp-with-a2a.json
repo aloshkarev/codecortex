@@ -1,0 +1,12 @@
+{
+  "a2a_guidance": "Grok auto-discovers AGENTS.md + .grok/ plugins/hooks/skills/MCP. Enable A2A, use spawn_session. Run grok install from plugin/codecortex/grok/ for import.",
+  "mcpServers": {
+    "codecortex": {
+      "args": [
+        "mcp",
+        "start"
+      ],
+      "command": "cortex"
+    }
+  }
+}

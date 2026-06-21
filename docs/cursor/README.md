@@ -18,12 +18,12 @@ All hooks are **advisory only**: they inject context and suggestions. They never
 
 | Event | Script | Purpose |
 | --- | --- | --- |
-| `sessionStart` | `session-codecortex-context.sh` | Inject discover→act→verify + skill/subagent pointers |
+| `sessionStart` | `session-codecortex-context.sh` | Inject discover→act→verify, profile/tech from .ai-sync (recommended_activation + catalogs), preflights (check_health, index_status, get_patch_context) |
 | `subagentStart` | `subagent-codecortex-inject.sh` | Bind CodeCortex subagents to skills |
-| `preToolUse` | `preflight-before-edit.sh` | Suggest `get_patch_context` for `crates/` edits |
+| `preToolUse` | `preflight-before-edit.sh` | Suggest `get_patch_context` (scoped) for edits; profile context for tech stack |
 | `postToolUse` | `after-task-codecortex.sh` | Suggest subagent for matching Task prompts |
 | `subagentStop` | `subagent-codecortex-followup.sh` | Follow up on blocked freshness |
-| `beforeMCPExecution` | `mcp-codecortex-reminder.sh` | Nudge toward CodeCortex for structure queries |
+| `beforeMCPExecution` | `mcp-codecortex-reminder.sh` | Nudge toward CodeCortex for structure queries, use profile for autoconfig |
 
 ## Debugging
 

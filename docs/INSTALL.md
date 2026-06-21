@@ -84,11 +84,14 @@ docker compose up -d falkordb
 ```bash
 mkdir -p ~/.cortex
 cat > ~/.cortex/config.toml <<'CFG'
-backend_type = "falkordb"
+# FalkorDB (no backend_type key)
 falkordb_uri = "falkor://127.0.0.1:6379"
 falkordb_graph = "codecortex"
 falkordb_password = ""
+indexing_profile = "highspeed"
 max_batch_size = 4096
+falkordb_unwind_batch_max = 4096
+falkordb_write_pool_size = 4
 CFG
 ```
 

@@ -82,6 +82,10 @@ impl ResponseBuffer {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Store `text` when it meets the minimum size threshold. Returns the assigned handle.
     pub fn capture(&mut self, tool: &str, text: &str) -> Option<String> {
         if text.len() < self.min_capture_bytes {

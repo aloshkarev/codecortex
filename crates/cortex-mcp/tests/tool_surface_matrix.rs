@@ -43,6 +43,10 @@ const FULL_SURFACE_PROFILES: &[CoverageProfile] = &[
         kind: CoverageKind::HealthOrMetadata,
     },
     CoverageProfile {
+        tool: "get_project_profile",
+        kind: CoverageKind::HealthOrMetadata,
+    },
+    CoverageProfile {
         tool: "vector_index_repository",
         kind: CoverageKind::RequiresVectorStore,
     },
@@ -88,6 +92,10 @@ const FULL_SURFACE_PROFILES: &[CoverageProfile] = &[
     },
     CoverageProfile {
         tool: "find_dead_code",
+        kind: CoverageKind::RequiresIndexedGraph,
+    },
+    CoverageProfile {
+        tool: "find_clones",
         kind: CoverageKind::RequiresIndexedGraph,
     },
     CoverageProfile {

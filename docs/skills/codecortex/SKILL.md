@@ -56,7 +56,7 @@ If tier is unmet, run indexing per [codecortex-indexing](../codecortex-indexing/
 
 Rules:
 
-- Call `recommend_tools` when unsure which tool fits.
+- Call `recommend_tools` when unsure which tool fits. It now returns complexity_score, m2m_contract_hint, rationale, and A2A structured preference for complex tasks.
 - Do not `resources/read` the full `codecortex://tools/catalog` on every turn; use it for integration setup or when `recommend_tools` is insufficient.
 - Prefer one bounded tool over several expensive ones.
 
@@ -87,7 +87,9 @@ Compact category map: [references/mcp-tool-matrix.md](references/mcp-tool-matrix
 | semantic search (vector only) | `vector_search` | `find_code` | vector index required |
 | context for AI reasoning | `get_context_capsule` | `get_signature`, `get_skeleton` | bounded tokens |
 | pre-edit patch planning | `get_patch_context` | `get_api_contract`, `get_test_context` | before broad file reads |
-| multi-step review / consensus (kernel, PR, deadlock) | `cortex_a2a_spawn_session` | `manage_codecortex` (`spawn_a2a_session`) | requires `[a2a].enabled` in config.toml; one host call |
+| multi-step review / consensus (kernel, PR, deadlock) | `cortex_a2a_spawn_session` | `manage_codecortex` (`spawn_a2a_session`) | requires `[a2a].enabled` in config.toml; one host call. Internal delegations use structured M2M YAML+XML contract (builder, see A2A.md + agents README). Runners parse when present. |
+
+Bootstrap autoconfig uses `get_project_profile` (tech stack signals from analyzer) + `manage_codecortex(bootstrap)` / `workspace_setup` / CLI `cortex workspace bootstrap` to drive manifest via shared `recommended_activation(profile, catalogs)` (auto-loads by_language/by_task/defaults + profile signals), guidance, optional A2A patch. Always precede edits with `get_patch_context` (scoped, budget). Hooks provide profile injection. Respect response `freshness`.
 | changed branch context | `get_delta_context` | `branch_structural_diff`, `get_impact_graph` | review workflows |
 | PR-style review | `pr_review` | `get_delta_context` | diff-aware when available |
 | affected tests | `get_test_context` | `find_tests` | before editing tests |
@@ -207,3 +209,12 @@ Treat smell and refactor output as extension-aware. Coverage: `rs`, `py`, `rb`, 
 - [references/mcp-tool-matrix.md](references/mcp-tool-matrix.md)
 - [references/tool-chains.md](references/tool-chains.md)
 - [references/testing.md](references/testing.md)
+
+## A2A Subagent M2M Contract
+
+When using `cortex_a2a_spawn_session` or direct `TaskDelegation`:
+- Orchestrator MUST call `build_structured_a2a_prompt` (or `codecortex_a2a_structured_prompt`) producing YAML + `<input_payload>` + Procedural English + `output_schema_contract`.
+- 5 principles: Zero Anthropomorphism, Strict Serialization, Programmatic Exceptions (null/FAILED), Stateless task_id, Boundary XML tags.
+- Runners (see cortex-a2a) use `extract_input_payload` + `is_structured_a2a_prompt` when YAML present.
+- Host inspects `rationale`, `confidence`, `suggested_next_tools` + strict JSON in artifacts/FinalResult.
+Full reference + schemas: docs/agents/README.md, docs/A2A.md, `crates/cortex-a2a/src/services.rs`.

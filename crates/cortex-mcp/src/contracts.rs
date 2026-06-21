@@ -571,64 +571,48 @@ pub fn feature_flag_enabled(flag_name: &str, default_value: bool) -> bool {
 }
 
 /// Legacy function: Create a success envelope.
-/// Consider using `EnvelopeBuilder` for more control over metadata.
-/// Serialize the standard success envelope as JSON text (for L1 cache bodies).
-pub fn success_json(
-    data: Value,
-    started_at: Instant,
-    warnings: Vec<String>,
-    partial: bool,
-) -> String {
-    let status = if partial {
-        EnvelopeStatus::Partial
-    } else {
-        EnvelopeStatus::Ok
-    };
-    json!({
-        "status": status,
-        "meta": {
-            "duration_ms": started_at.elapsed().as_millis() as u64,
-            "partial_response": partial
-        },
-        "warnings": warnings,
-        "data": data
-    })
-    .to_string()
-}
-
+/// Prefer `EnvelopeBuilder::new(started).success(data)` (or with chaining) for richer metadata and consistent audit.
 pub fn success(
     data: Value,
     started_at: Instant,
     warnings: Vec<String>,
     partial: bool,
 ) -> CallToolResult {
-    CallToolResult::success(vec![Content::text(success_json(
-        data, started_at, warnings, partial,
-    ))])
+    let mut b = EnvelopeBuilder::new(started_at);
+    if partial {
+        b = b.partial(true);
+    }
+    for w in warnings {
+        b = b.warning(w);
+    }
+    b.success(data)
+}
+
+/// Legacy helper kept for a few internal cache paths.
+/// Prefer building via `EnvelopeBuilder`.
+pub fn success_json(
+    data: Value,
+    started_at: Instant,
+    warnings: Vec<String>,
+    partial: bool,
+) -> String {
+    // Use the builder path for consistency (even in the legacy wrapper).
+    let result = success(data, started_at, warnings, partial);
+    result.content[0]
+        .as_text()
+        .map(|t| t.text.clone())
+        .unwrap_or_default()
 }
 
 /// Legacy function: Create an error envelope.
-/// Consider using `EnvelopeBuilder` for more control over metadata.
+/// Prefer `EnvelopeBuilder::new(started).error(code, message, details)`.
 pub fn error(
     code: &'static str,
     message: impl Into<String>,
     details: Option<Value>,
     started_at: Instant,
 ) -> CallToolResult {
-    let payload = json!({
-        "status": EnvelopeStatus::Error,
-        "meta": {
-            "duration_ms": started_at.elapsed().as_millis() as u64,
-            "partial_response": false
-        },
-        "warnings": [],
-        "error": ErrorBody {
-            code,
-            message: message.into(),
-            details
-        }
-    });
-    CallToolResult::success(vec![Content::text(payload.to_string())])
+    EnvelopeBuilder::new(started_at).error(code, message, details)
 }
 
 /// Generate a unique request ID

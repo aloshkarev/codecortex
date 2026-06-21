@@ -95,7 +95,7 @@ Run with CodeCortex MCP connected:
 
 | Step | Action | Pass if |
 | --- | --- | --- |
-| 1 | `check_health` | healthy or actionable errors |
+| 1 | `check_health` | `data.graph` is `connected` or actionable errors |
 | 2 | `index_status` | status returned for active repo |
 | 3 | `recommend_tools` with task "who calls main" | suggests graph/relationship tools |
 | 4 | `get_patch_context` with small `budget_tokens` | pack includes freshness + suggested_next_tools |
