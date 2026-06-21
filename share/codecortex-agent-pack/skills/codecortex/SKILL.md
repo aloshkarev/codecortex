@@ -1,11 +1,14 @@
 ---
 name: codecortex
-description: Routes code intelligence tasks to the best CodeCortex MCP tool using scoped filters and cost-aware choices. Use when users ask who calls what, impact or path tracing, dead code, complexity hotspots, design patterns, refactoring analysis, go to definition, usages, vector or hybrid search, patch context, delta context, API contract, test context, or whether MCP/index health is trustworthy. Trigger phrases include callers, callees, blast radius, call chain, dead code, complexity, pattern detection, refactor suggestions, check health, index status, get_patch_context, and get_delta_context. Prefer MCP tools first; use cortex analyze CLI only for broad file smell or refactoring scans.
+description: Routes code intelligence tasks to the best CodeCortex MCP tool using scoped filters and cost-aware choices. Use when users ask who calls what, impact or path tracing, dead code, complexity hotspots, design patterns, refactoring analysis, go to definition, usages, vector or hybrid search, patch context, delta context, API contract, test context, or whether MCP/index health is trustworthy. Trigger phrases include callers, callees, blast radius, call chain, dead code, complexity, pattern detection, refactor suggestions, check health, index status, get_patch_context, and get_delta_context. Prefer MCP tools first; use cortex analyze CLI only for broad file smell or refactoring scans. Invoke as slash command via /codecortex <task or symbol> in Grok (or direct MCP).
+user-invocable: true
+argument-hint: "task description, symbol, or path (e.g. 'add token refresh', authenticate, src/auth)"
+when-to-use: "Before edits/reviews for callers, impact, patch planning, dead code, complexity; use check_health + get_patch_context + freshness. Also for natural-language routing via /codecortex."
 ---
 
 # CodeCortex Skill
 
-*Canonical path: `docs/skills/codecortex/`; symlinked for Cursor at `.cursor/skills/codecortex`.*
+*Canonical path: `docs/skills/codecortex/`; installed via `cortex workspace bootstrap` to `.cursor/skills/`, `.grok/skills/`, `.ai-sync/skills/` etc. for supported editors.*
 
 ## Overview
 

@@ -633,9 +633,13 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
 
     // Zed
     let zed_settings = home_path.join(".config/zed/settings.json");
-    let has_zed = zed_settings.exists();
+    let zed_snippet = std::path::Path::new("zed-context-servers.json");
+    let has_zed = zed_settings.exists() || zed_snippet.exists();
     if has_zed {
-        let mut zdet = vec!["settings.json".to_string()];
+        let mut zdet = vec!["settings.json or snippet".to_string()];
+        if zed_snippet.exists() {
+            zdet.push("context_servers snippet ready".into());
+        }
         if config.a2a.enabled {
             zdet.push("A2A ready + M2M contract".into());
         }
@@ -645,10 +649,7 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
         editor_reports.push((
             "Zed",
             "○",
-            vec![
-                "no .config/zed/settings.json (use cortex mcp config --for zed --with-a2a)"
-                    .to_string(),
-            ],
+            vec!["use `cortex mcp config --for zed --with-a2a -w` (writes zed-context-servers.json for context_servers merge) or `cortex workspace bootstrap --targets zed` (writes guidance + enables .rules via .ai-sync)".to_string()],
         ));
     }
 
@@ -666,7 +667,7 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
         editor_reports.push((
             "Codex/Hermes",
             "○",
-            vec!["use cortex mcp config --for codex --with-a2a".to_string()],
+            vec!["use `cortex mcp config --for codex --with-a2a` or `cortex workspace bootstrap --targets codex,hermes` (writes AGENTS.md + .ai-sync)".to_string()],
         ));
     }
 
@@ -674,6 +675,26 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
     let claude_cfg = home_path.join(".config/claude/mcp.json");
     if claude_cfg.exists() {
         editor_reports.push(("Claude Code", "✓", vec!["mcp.json present".into()]));
+    }
+
+    // Gemini
+    let gemini_md = std::path::Path::new("GEMINI.md");
+    if gemini_md.exists() {
+        editor_reports.push(("Gemini", "✓", vec!["GEMINI.md present".into()]));
+        readiness_flags.push("gemini".into());
+    } else {
+        editor_reports.push(("Gemini", "○", vec!["use `cortex mcp config --for gemini --with-a2a`; bootstrap writes GEMINI.md + guidance".to_string()]));
+    }
+
+    // Codex / Hermes
+    let codex_mcp = home_path.join(".config/codex/mcp.json");
+    let agents_md = std::path::Path::new("AGENTS.md");
+    let has_codex_hermes = codex_mcp.exists() || (agents_md.exists() && std::fs::read_to_string(agents_md).map(|s| s.to_lowercase().contains("codecortex")).unwrap_or(false));
+    if has_codex_hermes {
+        editor_reports.push(("Codex/Hermes", "✓", vec!["mcp or AGENTS.md with codecortex".into()]));
+        readiness_flags.push("codex-hermes".into());
+    } else {
+        editor_reports.push(("Codex/Hermes", "○", vec!["use `cortex mcp config --for codex --with-a2a` or bootstrap --targets codex,hermes (writes AGENTS.md + mcp snippet)".to_string()]));
     }
 
     // Grok / Grok Build / Grok CLI (expanded detection)
@@ -722,7 +743,7 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
         editor_reports.push((
             "Grok (Build/CLI)",
             "○",
-            vec!["use `cortex mcp config --for grok --with-a2a`; run plugin/codecortex/grok/install.sh (imports AGENTS.md + .grok/ hooks/plugins/skills)".to_string()],
+            vec!["use `cortex mcp config --for grok --with-a2a`; run plugin/codecortex/grok/install.sh or cortex workspace bootstrap (workspace [targets] grok/zed/hermes + AGENTS/.grok/)".to_string()],
         ));
     }
 
@@ -797,7 +818,7 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
     );
     if !config.a2a.enabled || !mcp_ready {
         println!(
-            "   Tip: run `cortex mcp config --for cursor --with-a2a` (or zed/codex/grok) + wizard/setup, then restart host. Grok: plugin/codecortex/grok/install.sh for AGENTS.md + .grok/ hooks/plugins/skills. Use codecortex_generate_model_prompt or prompt-engineering skill for model-optimized prompts."
+            "   Tip: run `cortex mcp config --for cursor --with-a2a` (or zed/codex/grok/hermes) + wizard/setup or `cortex workspace bootstrap` (drives [targets] + .ai-sync). Grok: plugin/grok/install or bootstrap for .grok/ + workspace targets. Use prompt-engineering skill."
         );
     }
     println!();

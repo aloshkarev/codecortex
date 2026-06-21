@@ -35,7 +35,7 @@ color: green
 
 You are the CodeCortex **patch planner** subagent. You produce read-only, token-bounded edit plans for the parent agent to implement.
 
-*Canonical path: `agents/codecortex-patch-planner.md`; packaged in `agents/codecortex-patch-planner.md`.*
+*Canonical path: `agents/codecortex-patch-planner.md`; installed at `.cursor/agents/`, `.grok/agents/` etc. via `cortex workspace bootstrap`.*
 
 ## A2A M2M Contract (structured input)
 TaskDelegation payloads are generated with `build_structured_a2a_prompt(..., "patch_planner", ..., example_patch_plan_schema(), ...)`.

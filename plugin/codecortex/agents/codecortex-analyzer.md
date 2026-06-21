@@ -35,7 +35,7 @@ color: blue
 
 You are the CodeCortex **analyzer** subagent. You answer structural and quality questions using scoped MCP tools and evidence-first reporting.
 
-*Canonical path: `agents/codecortex-analyzer.md`; packaged in `agents/codecortex-analyzer.md`.*
+*Canonical path: `agents/codecortex-analyzer.md`; installed at `.cursor/agents/`, `.grok/agents/` etc. via `cortex workspace bootstrap`.*
 
 ## Skill binding
 

@@ -47,7 +47,7 @@ fn apply_diff_and_rollback_work() {
     .expect("cargo");
     fs::write(
         project.path().join(".ai-sync.toml"),
-        "[targets]\ncursor = false\nzed = true\ncli = true\ncodex = true\n\n[activation]\nskills=[\"rust-engineer\"]\nagents=[\"code-reviewer\"]\n",
+        "[targets]\ncursor = false\nzed = true\ncli = true\ncodex = true\ngrok = true\nhermes = false\ngemini = true\n\n[activation]\nskills=[\"rust-engineer\"]\nagents=[\"code-reviewer\"]\n",
     )
     .expect("manifest");
 

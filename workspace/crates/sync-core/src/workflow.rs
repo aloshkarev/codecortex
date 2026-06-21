@@ -92,6 +92,9 @@ pub fn prepare_plan_with_profiles_and_scopes(
             zed: effective_manifest.targets.zed,
             cli: effective_manifest.targets.cli,
             codex: effective_manifest.targets.codex,
+            grok: effective_manifest.targets.grok,
+            hermes: effective_manifest.targets.hermes,
+            gemini: effective_manifest.targets.gemini,
         },
     )?;
     let plan = if scopes.contains(&PlanScope::All) {

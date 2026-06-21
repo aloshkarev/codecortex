@@ -13,7 +13,7 @@ This workspace now uses `codecortex` as the canonical graph MCP provider.
 ## Operator Checklist
 
 1. Install CodeCortex CLI (`cortex`) and configure `~/.cortex/config.toml`.
-2. Ensure graph backend availability (Memgraph recommended).
+2. Ensure graph backend availability (FalkorDB).
 3. Run MCP ensure:
    - `agentsync --project-root <project> --global-root ~/.ai-workspace mcp ensure`
 4. Run project bootstrap/index:

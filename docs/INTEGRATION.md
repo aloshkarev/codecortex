@@ -115,14 +115,14 @@ Profile still useful via FS fallbacks even if graph freshness unknown.
 | --- | --- |
 | MCP (recommended) | `workspace_setup` with `install_agent_pack: true`, `generate_configs: true` (or `manage_codecortex(action="bootstrap", install_agent_pack=true)`) |
 | CLI | `cortex workspace bootstrap` (fetches profile via Analyzer, calls `recommended_activation` + catalogs, writes manifest, full A2A spawn + catalogs if `[a2a]` enabled) |
-| Shell (pack) | `./plugin/codecortex/cursor/install.sh` (or grok) — use after `cortex workspace bootstrap` for full effect |
+| Shell (pack) | Use `cortex workspace bootstrap` (auto for all editors + profile). Legacy pack install scripts (cursor/install.sh, grok/install.sh) only if needed for extras. |
 | Env | `CORTEX_AGENT_PACK=...` |
 
 **One-flow A2A + patch**: bootstrap (or manage) spawns A2A (wait_for_completion) with profile + rich catalogs (by_language/by_task/defaults from workspace/pack/share/servers.toml); result patches `.ai-sync.toml` [activation]. Quality: always precede edits with `get_patch_context` (scoped + budget) and check response freshness.
 
 Read `codecortex://guide/agent-pack-bootstrap` and `get_project_profile` docs.
 
-Optional: `enable_watch: true`, targets array for cursor/grok focus.
+Optional: `enable_watch: true`, targets array for any combination of supported editors (cursor, zed, gemini, codex, hermes, grok, claude).
 
 After index changes, re-bootstrap to refresh profile-driven assets.
 
@@ -155,7 +155,7 @@ codex mcp add cortex -- cortex mcp start
 
 ## Grok CLI / Grok Build
 
-Grok (Build) auto-imports:
+Grok (Build) auto-imports: (workspace sync treats grok/zed/hermes/gemini/codex as first-class [targets] alongside cursor)
 - `AGENTS.md` (project root)
 - `.grok/plugins/`, `.grok/hooks/`, `.grok/skills/`, `.grok/agents/`
 - MCP servers (from `.grok/settings.json` or `.grok/mcp.json`)
@@ -165,16 +165,19 @@ Generate config:
 cortex mcp config --for grok --with-a2a
 ```
 
-Import the full pack (hooks + plugins + skills + agents + mcp):
+For full multi-editor autoconfig first:
 ```bash
-# from your project root
-/path/to/codecortex/plugin/codecortex/grok/install.sh [--symlink]
-# or
-cortex setup   # select Grok option
+cortex workspace bootstrap [--targets cursor,zed,grok,hermes,codex,gemini,claude]
+```
+Then (for Grok-specific assets like hooks, only if needed beyond bootstrap):
+```bash
+# legacy direct (prefer bootstrap for most cases)
+/path/to/codecortex/plugin/codecortex/grok/install.sh [--symlink]  # --symlink is legacy
+# or use the main cortex CLI setup
 ```
 The grok/ pack includes **Grok-specific hook variants** and a tailored `AGENTS.md` (auto-seeded at root). 
 
-**Profile-driven**: Use `cortex workspace bootstrap` (or MCP `manage_codecortex bootstrap`) first — uses shared `recommended_activation` + catalogs from `get_project_profile` (tech stack aware) to write `.grok/project-guidance.md` + manifest. Can spawn A2A. Doctor + hooks surface profile. Always `get_patch_context` before edits; respect freshness. 
+**Profile-driven**: Use `cortex workspace bootstrap` (or MCP `manage_codecortex bootstrap`) first — uses shared `recommended_activation` + catalogs from `get_project_profile` (tech stack aware) to write editor-specific guidance (e.g. `.grok/project-guidance.md`, ZED_GUIDANCE.md, GEMINI.md, AGENTS.md) + manifest for all supported editors. Can spawn A2A. Doctor + hooks surface profile. Always `get_patch_context` before edits; respect freshness. 
 
 Run `cortex mcp config --for grok --with-a2a` after.
 

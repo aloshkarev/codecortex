@@ -5,7 +5,7 @@ This folder contains ready-to-copy snippets for AI clients:
 - `cursor.mcp.json` -> Cursor MCP config
 - `zed.settings.json` -> Zed `context_servers` config block
 - `gemini.settings.json` -> Gemini CLI `settings.json` block
-- `grok.mcp.json` -> Grok / Grok Build (mcpServers; auto + .grok/ + AGENTS.md). Grok-specific hooks + AGENTS import via grok/install.sh. Extra doctor detection.
+- `grok.mcp.json` -> Grok / Grok Build (mcpServers; auto + .grok/ + AGENTS.md). Grok-specific hooks + AGENTS import via grok/install.sh (legacy supplemental after bootstrap). Extra doctor detection.
 
 CLI one-line commands for other clients:
 
@@ -15,6 +15,7 @@ CLI one-line commands for other clients:
   - `codex mcp add cortex -- cortex mcp start`
 - Grok CLI / Grok Build:
   - `cortex mcp config --for grok --with-a2a` (writes mcpServers; Grok auto-loads .grok/ + AGENTS.md + skills/hooks/plugins)
+- All editors (cursor/zed/gemini/codex/hermes/grok/claude): prefer `cortex workspace bootstrap` (auto sets [targets], installs pack/guidance/skills/mcp per editor + .ai-sync.toml)
 
 Or use the built-in generator (recommended for A2A subagents):
 
@@ -24,6 +25,8 @@ cortex mcp config --for zed --with-a2a --output-format json
 cortex mcp config --for codex --with-a2a
 cortex mcp config --for hermes --with-a2a
 cortex mcp config --for grok --with-a2a
+# Best for full setup across all: cortex workspace bootstrap [--targets cursor,zed,grok,hermes,codex,gemini,claude,cli]
+# Workspace sync targets now include grok/zed/hermes (see .ai-sync.toml [targets] + cortex workspace bootstrap)
 ```
 
 This emits ready MCP blocks + A2A orchestration notes (see docs/A2A.md for `cortex_a2a_spawn_session` + subagent roles via cortex-a2a).
@@ -38,5 +41,5 @@ Bootstrap script:
 
 - `../bootstrap-codecortex-mcp.sh <repo-path>`
 
-Grok-specific full import of hooks/plugins/skills (in addition to MCP):
-- `plugin/codecortex/grok/install.sh` (from project root) or via `cortex setup` / main `install.sh` when .grok detected.
+Grok-specific full import of hooks/plugins/skills (supplemental/legacy, after bootstrap for general):
+- `plugin/codecortex/grok/install.sh` (from project root) or via `cortex setup` / main `install.sh` when .grok detected. Prefer `cortex workspace bootstrap --targets grok`.

@@ -1,0 +1,31 @@
+---
+description: Auto-generated from CodeCortex index profile for this project (managed-by: codecortex-auto). Re-bootstrap after re-index to refresh.
+alwaysApply: true
+---
+# CodeCortex — Project Profile Guidance (/Users/alex/Projects/open/codecortex)
+
+**Derived profile (from live graph index):**
+- Primary language: rust
+- Structure: monorepo (13 crates)
+- Key frameworks: tokio, tree-sitter, serde, cli, mcp, a2a, http-client, observability, bench, error-handling, error-handling
+- Signals: a2a, bench, cli, error-handling, http-client, mcp, modern-cargo, monorepo, observability, rust-workspace, serde, tokio, tree-sitter, workspace-members
+- Top modules/crates: cortex-indexer, cortex-core, cortex-parser, cortex-graph, cortex-pipeline, cortex-benches
+
+## Discover → Act → Verify (tailored for *this* project)
+1. **Discover** — `check_health`, `index_status`, `get_project_profile`, `recommend_tools`
+2. **Act** — `get_patch_context` before edits; `get_impact_graph` on symbols from cortex-indexer, cortex-core, cortex-parser, cortex-graph, cortex-pipeline, cortex-benches
+3. **Verify** — always inspect response `freshness`; re-index if not fresh.
+
+## Recommended tools for this profile
+- Impact analysis: `get_impact_graph` (focus top modules)
+- Pre-edit: `get_patch_context` + `get_api_contract`
+- Branch review: `get_delta_context`
+- Multi-step: `cortex_a2a_spawn_session` (with structured M2M)
+- Routing: `recommend_tools`
+
+**Guardrails**
+- Respect `freshness` (stale/unknown/partial) before blast-radius or safety claims.
+- Always pass `include_paths` / `budget_tokens`.
+- Scope to the modules listed above.
+
+Generated during `workspace_setup` / `manage_codecortex(bootstrap)`. Re-run `cortex index` then bootstrap for updated guidance.

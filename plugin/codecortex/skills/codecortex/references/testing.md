@@ -105,7 +105,7 @@ Record results in PR or session notes when validating skill changes.
 
 ## 5) Cursor hooks and rules (manual)
 
-Prerequisites: `jq` on PATH; [docs/cursor/hooks.json](../../../cursor/hooks.json) symlinked at `.cursor/hooks.json`.
+Prerequisites: `jq` on PATH; hooks installed via `cortex workspace bootstrap` (or pack install) at `.cursor/hooks.json` (and equivalents under .grok/ etc for other editors). Sources under docs/cursor/ (synced to plugin packs).
 
 | Step | Action | Pass if |
 | --- | --- | --- |

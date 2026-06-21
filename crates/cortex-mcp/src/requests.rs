@@ -435,7 +435,7 @@ pub struct WorkspaceSetupReq {
     pub agent_pack_root: Option<String>,
     /// Write `.cursor/mcp.json` (defaults to true when `generate_configs` is true)
     pub install_cursor_mcp: Option<bool>,
-    /// Target platforms; v1 supports `cursor` only
+    /// Target platforms/editors for guidance + pack: cursor, zed, grok, hermes, codex, gemini, cli, all
     pub targets: Option<Vec<String>>,
     /// Start directory watch after setup (same as watch_directory)
     pub enable_watch: Option<bool>,

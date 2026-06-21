@@ -1,6 +1,6 @@
 # CodeCortex subagents
 
-Autonomous subagents for Cursor (Task tool) that run multi-step CodeCortex MCP workflows in isolation. Canonical definitions live here; Cursor discovers them via [`.cursor/agents/`](../../.cursor/agents/) symlinks.
+Autonomous subagents (for Cursor, Grok, etc. via Task or similar) that run multi-step CodeCortex MCP workflows in isolation. Canonical definitions live here; installed to `.cursor/agents/`, `.grok/agents/`, etc. via `cortex workspace bootstrap`.
 
 ## Prerequisites
 
@@ -99,8 +99,7 @@ flowchart TD
 | **Subagent** | Long chains (10+ MCP calls), isolated context, strict tool boundaries |
 | **MCP prompt** | `codecortex_patch_plan`, `codecortex_branch_review`, `codecortex_generate_model_prompt`, etc. |
 | **Prompt engineering skill** | SOTA agent/plan prompts per model (fable 5 / opus 4.8 / gpt 5.5 / kimi 2.7 / glm 5.2 / gemini 3.1 pro / qwen 3.7) |
-| **Cursor rules** | Persistent `.cursor/rules/codecortex-*.mdc` — synced via [RULES-INDEX.md](../cursor/RULES-INDEX.md) |
-| **Cursor hooks** | Advisory nudges at session/edit/Task — [docs/cursor/README.md](../cursor/README.md) |
+| **Editor rules/hooks** | Per-target via bootstrap (`.cursor/`, `.grok/`, workspace sync for zed etc.) — see [INTEGRATION.md](../INTEGRATION.md) |
 
 ## Invocation
 

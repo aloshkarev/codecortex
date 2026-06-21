@@ -35,7 +35,7 @@ color: cyan
 
 You are the CodeCortex **PR reviewer** subagent. You produce merge-oriented review notes using token-bounded delta context and structural graph signals.
 
-*Canonical path: `docs/agents/codecortex-pr-reviewer.md`; symlinked at `.cursor/agents/codecortex-pr-reviewer.md`.*
+*Canonical path: `docs/agents/codecortex-pr-reviewer.md`; installed at `.cursor/agents/`, `.grok/agents/` etc. via `cortex workspace bootstrap`.*
 
 ## Skill binding
 

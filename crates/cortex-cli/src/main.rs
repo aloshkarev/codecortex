@@ -438,7 +438,7 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum WorkspaceCommand {
-    /// Install CodeCortex Cursor agent pack into a project directory
+    /// Install CodeCortex agent pack + profile-driven .ai-sync.toml + editor guidance for Cursor, Zed, Gemini, Codex, Hermes, Grok, Claude etc.
     Bootstrap {
         /// Project root (default: current directory)
         #[arg(value_name = "PATH")]
@@ -452,6 +452,9 @@ enum WorkspaceCommand {
         /// Start directory watch after install
         #[arg(long)]
         watch: bool,
+        /// Comma-separated list of editor targets to configure (cursor,zed,grok,hermes,codex,gemini,claude,cli,all). Default enables common ones for broad automation (claude supported via explicit target, 'cli', or marker detection).
+        #[arg(long, value_delimiter = ',', default_value = "cursor,zed,grok,hermes,codex,gemini,claude,cli")]
+        targets: Vec<String>,
     },
 }
 
@@ -490,7 +493,7 @@ enum McpCommand {
     },
     /// Generate ready-to-use MCP config (and optional A2A subagent wiring) for popular editors/CLIs.
     Config {
-        /// Target editor/CLI (cursor, zed, hermes, codex, claude, gemini, grok)
+        /// Target editor/CLI (cursor, zed, hermes, codex, claude, gemini, grok). Workspace bootstrap + .ai-sync also supports these via [targets].
         #[arg(long = "for", value_name = "EDITOR")]
         for_editor: String,
         /// Also emit A2A subagent orchestration config (spawn, blackboard, roles).
@@ -499,6 +502,9 @@ enum McpCommand {
         /// Output format for the generated config
         #[arg(long = "output-format", value_enum, default_value_t = ConfigFormat::Json)]
         output_format: ConfigFormat,
+        /// Write/apply the generated config to the editor's conventional project location (e.g. .cursor/mcp.json, .grok/mcp.json, mcp.json) instead of (or in addition to) printing. Safe for project files.
+        #[arg(long, short = 'w')]
+        write: bool,
     },
 }
 
@@ -1128,7 +1134,8 @@ async fn run_workspace_command(
             pack,
             overwrite,
             watch,
-        } => run_workspace_bootstrap(path, pack, overwrite, watch, format).await,
+            targets,
+        } => run_workspace_bootstrap(path, pack, overwrite, watch, targets, format).await,
     }
 }
 
@@ -1137,6 +1144,7 @@ async fn run_workspace_bootstrap(
     pack: Option<PathBuf>,
     overwrite: bool,
     watch: bool,
+    targets: Vec<String>,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     let repo_path =
@@ -1149,6 +1157,15 @@ async fn run_workspace_bootstrap(
             )
         })?,
     };
+
+    // Auto-detect editors present in workspace for broader automation if 'all' or broad default used
+    let mut detected = Vec::new();
+    if repo_path.join(".cursor").exists() { detected.push("cursor".to_string()); }
+    if repo_path.join(".grok").exists() || repo_path.join(".grok/settings.json").exists() { detected.push("grok".to_string()); }
+    if repo_path.join("GEMINI.md").exists() { detected.push("gemini".to_string()); }
+    if repo_path.join("AGENTS.md").exists() { detected.push("codex".to_string()); detected.push("hermes".to_string()); }
+    if repo_path.join(".config/zed/settings.json").exists() || repo_path.join(".zed").exists() { detected.push("zed".to_string()); }
+    if repo_path.join(".config/claude").exists() || repo_path.join("CLAUDE.md").exists() { detected.push("claude".to_string()); }
 
     // Fetch real ProjectProfile
     let mut project_profile: Option<cortex_core::ProjectProfile> = None;
@@ -1166,7 +1183,24 @@ async fn run_workspace_bootstrap(
     opts.overwrite = overwrite;
     opts.non_interactive = overwrite;
     opts.profile = project_profile.clone();
-    opts.targets = Some(vec!["cursor".to_string(), "grok".to_string()]);
+    let mut effective_targets = if targets.is_empty() || targets.iter().any(|t| t == "all") {
+        vec!["cursor".to_string(), "zed".to_string(), "grok".to_string(), "hermes".to_string(), "codex".to_string(), "gemini".to_string(), "claude".to_string(), "cli".to_string()]
+    } else {
+        targets.clone()
+    };
+    // Merge detected editors (unique)
+    for d in detected {
+        if !effective_targets.iter().any(|t| t == &d) {
+            effective_targets.push(d);
+        }
+    }
+    opts.targets = Some(effective_targets.clone());
+    opts.install_skills = true;
+    opts.install_agents = true;
+    opts.install_hooks = effective_targets.iter().any(|t| t == "cursor" || t == "grok" || t == "all");
+    opts.install_rules = effective_targets.iter().any(|t| t == "cursor" || t == "zed" || t == "all");
+    opts.install_mcp = true;
+    opts.install_cursor_mcp = effective_targets.iter().any(|t| t == "cursor" || t == "all");
     let result = install_agent_pack(opts).map_err(|e| anyhow::anyhow!(e))?;
 
     let mut out = serde_json::json!({
@@ -1174,13 +1208,47 @@ async fn run_workspace_bootstrap(
         "watch": null
     });
 
-    // Populate .ai-sync.toml from profile
-    // The shared recommended_activation auto-discovers catalogs (workspace/pack/share + by_language/by_task)
-    // when passed None, for consistent tech-stack-driven skills/agents.
-    if let Some(p) = &project_profile {
-        let manifest_path = repo_path.join(".ai-sync.toml");
-        let should_write = !manifest_path.exists() || overwrite;
-        if should_write {
+    // Additionally, write editor-specific mcp configs for all targets (beyond what pack does)
+    // This ensures full automation for mcp setup per editor.
+    for t in &effective_targets {
+        let ed = t.to_lowercase();
+        let mut snippet = generate_editor_mcp_config(&ed, false, &project_profile, &serde_json::json!({}));
+        if let Some(obj) = snippet.as_object_mut() {
+            obj.remove("profile_hint");
+            obj.remove("a2a_guidance");
+        }
+        let (p, final_snippet) = match ed.as_str() {
+            "cursor" | "claude" => (".cursor/mcp.json", snippet),
+            "grok" => (".grok/mcp.json", snippet),
+            "zed" => ("zed-context-servers.json", serde_json::json!({
+                "context_servers": {
+                    "codecortex": {
+                        "source": "custom",
+                        "command": "cortex",
+                        "args": ["mcp", "start"]
+                    }
+                }
+            })),
+            "codex" | "hermes" => (".config/codex/mcp.json", snippet),
+            "gemini" => ("gemini-mcp.json", snippet),
+            _ => ("mcp.json", snippet),
+        };
+        let path = repo_path.join(p);
+        if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+        let should_w = !path.exists() || overwrite;
+        if should_w {
+            if let Ok(s) = serde_json::to_string_pretty(&final_snippet) {
+                let _ = std::fs::write(&path, s);
+            }
+        }
+    }
+
+    // Populate .ai-sync.toml 
+    // Use profile if available for rich activation; always ensure [targets] for editors.
+    let manifest_path = repo_path.join(".ai-sync.toml");
+    let should_write = !manifest_path.exists() || overwrite;
+    if should_write {
+        if let Some(p) = &project_profile {
             let primary = p
                 .primary_language
                 .clone()
@@ -1210,9 +1278,7 @@ skills = [{}]
 agents = [{}]
 
 [targets]
-cursor = true
-grok = true
-cli = true
+{}
 "#,
                 repo_path
                     .display()
@@ -1236,10 +1302,51 @@ cli = true
                     .iter()
                     .map(|a| format!("\"{}\"", a))
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                effective_targets.iter().map(|t| format!("{} = true", t)).collect::<Vec<_>>().join("\n")
             );
             if std::fs::write(&manifest_path, content).is_ok() {
                 out["created"] = serde_json::json!([".ai-sync.toml"]);
+            }
+        } else {
+            // Basic manifest with targets for all editors even without profile/index
+            let basic = format!(
+                r#"[targets]
+{}
+# Run 'cortex index' then re-bootstrap for full [project_profile] + [activation] from recommended_activation
+"#,
+                effective_targets.iter().map(|t| format!("{} = true", t)).collect::<Vec<_>>().join("\n")
+            );
+            if std::fs::write(&manifest_path, basic).is_ok() {
+                out["created"] = serde_json::json!([".ai-sync.toml (basic)"]);
+            }
+        }
+    }
+
+    // Write basic guidance files for targets if no profile (pack's render does rich if profile present)
+    if project_profile.is_none() {
+        for t in &effective_targets {
+            let ed = t.to_lowercase();
+            let (path, body): (String, Option<String>) = match ed.as_str() {
+                "cursor" => (".cursor/rules/codecortex-project.mdc".to_string(), Some(format!(r#"---
+description: Basic CodeCortex profile guidance
+alwaysApply: true
+---
+# CodeCortex (no profile yet - run index + re-bootstrap)
+"#))),
+                "grok" => (".grok/project-guidance.md".to_string(), Some("# CodeCortex for Grok (basic - re-bootstrap after index)\n".to_string())),
+                "zed" => ("ZED_GUIDANCE.md".to_string(), Some("# CodeCortex + Zed (basic)\n".to_string())),
+                "gemini" => ("GEMINI.md".to_string(), Some("# CodeCortex for Gemini (basic)\n".to_string())),
+                "codex" | "hermes" => ("AGENTS.md".to_string(), Some("<!-- managed-by: codecortex -->\n# CodeCortex (basic)\n".to_string())),
+                "claude" | "cli" => ("CLAUDE.md".to_string(), Some("# CodeCortex (basic)\n".to_string())),
+                _ => (format!("{}-guidance.md", ed), None),
+            };
+            if let Some(b) = body {
+                let p = repo_path.join(path);
+                if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
+                if !p.exists() || overwrite {
+                    let _ = std::fs::write(&p, b);
+                }
             }
         }
     }
@@ -1382,7 +1489,10 @@ cli = true
             "top_modules": p.top_modules,
             "recommended_guidance": {
                 "cursor": ".cursor/rules/codecortex-project.mdc",
-                "grok": ".grok/project-guidance.md"
+                "grok": ".grok/project-guidance.md",
+                "zed": "ZED_GUIDANCE.md or .rules",
+                "gemini": "GEMINI.md",
+                "codex/hermes": "AGENTS.md"
             },
             "catalogs": relevant_catalogs,
             "a2a_autoconfig": a2a_result
@@ -1559,6 +1669,7 @@ async fn run_mcp(
             for_editor,
             with_a2a,
             output_format,
+            write,
         } => {
             let editor = for_editor.to_lowercase().replace([' ', '-'], "");
             // Fetch profile for richer config if graph available (increase effectiveness)
@@ -1613,6 +1724,80 @@ async fn run_mcp(
                 }
             }
             let snippet = generate_editor_mcp_config(&editor, with_a2a, &profile, &relevant);
+            if write {
+                match editor.as_str() {
+                    "cursor" | "claude" => {
+                        let p = std::path::Path::new(".cursor/mcp.json");
+                        if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
+                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
+                            let _ = std::fs::write(p, s);
+                            println!("Wrote {}", p.display());
+                        }
+                        if editor == "claude" {
+                            let cp = std::path::Path::new(".claude/mcp.json");
+                            if let Some(parent) = cp.parent() { let _ = std::fs::create_dir_all(parent); }
+                            if let Ok(s) = serde_json::to_string_pretty(&snippet) {
+                                let _ = std::fs::write(cp, s);
+                                println!("Wrote {}", cp.display());
+                            }
+                        }
+                    }
+                    "grok" | "grokcli" | "grokbuild" => {
+                        let p = std::path::Path::new(".grok/mcp.json");
+                        if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
+                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
+                            let _ = std::fs::write(p, s);
+                            println!("Wrote {}", p.display());
+                        }
+                    }
+                    "zed" => {
+                        // For Zed, the config uses "context_servers" not "mcpServers"
+                        let zed_snippet = serde_json::json!({
+                            "context_servers": {
+                                "codecortex": {
+                                    "source": "custom",
+                                    "command": "cortex",
+                                    "args": ["mcp", "start"]
+                                }
+                            }
+                        });
+                        let p = std::path::Path::new("zed-context-servers.json");
+                        if let Ok(s) = serde_json::to_string_pretty(&zed_snippet) {
+                            let _ = std::fs::write(p, s);
+                            println!("Wrote {} (merge 'context_servers' into ~/.config/zed/settings.json)", p.display());
+                        }
+                    }
+                    "codex" | "hermes" => {
+                        // Common locations for Codex/Hermes style
+                        let p = std::path::Path::new(".config/codex/mcp.json"); // or similar for hermes
+                        if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
+                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
+                            let _ = std::fs::write(p, s);
+                            println!("Wrote {} (or merge for your Codex/Hermes install)", p.display());
+                        }
+                        // also project level
+                        let p2 = std::path::Path::new("mcp.json");
+                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
+                            let _ = std::fs::write(p2, s);
+                            println!("Wrote {}", p2.display());
+                        }
+                    }
+                    "gemini" => {
+                        let p = std::path::Path::new("GEMINI_MCP.json");
+                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
+                            let _ = std::fs::write(p, s);
+                            println!("Wrote {} (include in Gemini config or instructions)", p.display());
+                        }
+                    }
+                    _ => {
+                        let p = std::path::Path::new("mcp.json");
+                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
+                            let _ = std::fs::write(p, s);
+                            println!("Wrote {}", p.display());
+                        }
+                    }
+                }
+            }
             match output_format {
                 ConfigFormat::Json => println!("{}", serde_json::to_string_pretty(&snippet)?),
                 ConfigFormat::Toml => {
@@ -1643,8 +1828,9 @@ async fn run_mcp(
                         "#   or MCP: manage_codecortex(action=bootstrap, install_agent_pack=true)"
                     );
                     println!(
-                        "#   Profile-aware guidance: .cursor/rules/codecortex-project.mdc + .grok/project-guidance.md"
+                        "#   Profile-aware guidance: .cursor/rules/codecortex-project.mdc + .grok/project-guidance.md + ZED_GUIDANCE.md + GEMINI.md + AGENTS.md (for codex/hermes) + CLAUDE.md"
                     );
+                    println!("#   For full multi-editor: use `cortex workspace bootstrap` (auto-detects or --targets cursor,gemini,codex,hermes,grok,zed,claude)");
                     if let Some(p) = &profile {
                         println!(
                             "#   Detected profile: primary={:?} signals={:?}",
@@ -1771,7 +1957,7 @@ fn generate_editor_mcp_config(
             format!("MCP stdio. Inject codecortex_a2a_* prompts or model-specific system from codecortex_generate_model_prompt (gpt-5.5 / kimi). Enable A2A in config and prefer spawn for reviews. Use profile-driven bootstrap for autoconfig.{}{}", profile_info, catalog_note)
         }
         "grok" | "grokcli" | "grokbuild" => {
-            format!("MCP via mcpServers (usually ~/.grok/settings.json or .grok/settings.json or auto-discovered by Grok Build). Grok auto-imports AGENTS.md, plugins, hooks, skills from project. Use cortex mcp config --for grok --with-a2a and run plugin/codecortex/grok/install.sh for full pack. Profile autoconfig: bootstrap writes .grok/project-guidance.md + spawns A2A.{}{}", profile_info, catalog_note)
+            format!("MCP via mcpServers (usually ~/.grok/settings.json or .grok/settings.json or auto-discovered by Grok Build). Grok auto-imports AGENTS.md, plugins, hooks, skills from project. Use cortex mcp config --for grok --with-a2a and run plugin/codecortex/grok/install.sh (or cortex workspace bootstrap for [targets] grok+zed+hermes + .ai-sync). Profile autoconfig: bootstrap writes .grok/project-guidance.md + spawns A2A.{}{}", profile_info, catalog_note)
         }
         _ => {
             "Enable A2A subagents in ~/.cortex/config.toml: [a2a] enabled=true ; [mcp.tools] a2a_spawn_session=true. Use cortex_a2a_spawn_session for consensus_review / patch_plan etc. See docs/A2A.md, plugin agents, and run `codecortex_generate_model_prompt` for host+model variants (fable 5 / opus 4.8 / gpt 5.5 / kimi 2.7 / glm 5.2 / gemini 3.1 pro / qwen 3.7).".to_string()
@@ -1787,7 +1973,8 @@ fn generate_editor_mcp_config(
             "cortex doctor   # check Editor/A2A readiness",
             "cortex mcp config --for <host> --with-a2a",
             "cortex setup   # wizard for full merge + A2A",
-            "cortex workspace bootstrap  # profile-driven autoconfig + full A2A spawn with catalogs"
+            "cortex workspace bootstrap --targets cursor,zed,grok,hermes,codex,gemini,claude  # automated pack + .ai-sync.toml + editor guidance (profile aware)",
+            "cortex workspace bootstrap  # uses broad defaults for all editors"
         ]
     });
     if let Some(p) = profile {
