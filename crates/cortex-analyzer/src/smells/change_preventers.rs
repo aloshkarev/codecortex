@@ -133,7 +133,12 @@ pub fn detect_shotgun_surgery(
 
     for (_func_name, func_info) in &functions {
         for called in &func_info.calls {
-            *call_counts.entry(called.clone()).or_default() += 1;
+            // Optimization: Avoid unconditional clone() allocation for existing keys
+            if let Some(val) = call_counts.get_mut(called) {
+                *val += 1;
+            } else {
+                call_counts.insert(called.clone(), 1);
+            }
         }
     }
 
