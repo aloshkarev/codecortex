@@ -1,7 +1,6 @@
 //! Output formatting for the CLI (JSON, pretty JSON, YAML, table).
 //! Pure functions extracted from main.rs to shrink the god module and centralize formatting.
 
-use anyhow;
 use clap::ValueEnum;
 use serde_json::Value;
 

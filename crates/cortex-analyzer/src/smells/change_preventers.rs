@@ -131,7 +131,7 @@ pub fn detect_shotgun_surgery(
 
     let mut call_counts: HashMap<String, usize> = HashMap::new();
 
-    for (_func_name, func_info) in &functions {
+    for func_info in functions.values() {
         for called in &func_info.calls {
             *call_counts.entry(called.clone()).or_default() += 1;
         }
@@ -139,8 +139,8 @@ pub fn detect_shotgun_surgery(
 
     // Functions called from many places may indicate shotgun surgery
     for (called_func, callers) in &call_counts {
-        if *callers >= config.min_shotgun_callers {
-            if let Some(func_info) = functions.get(called_func) {
+        if *callers >= config.min_shotgun_callers
+            && let Some(func_info) = functions.get(called_func) {
                 smells.push(CodeSmell {
                     smell_type: SmellType::ShotgunSurgery,
                     severity: if *callers >= config.min_shotgun_callers * 2 {
@@ -163,7 +163,6 @@ pub fn detect_shotgun_surgery(
                     ),
                 });
             }
-        }
     }
 
     smells
@@ -458,8 +457,7 @@ fn extract_class_name(line: &str) -> String {
     let line = line.trim();
 
     for prefix in ["impl ", "struct ", "class ", "pub struct ", "pub class "] {
-        if line.starts_with(prefix) {
-            let rest = &line[prefix.len()..];
+        if let Some(rest) = line.strip_prefix(prefix) {
             return rest
                 .split(|c: char| c.is_whitespace() || c == '{' || c == '<' || c == '(')
                 .find(|s| !s.is_empty())

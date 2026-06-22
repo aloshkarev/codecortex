@@ -79,7 +79,7 @@ pub async fn resolve_symbol(
     }
     if let Ok(rows) = analyzer
         .find_code(
-            &Path::new(target_path)
+            Path::new(target_path)
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or(target_path),

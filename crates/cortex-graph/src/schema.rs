@@ -256,16 +256,14 @@ fn index_row_has_label_property(row: &Value, want_label: &str, want_prop: &str) 
     for (k, v) in obj {
         let kn: String = k.chars().filter(|c| !c.is_whitespace()).collect::<String>();
         let kn = kn.to_ascii_lowercase();
-        if kn.contains("label") && !kn.contains("indextype") {
-            if json_value_matches_str(v, want_label) {
+        if kn.contains("label") && !kn.contains("indextype")
+            && json_value_matches_str(v, want_label) {
                 label_ok = true;
             }
-        }
-        if kn == "property" || (kn.contains("property") && !kn.contains("edge")) {
-            if json_value_matches_str(v, want_prop) {
+        if (kn == "property" || (kn.contains("property") && !kn.contains("edge")))
+            && json_value_matches_str(v, want_prop) {
                 prop_ok = true;
             }
-        }
     }
     label_ok && prop_ok
 }

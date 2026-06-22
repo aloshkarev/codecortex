@@ -417,8 +417,8 @@ fn detect_unreachable_and_unused_variables(
             }
         }
 
-        if let Some(var_name) = extract_variable_definition(trimmed) {
-            if !is_variable_used(lines, &var_name, i + 1) {
+        if let Some(var_name) = extract_variable_definition(trimmed)
+            && !is_variable_used(lines, &var_name, i + 1) {
                 smells.push(CodeSmell {
                     smell_type: SmellType::DeadCode,
                     severity: Severity::Info,
@@ -431,7 +431,6 @@ fn detect_unreachable_and_unused_variables(
                     suggestion: Some("Remove unused variable or use it".to_string()),
                 });
             }
-        }
     }
     smells
 }
@@ -448,8 +447,8 @@ pub fn detect_lazy_classes(source: &str, file_path: &str, config: &SmellConfig) 
         let field_count = class_info.fields.len();
         let line_count = class_info.end_line - class_info.line_number + 1;
 
-        if method_count <= config.max_lazy_methods && field_count <= config.max_lazy_fields {
-            if method_count >= 1 && line_count >= 5 {
+        if method_count <= config.max_lazy_methods && field_count <= config.max_lazy_fields
+            && method_count >= 1 && line_count >= 5 {
                 smells.push(CodeSmell {
                     smell_type: SmellType::LazyClass,
                     severity: Severity::Info,
@@ -468,7 +467,6 @@ pub fn detect_lazy_classes(source: &str, file_path: &str, config: &SmellConfig) 
                     ),
                 });
             }
-        }
     }
 
     smells
@@ -918,8 +916,7 @@ fn extract_variable_definition(line: &str) -> Option<String> {
     let trimmed = line.trim();
 
     // Rust: let name = ...
-    if trimmed.starts_with("let ") {
-        let rest = &trimmed[4..];
+    if let Some(rest) = trimmed.strip_prefix("let ") {
         let name = rest.split('=').next()?.trim();
         let name_part = name.split(':').next()?;
         return Some(name_part.trim().to_string());
@@ -957,13 +954,13 @@ fn is_variable_definition(line: &str, var_name: &str) -> bool {
         return trimmed
             .split_whitespace()
             .nth(1)
-            .map_or(false, |n| n.trim_end_matches(':') == var_name);
+            .is_some_and(|n| n.trim_end_matches(':') == var_name);
     }
     if trimmed.starts_with("let mut ") {
         return trimmed
             .split_whitespace()
             .nth(2)
-            .map_or(false, |n| n.trim_end_matches(':') == var_name);
+            .is_some_and(|n| n.trim_end_matches(':') == var_name);
     }
     false
 }
@@ -1024,8 +1021,8 @@ fn find_generic_types(lines: &[&str], lang: SourceLanguage) -> HashMap<String, G
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
 
-        if trimmed.contains('<') && trimmed.contains('>') {
-            if is_class_definition(trimmed) || is_function_definition(trimmed, lang) {
+        if trimmed.contains('<') && trimmed.contains('>')
+            && (is_class_definition(trimmed) || is_function_definition(trimmed, lang)) {
                 let name = if is_class_definition(trimmed) {
                     extract_class_name(trimmed)
                 } else {
@@ -1044,19 +1041,17 @@ fn find_generic_types(lines: &[&str], lang: SourceLanguage) -> HashMap<String, G
                     );
                 }
             }
-        }
     }
 
     types
 }
 
 fn count_type_parameters(line: &str) -> usize {
-    if let Some(start) = line.find('<') {
-        if let Some(end) = line.rfind('>') {
+    if let Some(start) = line.find('<')
+        && let Some(end) = line.rfind('>') {
             let params = &line[start + 1..end];
             return params.split(',').filter(|p| !p.trim().is_empty()).count();
         }
-    }
     0
 }
 
@@ -1111,8 +1106,7 @@ fn extract_class_name(line: &str) -> String {
         "trait ",
         "abstract class ",
     ] {
-        if line.starts_with(prefix) {
-            let rest = &line[prefix.len()..];
+        if let Some(rest) = line.strip_prefix(prefix) {
             return rest
                 .split(|c: char| c.is_whitespace() || c == '{' || c == '<' || c == '(')
                 .find(|s| !s.is_empty())

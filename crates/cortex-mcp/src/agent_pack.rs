@@ -250,12 +250,26 @@ fn install_skills_dir(
     fs::create_dir_all(&ai_dest)?;
     for entry in fs::read_dir(&skills_src)? {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() { continue; }
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
         let name = entry.file_name();
         let src = entry.path();
         let dest = ai_dest.join(&name);
-        if let Err(e) = install_entry(&src, &dest, use_symlink, opts.overwrite, opts.non_interactive, &mut result.installed, &mut result.skipped, &mut result.backed_up, &mut result.warnings) {
-            result.warnings.push(format!("skill (ai-sync) {}: {e}", src.display()));
+        if let Err(e) = install_entry(
+            &src,
+            &dest,
+            use_symlink,
+            opts.overwrite,
+            opts.non_interactive,
+            &mut result.installed,
+            &mut result.skipped,
+            &mut result.backed_up,
+            &mut result.warnings,
+        ) {
+            result
+                .warnings
+                .push(format!("skill (ai-sync) {}: {e}", src.display()));
         }
     }
 
@@ -264,12 +278,26 @@ fn install_skills_dir(
         fs::create_dir_all(&dest_dir)?;
         for entry in fs::read_dir(&skills_src)? {
             let entry = entry?;
-            if !entry.file_type()?.is_dir() { continue; }
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
             let name = entry.file_name();
             let src = entry.path();
             let dest = dest_dir.join(&name);
-            if let Err(e) = install_entry(&src, &dest, use_symlink, opts.overwrite, opts.non_interactive, &mut result.installed, &mut result.skipped, &mut result.backed_up, &mut result.warnings) {
-                result.warnings.push(format!("skill (cursor) {}: {e}", src.display()));
+            if let Err(e) = install_entry(
+                &src,
+                &dest,
+                use_symlink,
+                opts.overwrite,
+                opts.non_interactive,
+                &mut result.installed,
+                &mut result.skipped,
+                &mut result.backed_up,
+                &mut result.warnings,
+            ) {
+                result
+                    .warnings
+                    .push(format!("skill (cursor) {}: {e}", src.display()));
             }
         }
     }
@@ -279,12 +307,26 @@ fn install_skills_dir(
         fs::create_dir_all(&dest_dir)?;
         for entry in fs::read_dir(&skills_src)? {
             let entry = entry?;
-            if !entry.file_type()?.is_dir() { continue; }
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
             let name = entry.file_name();
             let src = entry.path();
             let dest = dest_dir.join(&name);
-            if let Err(e) = install_entry(&src, &dest, use_symlink, opts.overwrite, opts.non_interactive, &mut result.installed, &mut result.skipped, &mut result.backed_up, &mut result.warnings) {
-                result.warnings.push(format!("skill (grok) {}: {e}", src.display()));
+            if let Err(e) = install_entry(
+                &src,
+                &dest,
+                use_symlink,
+                opts.overwrite,
+                opts.non_interactive,
+                &mut result.installed,
+                &mut result.skipped,
+                &mut result.backed_up,
+                &mut result.warnings,
+            ) {
+                result
+                    .warnings
+                    .push(format!("skill (grok) {}: {e}", src.display()));
             }
         }
     }
@@ -316,13 +358,30 @@ fn install_agents_dir(
     for entry in fs::read_dir(&agents_src)? {
         let entry = entry?;
         let path = entry.path();
-        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") { continue; }
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
         let dest = ai_agents.join(entry.file_name());
         if dest.exists() && !should_replace(&dest, opts.overwrite, opts.non_interactive) {
-            result.skipped.push(dest.display().to_string()); continue;
+            result.skipped.push(dest.display().to_string());
+            continue;
         }
-        if dest.exists() { backup_file(&dest, &mut result.backed_up)?; fs::remove_file(&dest)?; }
-        if use_symlink { #[cfg(unix)] { std::os::unix::fs::symlink(&path, &dest)?; } #[cfg(not(unix))] { fs::copy(&path, &dest)?; } } else { fs::copy(&path, &dest)?; }
+        if dest.exists() {
+            backup_file(&dest, &mut result.backed_up)?;
+            fs::remove_file(&dest)?;
+        }
+        if use_symlink {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&path, &dest)?;
+            }
+            #[cfg(not(unix))]
+            {
+                fs::copy(&path, &dest)?;
+            }
+        } else {
+            fs::copy(&path, &dest)?;
+        }
         result.installed.push(dest.display().to_string());
     }
 
@@ -332,11 +391,30 @@ fn install_agents_dir(
         for entry in fs::read_dir(&agents_src)? {
             let entry = entry?;
             let path = entry.path();
-            if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") { continue; }
+            if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
             let dest = d.join(entry.file_name());
-            if dest.exists() && !should_replace(&dest, opts.overwrite, opts.non_interactive) { result.skipped.push(dest.display().to_string()); continue; }
-            if dest.exists() { backup_file(&dest, &mut result.backed_up)?; fs::remove_file(&dest)?; }
-            if use_symlink { #[cfg(unix)] { std::os::unix::fs::symlink(&path, &dest)?; } #[cfg(not(unix))] { fs::copy(&path, &dest)?; } } else { fs::copy(&path, &dest)?; }
+            if dest.exists() && !should_replace(&dest, opts.overwrite, opts.non_interactive) {
+                result.skipped.push(dest.display().to_string());
+                continue;
+            }
+            if dest.exists() {
+                backup_file(&dest, &mut result.backed_up)?;
+                fs::remove_file(&dest)?;
+            }
+            if use_symlink {
+                #[cfg(unix)]
+                {
+                    std::os::unix::fs::symlink(&path, &dest)?;
+                }
+                #[cfg(not(unix))]
+                {
+                    fs::copy(&path, &dest)?;
+                }
+            } else {
+                fs::copy(&path, &dest)?;
+            }
             result.installed.push(dest.display().to_string());
         }
     }
@@ -347,11 +425,30 @@ fn install_agents_dir(
         for entry in fs::read_dir(&agents_src)? {
             let entry = entry?;
             let path = entry.path();
-            if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") { continue; }
+            if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
             let dest = d.join(entry.file_name());
-            if dest.exists() && !should_replace(&dest, opts.overwrite, opts.non_interactive) { result.skipped.push(dest.display().to_string()); continue; }
-            if dest.exists() { backup_file(&dest, &mut result.backed_up)?; fs::remove_file(&dest)?; }
-            if use_symlink { #[cfg(unix)] { std::os::unix::fs::symlink(&path, &dest)?; } #[cfg(not(unix))] { fs::copy(&path, &dest)?; } } else { fs::copy(&path, &dest)?; }
+            if dest.exists() && !should_replace(&dest, opts.overwrite, opts.non_interactive) {
+                result.skipped.push(dest.display().to_string());
+                continue;
+            }
+            if dest.exists() {
+                backup_file(&dest, &mut result.backed_up)?;
+                fs::remove_file(&dest)?;
+            }
+            if use_symlink {
+                #[cfg(unix)]
+                {
+                    std::os::unix::fs::symlink(&path, &dest)?;
+                }
+                #[cfg(not(unix))]
+                {
+                    fs::copy(&path, &dest)?;
+                }
+            } else {
+                fs::copy(&path, &dest)?;
+            }
             result.installed.push(dest.display().to_string());
         }
     }
@@ -380,12 +477,16 @@ fn install_hooks(
                 let path = entry.path();
                 if path.is_file() {
                     let dest = hooks_dest.join(entry.file_name());
-                    if dest.exists() && !should_replace(&dest, opts.overwrite, opts.non_interactive) {
+                    if dest.exists() && !should_replace(&dest, opts.overwrite, opts.non_interactive)
+                    {
                         result.skipped.push(dest.display().to_string());
                     } else {
-                        if dest.exists() { backup_file(&dest, &mut result.backed_up)?; }
+                        if dest.exists() {
+                            backup_file(&dest, &mut result.backed_up)?;
+                        }
                         fs::copy(&path, &dest)?;
-                        #[cfg(unix)] {
+                        #[cfg(unix)]
+                        {
                             use std::os::unix::fs::PermissionsExt;
                             let mut perms = fs::metadata(&dest)?.permissions();
                             perms.set_mode(0o755);
@@ -402,14 +503,18 @@ fn install_hooks(
                         backup_file(&dest, &mut result.backed_up)?;
                         fs::copy(&hooks_json_src, &dest)?;
                         result.installed.push(dest.display().to_string());
-                    } else { result.skipped.push(dest.display().to_string()); }
+                    } else {
+                        result.skipped.push(dest.display().to_string());
+                    }
                 } else {
                     fs::copy(&hooks_json_src, &dest)?;
                     result.installed.push(dest.display().to_string());
                 }
             }
         } else {
-            result.warnings.push("missing cursor/hooks directory".to_string());
+            result
+                .warnings
+                .push("missing cursor/hooks directory".to_string());
         }
     }
 
@@ -425,12 +530,16 @@ fn install_hooks(
                 let path = entry.path();
                 if path.is_file() {
                     let dest = hooks_dest.join(entry.file_name());
-                    if dest.exists() && !should_replace(&dest, opts.overwrite, opts.non_interactive) {
+                    if dest.exists() && !should_replace(&dest, opts.overwrite, opts.non_interactive)
+                    {
                         result.skipped.push(dest.display().to_string());
                     } else {
-                        if dest.exists() { backup_file(&dest, &mut result.backed_up)?; }
+                        if dest.exists() {
+                            backup_file(&dest, &mut result.backed_up)?;
+                        }
                         fs::copy(&path, &dest)?;
-                        #[cfg(unix)] {
+                        #[cfg(unix)]
+                        {
                             use std::os::unix::fs::PermissionsExt;
                             let mut perms = fs::metadata(&dest)?.permissions();
                             perms.set_mode(0o755);
@@ -447,7 +556,9 @@ fn install_hooks(
                         backup_file(&dest, &mut result.backed_up)?;
                         fs::copy(&hooks_json_src, &dest)?;
                         result.installed.push(dest.display().to_string());
-                    } else { result.skipped.push(dest.display().to_string()); }
+                    } else {
+                        result.skipped.push(dest.display().to_string());
+                    }
                 } else {
                     fs::copy(&hooks_json_src, &dest)?;
                     result.installed.push(dest.display().to_string());
@@ -508,7 +619,11 @@ fn install_rules(
             let path = entry.path();
             if path.is_file() {
                 if let Ok(s) = std::fs::read_to_string(&path) {
-                    content.push_str(&format!("## {}\n\n{}\n\n", entry.file_name().to_string_lossy(), s));
+                    content.push_str(&format!(
+                        "## {}\n\n{}\n\n",
+                        entry.file_name().to_string_lossy(),
+                        s
+                    ));
                 }
             }
         }
@@ -755,7 +870,9 @@ Re-run bootstrap after index changes.
         .map_or(true, |t| t.iter().any(|x| x == "gemini" || x == "all"));
     if do_gemini {
         let gemini_dest = opts.repo_path.join("GEMINI.md");
-        if gemini_dest.exists() && !should_replace(&gemini_dest, opts.overwrite, opts.non_interactive) {
+        if gemini_dest.exists()
+            && !should_replace(&gemini_dest, opts.overwrite, opts.non_interactive)
+        {
             result.skipped.push(gemini_dest.display().to_string());
         } else {
             if gemini_dest.exists() {
@@ -785,13 +902,14 @@ Check freshness on all responses.
     }
 
     // Claude / generic CLI: CLAUDE.md
-    let do_claude = opts
-        .targets
-        .as_ref()
-        .map_or(true, |t| t.iter().any(|x| x == "claude" || x == "cli" || x == "all"));
+    let do_claude = opts.targets.as_ref().map_or(true, |t| {
+        t.iter().any(|x| x == "claude" || x == "cli" || x == "all")
+    });
     if do_claude {
         let claude_dest = opts.repo_path.join("CLAUDE.md");
-        if claude_dest.exists() && !should_replace(&claude_dest, opts.overwrite, opts.non_interactive) {
+        if claude_dest.exists()
+            && !should_replace(&claude_dest, opts.overwrite, opts.non_interactive)
+        {
             result.skipped.push(claude_dest.display().to_string());
         } else {
             if claude_dest.exists() {
@@ -822,13 +940,15 @@ Always check freshness.
     }
 
     // Codex / Hermes: AGENTS.md (shared convention for many agent CLIs)
-    let do_codex_hermes = opts
-        .targets
-        .as_ref()
-        .map_or(true, |t| t.iter().any(|x| x == "codex" || x == "hermes" || x == "all"));
+    let do_codex_hermes = opts.targets.as_ref().map_or(true, |t| {
+        t.iter()
+            .any(|x| x == "codex" || x == "hermes" || x == "all")
+    });
     if do_codex_hermes {
         let agents_dest = opts.repo_path.join("AGENTS.md");
-        if agents_dest.exists() && !should_replace(&agents_dest, opts.overwrite, opts.non_interactive) {
+        if agents_dest.exists()
+            && !should_replace(&agents_dest, opts.overwrite, opts.non_interactive)
+        {
             result.skipped.push(agents_dest.display().to_string());
         } else {
             if agents_dest.exists() {
@@ -1226,10 +1346,14 @@ pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInst
         .map_err(|e| e.to_string())?;
         // also settings for grok if not present
         let grok_settings = repo.join(".grok/settings.json");
-        if !grok_settings.exists() || should_replace(&grok_settings, opts.overwrite, opts.non_interactive) {
+        if !grok_settings.exists()
+            || should_replace(&grok_settings, opts.overwrite, opts.non_interactive)
+        {
             // write basic mcp servers into settings (grok can merge)
             let basic = serde_json::json!({ "mcpServers": { "codecortex": { "command": opts.mcp_command.clone(), "args": ["mcp", "start"] } } });
-            if grok_settings.exists() { let _ = backup_file(&grok_settings, &mut result.backed_up); }
+            if grok_settings.exists() {
+                let _ = backup_file(&grok_settings, &mut result.backed_up);
+            }
             if let Ok(s) = serde_json::to_string_pretty(&basic) {
                 let _ = fs::write(&grok_settings, s);
                 result.installed.push(grok_settings.display().to_string());
@@ -1253,7 +1377,9 @@ pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInst
         if zed_path.exists() && !should_replace(&zed_path, opts.overwrite, opts.non_interactive) {
             result.skipped.push(zed_path.display().to_string());
         } else {
-            if zed_path.exists() { let _ = backup_file(&zed_path, &mut result.backed_up); }
+            if zed_path.exists() {
+                let _ = backup_file(&zed_path, &mut result.backed_up);
+            }
             if let Ok(s) = serde_json::to_string_pretty(&zed_snippet) {
                 let _ = fs::write(&zed_path, s);
                 result.installed.push(zed_path.display().to_string());
@@ -1263,7 +1389,9 @@ pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInst
 
     if do_all || targets.iter().any(|x| x == "codex" || x == "hermes") {
         let codex_mcp = repo.join(".config/codex/mcp.json");
-        if let Some(p) = codex_mcp.parent() { let _ = fs::create_dir_all(p); }
+        if let Some(p) = codex_mcp.parent() {
+            let _ = fs::create_dir_all(p);
+        }
         write_mcp_file(
             &codex_mcp,
             &repo_cwd,
@@ -1278,7 +1406,17 @@ pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInst
         // also project mcp
         let proj_mcp = repo.join("mcp.json");
         if !proj_mcp.exists() || should_replace(&proj_mcp, opts.overwrite, opts.non_interactive) {
-            write_mcp_file(&proj_mcp, &repo_cwd, &opts.mcp_command, opts.overwrite, opts.non_interactive, &mut result.installed, &mut result.skipped, &mut result.backed_up).ok();
+            write_mcp_file(
+                &proj_mcp,
+                &repo_cwd,
+                &opts.mcp_command,
+                opts.overwrite,
+                opts.non_interactive,
+                &mut result.installed,
+                &mut result.skipped,
+                &mut result.backed_up,
+            )
+            .ok();
         }
     }
 
@@ -1328,10 +1466,21 @@ pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInst
         .map_err(|e| e.to_string())?;
         // also write to .claude if exists or always a mcp
         let claude_dir = repo.join(".claude");
-        if claude_dir.exists() || true { // always for project
+        if claude_dir.exists() || true {
+            // always for project
             let _ = std::fs::create_dir_all(&claude_dir);
             let claude_p = claude_dir.join("mcp.json");
-            write_mcp_file(&claude_p, &repo_cwd, &opts.mcp_command, opts.overwrite, opts.non_interactive, &mut result.installed, &mut result.skipped, &mut result.backed_up).ok();
+            write_mcp_file(
+                &claude_p,
+                &repo_cwd,
+                &opts.mcp_command,
+                opts.overwrite,
+                opts.non_interactive,
+                &mut result.installed,
+                &mut result.skipped,
+                &mut result.backed_up,
+            )
+            .ok();
         }
     }
 

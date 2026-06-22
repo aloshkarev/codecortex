@@ -121,19 +121,16 @@ pub enum SearchKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum IndexFreshness {
     Fresh,
     Warming,
     Stale,
     Partial,
+    #[default]
     Unknown,
 }
 
-impl Default for IndexFreshness {
-    fn default() -> Self {
-        Self::Unknown
-    }
-}
 
 impl IndexFreshness {
     pub fn is_trustworthy_for_impact(self) -> bool {

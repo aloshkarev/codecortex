@@ -9,25 +9,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use tree_sitter::{Language as TsLanguage, Parser as TsParser, Tree};
 
-fn language_feature_name(lang: Language) -> &'static str {
-    match lang {
-        Language::Rust => "lang-rust",
-        Language::C => "lang-c",
-        Language::Cpp => "lang-cpp",
-        Language::Python => "lang-python",
-        Language::Go => "lang-go",
-        Language::TypeScript => "lang-typescript",
-        Language::JavaScript => "lang-javascript",
-        Language::Java => "lang-java",
-        Language::Php => "lang-php",
-        Language::Ruby => "lang-ruby",
-        Language::Kotlin => "lang-kotlin",
-        Language::Swift => "lang-swift",
-        Language::Json => "lang-json",
-        Language::Shell => "lang-shell",
-    }
-}
-
 fn ts_language(lang: Language) -> Result<TsLanguage> {
     match lang {
         #[cfg(feature = "lang-rust")]
@@ -59,10 +40,12 @@ fn ts_language(lang: Language) -> Result<TsLanguage> {
         #[cfg(feature = "lang-shell")]
         Language::Shell => Ok(tree_sitter_bash::LANGUAGE.into()),
         #[cfg(not(feature = "full"))]
-        lang => Err(CortexError::UnsupportedLanguage(format!(
-            "{lang:?} parser not enabled; enable the `cortex-parser/{}` feature",
-            language_feature_name(lang)
-        ))),
+        lang => {
+            let feat = format!("lang-{}", format!("{:?}", lang).to_ascii_lowercase());
+            Err(CortexError::UnsupportedLanguage(format!(
+                "{lang:?} parser not enabled; enable the `cortex-parser/{feat}` feature"
+            )))
+        }
     }
 }
 

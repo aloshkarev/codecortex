@@ -247,8 +247,8 @@ impl RoleRunner for AnalyzerRunner {
                 target_qualified_name,
                 ..
             } => {
-                if let Some(bb) = ctx.blackboard.as_deref() {
-                    if let Ok(insights) = bb.list_insights(&ctx.session_id).await {
+                if let Some(bb) = ctx.blackboard.as_deref()
+                    && let Ok(insights) = bb.list_insights(&ctx.session_id).await {
                         let cached = insights.iter().find(|i| {
                             i.target_qualified_name == *target_qualified_name
                                 && i.role == "analyzer"
@@ -278,7 +278,6 @@ impl RoleRunner for AnalyzerRunner {
                             return Ok(vec![reject]);
                         }
                     }
-                }
 
                 let mut intel =
                     IntelligenceRequest::from_role_context(ctx).with_workflow("impact_review");
@@ -380,7 +379,7 @@ impl RoleRunner for ValidatorRunner {
 
         let validation = ctx
             .services
-            .validate_build(ctx.repo_root.as_deref().map(|p| p.to_str()).flatten())
+            .validate_build(ctx.repo_root.as_deref().and_then(|p| p.to_str()))
             .await?;
 
         if validation.passed {

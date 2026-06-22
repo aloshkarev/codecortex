@@ -319,11 +319,10 @@ impl EventFilter {
 
     /// Check if an event should be processed
     pub fn should_process(&self, path: &Path, event_kind: WatchEventKind) -> bool {
-        if let Some(ref walker) = self.ignore_walker {
-            if walker.is_ignored(path) {
+        if let Some(ref walker) = self.ignore_walker
+            && walker.is_ignored(path) {
                 return false;
             }
-        }
 
         // Check directory exclusions
         if self.is_excluded_dir(path) {

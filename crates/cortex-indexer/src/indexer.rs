@@ -1,6 +1,7 @@
 use crate::build_detector::{BuildDetector, ProjectConfig};
 use crate::hash::{file_hash, path_hash_watermark};
 use crate::incremental::{IndexChangePlan, IndexRunMode};
+use cortex_core::index_scope::normalize_root;
 use cortex_core::{
     CodeEdge, CodeNode, CortexError, CortexIgnoreOptions, CortexIgnoreWalker, EdgeKind, EntityKind,
     IndexedFile, Repository, Result, default_global_cortexignore_path,
@@ -37,7 +38,7 @@ fn sled_open_error_retryable(error: &sled::Error) -> bool {
             io_err.kind() == ErrorKind::WouldBlock
                 || sled_open_error_text_retryable(io_err.to_string())
         }
-        other => sled_open_error_text_retryable(&other.to_string()),
+        other => sled_open_error_text_retryable(other.to_string()),
     }
 }
 
@@ -466,18 +467,17 @@ impl ParseBatchContext {
     }
 
     fn parse_one_file_inner(&self, path: &Path) -> Result<Option<IndexedFile>> {
-        if let Some(limit) = self.timeout {
-            if self.index_start.elapsed() > limit {
+        if let Some(limit) = self.timeout
+            && self.index_start.elapsed() > limit {
                 self.timed_out.store(true, Ordering::Relaxed);
                 return Err(CortexError::Timeout("Indexing timed out".to_string()));
             }
-        }
 
         let rev = self.commit_hash.as_deref().unwrap_or_default();
         let cache_key = cache_key_for_path(path, &self.repository_path, &self.branch);
 
-        if !self.force {
-            if let Ok(Some(entry)) = self.cache.get(cache_key.as_bytes()) {
+        if !self.force
+            && let Ok(Some(entry)) = self.cache.get(cache_key.as_bytes()) {
                 let er = entry.as_ref();
                 if let Ok(state) = serde_json::from_slice::<crate::incremental::FileIndexState>(er)
                     && state.unchanged_from_disk_metadata(path, rev)
@@ -486,7 +486,6 @@ impl ParseBatchContext {
                     return Ok(None);
                 }
             }
-        }
 
         let source = std::fs::read_to_string(path).map_err(|e| CortexError::Io(e.to_string()))?;
         let hash = file_hash(&source);
@@ -1051,7 +1050,7 @@ impl Indexer {
                     let h = lookahead.take().expect("parse lookahead join");
                     h.await
                         .map_err(|e| CortexError::Io(format!("parse batch join: {e}")))?
-                        .map_err(|e| CortexError::Io(e))?
+                        .map_err(CortexError::Io)?
                 }
             } else {
                 parse_file_batch_timed(Arc::clone(&parse_ctx), batch_paths)?
@@ -1624,15 +1623,14 @@ fn apply_source_cap(nodes: &mut [CodeNode], max_bytes: Option<usize>) {
         return;
     };
     for node in nodes.iter_mut() {
-        if let Some(ref mut src) = node.source {
-            if src.len() > max {
+        if let Some(ref mut src) = node.source
+            && src.len() > max {
                 let mut end = max;
                 while end > 0 && !src.is_char_boundary(end) {
                     end -= 1;
                 }
                 src.truncate(end);
             }
-        }
     }
 }
 
@@ -2107,14 +2105,6 @@ fn build_branch_properties(
     props
 }
 
-fn normalize_root(path: &Path) -> PathBuf {
-    if path.is_file() {
-        path.parent().unwrap_or(path).to_path_buf()
-    } else {
-        path.to_path_buf()
-    }
-}
-
 fn directory_chain(root: &Path, file_path: &Path) -> Vec<PathBuf> {
     let Some(parent) = file_path.parent() else {
         return Vec::new();
@@ -2236,7 +2226,12 @@ mod tests {
         std::fs::write(&file_path, "fn main() {}").unwrap();
 
         let normalized = normalize_root(&file_path);
-        assert_eq!(normalized, temp_dir.path());
+        // Core normalize_root applies lossy canonicalization; compare against canonical form of parent.
+        let expected = temp_dir
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| temp_dir.path().to_path_buf());
+        assert_eq!(normalized, expected);
     }
 
     #[test]

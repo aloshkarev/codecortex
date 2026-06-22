@@ -84,7 +84,6 @@ pub fn next_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::FreshnessState;
     use crate::intelligence::pack::{IntelligenceMeta, IntelligencePack};
     use serde_json::json;
 

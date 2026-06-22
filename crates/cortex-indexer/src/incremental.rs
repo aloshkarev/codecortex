@@ -15,17 +15,14 @@ use std::time::SystemTime;
 /// Production indexing mode used by reports and MCP/CLI contracts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum IndexRunMode {
+    #[default]
     Full,
     Incremental,
     Skipped,
 }
 
-impl Default for IndexRunMode {
-    fn default() -> Self {
-        Self::Full
-    }
-}
 
 impl IndexRunMode {
     pub fn as_str(self) -> &'static str {
@@ -40,16 +37,13 @@ impl IndexRunMode {
 /// Lifecycle status for a file in the unified incremental index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum FileIndexStatus {
+    #[default]
     Indexed,
     Deleted,
 }
 
-impl Default for FileIndexStatus {
-    fn default() -> Self {
-        Self::Indexed
-    }
-}
 
 /// Unified file-level index state. This is the canonical data model for
 /// incremental decisions; legacy JSON APIs wrap this shape for compatibility.

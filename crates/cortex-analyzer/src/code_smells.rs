@@ -634,9 +634,9 @@ impl SmellDetector {
         for (i, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
 
-            if self.is_function_signature(trimmed, lang) {
-                if let Some(paren_start) = trimmed.find('(') {
-                    if let Some(local_paren_end) = trimmed[paren_start + 1..].find(')') {
+            if self.is_function_signature(trimmed, lang)
+                && let Some(paren_start) = trimmed.find('(')
+                    && let Some(local_paren_end) = trimmed[paren_start + 1..].find(')') {
                         let paren_end = paren_start + 1 + local_paren_end;
                         let params_str = &trimmed[paren_start + 1..paren_end];
 
@@ -671,8 +671,6 @@ impl SmellDetector {
                             }
                         }
                     }
-                }
-            }
         }
 
         smells
@@ -731,11 +729,10 @@ impl SmellDetector {
                 block_start = i;
                 brace_count = 0;
                 block_name = self.extract_function_name(trimmed);
-                if block_name.is_empty() || block_name == "unknown" {
-                    if i > 0 {
+                if (block_name.is_empty() || block_name == "unknown")
+                    && i > 0 {
                         block_name = self.extract_function_name(lines[i - 1]);
                     }
-                }
             }
 
             if in_block {

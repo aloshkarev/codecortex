@@ -6,16 +6,13 @@ use std::path::PathBuf;
 /// Deployment profile for MCP defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum McpProfileKind {
+    #[default]
     Dev,
     Strict,
 }
 
-impl Default for McpProfileKind {
-    fn default() -> Self {
-        Self::Dev
-    }
-}
 
 impl McpProfileKind {
     pub fn from_str_lossy(s: &str) -> Self {

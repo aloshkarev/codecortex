@@ -2,7 +2,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use axum::{Extension, Router};
+use axum::{Extension};
 use cortex_a2a::A2aHub;
 use cortex_core::CortexConfig;
 use cortex_mcp::a2a_http::a2a_routes;

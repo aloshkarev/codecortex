@@ -66,10 +66,9 @@ pub fn compute_cognitive_complexity(source: &str) -> u32 {
         if b == b'}' && nesting_level > 0 {
             nesting_level = nesting_level.saturating_sub(1);
         }
-        if b == b'&' && i + 1 < bytes.len() && bytes[i + 1] == b'&' {
-            complexity += 1;
-            i += 1;
-        } else if b == b'|' && i + 1 < bytes.len() && bytes[i + 1] == b'|' {
+        if (b == b'&' && i + 1 < bytes.len() && bytes[i + 1] == b'&')
+            || (b == b'|' && i + 1 < bytes.len() && bytes[i + 1] == b'|')
+        {
             complexity += 1;
             i += 1;
         } else if b == b'?' {
