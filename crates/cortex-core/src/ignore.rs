@@ -10,6 +10,8 @@ use ignore::WalkBuilder;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::index_scope::{canonicalize_lossy, normalize_root};
+
 use crate::error::{CortexError, Result};
 
 pub const CORTEXIGNORE_FILENAME: &str = ".cortexignore";
@@ -100,11 +102,10 @@ impl CortexIgnoreWalker {
         if self.options.respect_cortexignore {
             builder.add_custom_ignore_filename(CORTEXIGNORE_FILENAME);
         }
-        if let Some(ref global) = self.options.global_ignore_path {
-            if global.is_file() {
+        if let Some(ref global) = self.options.global_ignore_path
+            && global.is_file() {
                 builder.add_ignore(global);
             }
-        }
         builder
     }
 
@@ -162,11 +163,10 @@ impl CortexIgnoreWalker {
             });
         }
 
-        if let Some(selected) = include_files {
-            if !selected.is_empty() {
+        if let Some(selected) = include_files
+            && !selected.is_empty() {
                 return Ok(self.collect_explicit_files(&scan_root, selected, &accept));
             }
-        }
 
         let mut files = Vec::new();
         let mut policy_excluded = 0usize;
@@ -175,7 +175,7 @@ impl CortexIgnoreWalker {
                 continue;
             }
             let entry_path = entry.path();
-            if !is_under_or_equal(&entry_path, &scan_root) {
+            if !is_under_or_equal(entry_path, &scan_root) {
                 continue;
             }
             if !self.options.include_hidden && is_hidden_entry(entry_path) {
@@ -366,8 +366,7 @@ pub fn is_policy_excluded(path: &Path, patterns: &[String]) -> bool {
 }
 
 fn policy_pattern_matches(path_str: &str, pattern: &str) -> bool {
-    if pattern.ends_with("/**") {
-        let dir = &pattern[..pattern.len() - 3];
+    if let Some(dir) = pattern.strip_suffix("/**") {
         if dir.contains('/') || dir.contains('\\') {
             let dir_with_sep = format!("{}/", dir.replace('\\', "/"));
             let normalized = path_str.replace('\\', "/");
@@ -387,20 +386,6 @@ fn policy_pattern_matches(path_str: &str, pattern: &str) -> bool {
     } else {
         path_str.contains(pattern)
     }
-}
-
-fn normalize_root(path: &Path) -> PathBuf {
-    if path.is_file() {
-        path.parent()
-            .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
-            .unwrap_or_else(|| path.to_path_buf())
-    } else {
-        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-    }
-}
-
-fn canonicalize_lossy(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn is_under_or_equal(path: &Path, root: &Path) -> bool {

@@ -240,9 +240,9 @@ pub fn detect_primitive_obsession(
             continue;
         }
 
-        if is_function_definition(trimmed, lang) {
-            if let Some(paren_start) = trimmed.find('(') {
-                if let Some(paren_end) = trimmed.rfind(')') {
+        if is_function_definition(trimmed, lang)
+            && let Some(paren_start) = trimmed.find('(')
+                && let Some(paren_end) = trimmed.rfind(')') {
                     let params_str = &trimmed[paren_start + 1..paren_end];
                     let primitives = count_primitive_params(params_str);
 
@@ -273,8 +273,6 @@ pub fn detect_primitive_obsession(
                             .or_default() += 1;
                     }
                 }
-            }
-        }
     }
 
     smells
@@ -293,9 +291,9 @@ pub fn detect_long_parameter_lists(
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
 
-        if is_function_definition(trimmed, lang) {
-            if let Some(paren_start) = trimmed.find('(') {
-                if let Some(paren_end) = find_matching_paren(trimmed, paren_start) {
+        if is_function_definition(trimmed, lang)
+            && let Some(paren_start) = trimmed.find('(')
+                && let Some(paren_end) = find_matching_paren(trimmed, paren_start) {
                     let params_str = &trimmed[paren_start + 1..paren_end];
 
                     if !params_str.trim().is_empty() {
@@ -326,8 +324,6 @@ pub fn detect_long_parameter_lists(
                         }
                     }
                 }
-            }
-        }
     }
 
     smells
@@ -344,9 +340,9 @@ pub fn detect_data_clumps(source: &str, file_path: &str, config: &SmellConfig) -
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
 
-        if is_function_definition(trimmed, lang) {
-            if let Some(paren_start) = trimmed.find('(') {
-                if let Some(paren_end) = find_matching_paren(trimmed, paren_start) {
+        if is_function_definition(trimmed, lang)
+            && let Some(paren_start) = trimmed.find('(')
+                && let Some(paren_end) = find_matching_paren(trimmed, paren_start) {
                     let params_str = &trimmed[paren_start + 1..paren_end];
                     let param_names: Vec<String> = extract_param_names(params_str);
 
@@ -355,8 +351,6 @@ pub fn detect_data_clumps(source: &str, file_path: &str, config: &SmellConfig) -
                         param_groups.push((function_name, param_names, i));
                     }
                 }
-            }
-        }
     }
 
     for i in 0..param_groups.len() {
@@ -414,15 +408,14 @@ pub fn detect_switch_statements(
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
 
-        if !in_switch {
-            if trimmed.starts_with("switch ") || trimmed.starts_with("match ") {
+        if !in_switch
+            && (trimmed.starts_with("switch ") || trimmed.starts_with("match ")) {
                 in_switch = true;
                 switch_start = i;
                 case_count = 0;
                 brace_count = 0;
                 switch_var = extract_switch_variable(trimmed);
             }
-        }
 
         if in_switch {
             brace_count += trimmed.matches('{').count() as i32;
@@ -472,8 +465,7 @@ fn extract_function_name(line: &str) -> String {
 fn extract_class_name(line: &str) -> String {
     let line = line.trim();
 
-    if line.starts_with("impl ") {
-        let rest = &line[5..];
+    if let Some(rest) = line.strip_prefix("impl ") {
         return rest
             .split(|c: char| c.is_whitespace() || c == '{' || c == '<')
             .find(|s| !s.is_empty())
@@ -483,8 +475,7 @@ fn extract_class_name(line: &str) -> String {
 
     let keywords = ["struct ", "class ", "pub struct ", "pub class "];
     for keyword in keywords {
-        if line.starts_with(keyword) {
-            let rest = &line[keyword.len()..];
+        if let Some(rest) = line.strip_prefix(keyword) {
             return rest
                 .split(|c: char| c.is_whitespace() || c == '{' || c == '<' || c == '(')
                 .find(|s| !s.is_empty())
@@ -508,7 +499,7 @@ fn is_field_definition(trimmed: &str) -> bool {
     if trimmed.contains(':') && !trimmed.contains("::") && !trimmed.contains('(') {
         let colon_pos = trimmed.find(':').unwrap();
         let before = &trimmed[..colon_pos];
-        if before.trim().split_whitespace().count() <= 2 {
+        if before.split_whitespace().count() <= 2 {
             return true;
         }
     }
@@ -605,10 +596,9 @@ fn extract_switch_variable(line: &str) -> String {
     let line = line.trim();
 
     // Rust: match variable { or match variable.method() {
-    if line.starts_with("match ") {
-        let rest = &line[6..];
+    if let Some(rest) = line.strip_prefix("match ") {
         return rest
-            .split(|c: char| c == '{' || c == '?')
+            .split(['{', '?'])
             .next()
             .unwrap_or("unknown")
             .trim()
@@ -620,7 +610,7 @@ fn extract_switch_variable(line: &str) -> String {
         let rest = &line[7..];
         let rest = rest.trim_start_matches('(');
         return rest
-            .split(|c: char| c == ')' || c == '{')
+            .split([')', '{'])
             .next()
             .unwrap_or("unknown")
             .trim()

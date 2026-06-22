@@ -69,13 +69,11 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
             return Some((host, port));
         }
 
-        if let Some((host, port_str)) = authority.rsplit_once(':') {
-            if !host.contains(':') {
-                if let Ok(port) = port_str.parse::<u16>() {
+        if let Some((host, port_str)) = authority.rsplit_once(':')
+            && !host.contains(':')
+                && let Ok(port) = port_str.parse::<u16>() {
                     return Some((host, port));
                 }
-            }
-        }
 
         Some((authority, default_port))
     }
@@ -190,11 +188,10 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
                     .await
                 {
                     Ok(rows) => {
-                        if let Some(row) = rows.first() {
-                            if let Some(count) = row.get("count") {
+                        if let Some(row) = rows.first()
+                            && let Some(count) = row.get("count") {
                                 println!("   {} Total code nodes: {}", "✓".green(), count);
                             }
-                        }
                     }
                     Err(e) => {
                         println!("   {} Schema query failed: {}", "⚠".yellow(), e);
@@ -266,11 +263,8 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
                     Ok(store) => match store.health_check().await {
                         Ok(true) => {
                             println!("   {} Vector store healthy", "✓".green());
-                            match store.count().await {
-                                Ok(count) => {
-                                    println!("   {} Documents stored: {}", "✓".green(), count)
-                                }
-                                Err(_) => {}
+                            if let Ok(count) = store.count().await {
+                                println!("   {} Documents stored: {}", "✓".green(), count)
                             }
                         }
                         Ok(false) => {
@@ -294,8 +288,8 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
                 );
                 warnings.push("Vector store path does not exist".to_string());
 
-                if let Some(parent) = config.vector.store_path.parent() {
-                    if parent.exists()
+                if let Some(parent) = config.vector.store_path.parent()
+                    && parent.exists()
                         && parent
                             .metadata()
                             .map(|m| !m.permissions().readonly())
@@ -303,7 +297,6 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
                     {
                         println!("   {} Parent directory is writable", "✓".green());
                     }
-                }
             }
         }
         "json" => {
@@ -316,11 +309,8 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
                     Ok(store) => match store.health_check().await {
                         Ok(true) => {
                             println!("   {} Vector store healthy", "✓".green());
-                            match store.count().await {
-                                Ok(count) => {
-                                    println!("   {} Documents stored: {}", "✓".green(), count)
-                                }
-                                Err(_) => {}
+                            if let Ok(count) = store.count().await {
+                                println!("   {} Documents stored: {}", "✓".green(), count)
                             }
                         }
                         Ok(false) => {
@@ -344,8 +334,8 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
                 );
                 warnings.push("Vector store path does not exist".to_string());
 
-                if let Some(parent) = config.vector.store_path.parent() {
-                    if parent.exists()
+                if let Some(parent) = config.vector.store_path.parent()
+                    && parent.exists()
                         && parent
                             .metadata()
                             .map(|m| !m.permissions().readonly())
@@ -353,7 +343,6 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
                     {
                         println!("   {} Parent directory is writable", "✓".green());
                     }
-                }
             }
         }
         "qdrant" => {
@@ -409,7 +398,7 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
             let (host, port) = authority
                 .rsplit_once(':')
                 .and_then(|(h, p)| p.parse::<u16>().ok().map(|port| (h.to_string(), port)))
-                .unwrap_or_else(|| (authority, 11434));
+                .unwrap_or((authority, 11434));
             let default_addr: std::net::SocketAddr = "127.0.0.1:11434"
                 .parse()
                 .expect("valid default Ollama address");
@@ -566,13 +555,12 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
             }
         }
         for (name, role) in &config.a2a.roles {
-            if role.mode == cortex_core::A2aRoleMode::External {
-                if role.agent_card_url.is_none() {
+            if role.mode == cortex_core::A2aRoleMode::External
+                && role.agent_card_url.is_none() {
                     warnings.push(format!(
                         "A2A role {name}: external mode without agent_card_url"
                     ));
                 }
-            }
         }
     } else {
         println!("   {} disabled ([a2a].enabled = false)", "○".yellow());
@@ -689,9 +677,17 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
     // Codex / Hermes
     let codex_mcp = home_path.join(".config/codex/mcp.json");
     let agents_md = std::path::Path::new("AGENTS.md");
-    let has_codex_hermes = codex_mcp.exists() || (agents_md.exists() && std::fs::read_to_string(agents_md).map(|s| s.to_lowercase().contains("codecortex")).unwrap_or(false));
+    let has_codex_hermes = codex_mcp.exists()
+        || (agents_md.exists()
+            && std::fs::read_to_string(agents_md)
+                .map(|s| s.to_lowercase().contains("codecortex"))
+                .unwrap_or(false));
     if has_codex_hermes {
-        editor_reports.push(("Codex/Hermes", "✓", vec!["mcp or AGENTS.md with codecortex".into()]));
+        editor_reports.push((
+            "Codex/Hermes",
+            "✓",
+            vec!["mcp or AGENTS.md with codecortex".into()],
+        ));
         readiness_flags.push("codex-hermes".into());
     } else {
         editor_reports.push(("Codex/Hermes", "○", vec!["use `cortex mcp config --for codex --with-a2a` or bootstrap --targets codex,hermes (writes AGENTS.md + mcp snippet)".to_string()]));

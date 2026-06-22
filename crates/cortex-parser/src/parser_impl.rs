@@ -1,6 +1,6 @@
 use crate::languages;
 use crate::parse_pool;
-use cortex_core::{CodeEdge, CodeNode, CortexError, Language, Result};
+use cortex_core::{CodeEdge, CodeNode, Language, Result};
 use std::path::Path;
 
 #[derive(Debug, Clone, Default)]
@@ -26,28 +26,6 @@ impl TreeSitterParser {
     pub fn new(language: Language) -> Self {
         Self { language }
     }
-}
-
-fn unsupported_language(lang: Language) -> CortexError {
-    let feature = match lang {
-        Language::Rust => "lang-rust",
-        Language::C => "lang-c",
-        Language::Cpp => "lang-cpp",
-        Language::Python => "lang-python",
-        Language::Go => "lang-go",
-        Language::TypeScript => "lang-typescript",
-        Language::JavaScript => "lang-javascript",
-        Language::Java => "lang-java",
-        Language::Php => "lang-php",
-        Language::Ruby => "lang-ruby",
-        Language::Kotlin => "lang-kotlin",
-        Language::Swift => "lang-swift",
-        Language::Json => "lang-json",
-        Language::Shell => "lang-shell",
-    };
-    CortexError::UnsupportedLanguage(format!(
-        "{lang:?} parser not enabled; enable the `cortex-parser/{feature}` feature"
-    ))
 }
 
 impl Parser for TreeSitterParser {
@@ -84,7 +62,12 @@ impl Parser for TreeSitterParser {
             #[cfg(feature = "lang-shell")]
             Language::Shell => languages::shell::extract(source, path, &tree),
             #[cfg(not(feature = "full"))]
-            lang => return Err(unsupported_language(lang)),
+            lang => {
+                let feat = format!("lang-{}", format!("{:?}", lang).to_ascii_lowercase());
+                return Err(CortexError::UnsupportedLanguage(format!(
+                    "{lang:?} parser not enabled; enable the `cortex-parser/{feat}` feature"
+                )));
+            }
         };
 
         Ok(result)

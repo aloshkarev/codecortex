@@ -194,7 +194,7 @@ pub const DEFAULT_INDEXER_PARSE_BATCH_SIZE: usize = 160;
 /// Default FalkorDB write pool: half of available CPUs, clamped to [2, 8].
 pub fn default_write_pool_size() -> usize {
     std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).max(2).min(8))
+        .map(|n| (n.get() / 2).clamp(2, 8))
         .unwrap_or(2)
 }
 
@@ -359,7 +359,7 @@ fn default_indexing_profile_str() -> String {
 
 fn default_daemon_index_workers() -> usize {
     std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).max(1).min(4))
+        .map(|n| (n.get() / 2).clamp(1, 4))
         .unwrap_or(1)
 }
 
@@ -533,7 +533,7 @@ impl CortexConfig {
             ));
         }
         if self.a2a.enabled
-            && self.mcp.network.allow_remote == false
+            && !self.mcp.network.allow_remote
             && self.mcp.network.listen.starts_with("0.0.0.0")
         {
             return Err(CortexError::Config(
@@ -668,7 +668,7 @@ fn migrate_toml_value(value: &mut toml::Value) {
     }
 }
 
-fn expand_tilde(path: &PathBuf) -> PathBuf {
+fn expand_tilde(path: &Path) -> PathBuf {
     let s = path.to_string_lossy();
     if let Some(rest) = s.strip_prefix("~/") {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
@@ -676,7 +676,7 @@ fn expand_tilde(path: &PathBuf) -> PathBuf {
     } else if s == "~" {
         PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".to_string()))
     } else {
-        path.clone()
+        path.to_path_buf()
     }
 }
 

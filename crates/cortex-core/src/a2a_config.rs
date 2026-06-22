@@ -9,17 +9,14 @@ use std::path::PathBuf;
 /// How a role is executed in the hybrid A2A topology.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum A2aRoleMode {
+    #[default]
     InProcess,
     External,
     Disabled,
 }
 
-impl Default for A2aRoleMode {
-    fn default() -> Self {
-        Self::InProcess
-    }
-}
 
 /// Per-role A2A endpoint, execution mode, and executable manifest fields.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +133,7 @@ impl Default for A2aHostGuardConfig {
 /// Build validation invoked by the A2A validator role (`validate_build`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct A2aValidateConfig {
     /// Explicit command (program + args). When empty, auto-detect from repo layout.
     pub command: Vec<String>,
@@ -143,14 +141,6 @@ pub struct A2aValidateConfig {
     pub working_directory: Option<PathBuf>,
 }
 
-impl Default for A2aValidateConfig {
-    fn default() -> Self {
-        Self {
-            command: Vec::new(),
-            working_directory: None,
-        }
-    }
-}
 
 /// Resolved build-validation invocation for a repository root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +309,7 @@ impl Default for A2aPrReviewConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct A2aWorkflowsConfig {
     pub consensus_review: A2aConsensusReviewConfig,
     pub patch_plan: A2aPatchPlanConfig,
@@ -326,16 +317,6 @@ pub struct A2aWorkflowsConfig {
     pub pr_review: A2aPrReviewConfig,
 }
 
-impl Default for A2aWorkflowsConfig {
-    fn default() -> Self {
-        Self {
-            consensus_review: A2aConsensusReviewConfig::default(),
-            patch_plan: A2aPatchPlanConfig::default(),
-            impact_review: A2aImpactReviewConfig::default(),
-            pr_review: A2aPrReviewConfig::default(),
-        }
-    }
-}
 
 impl A2aWorkflowsConfig {
     pub fn is_enabled(&self, name: &str) -> bool {
@@ -361,16 +342,13 @@ impl A2aWorkflowsConfig {
 /// Task persistence backend for A2A sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum A2aTaskStoreKind {
+    #[default]
     Memory,
     Sled,
 }
 
-impl Default for A2aTaskStoreKind {
-    fn default() -> Self {
-        Self::Memory
-    }
-}
 
 /// Top-level `[a2a]` configuration block.
 #[derive(Debug, Clone, Serialize, Deserialize)]

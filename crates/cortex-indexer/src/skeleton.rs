@@ -383,8 +383,8 @@ pub fn summarize_type(ty: &str, max_len: usize) -> String {
     let open_count = ty.chars().filter(|&c| c == '<').count();
     let close_count = ty.chars().filter(|&c| c == '>').count();
 
-    if open_count > 0 && open_count == close_count {
-        if let Some(first_angle) = ty.find('<') {
+    if open_count > 0 && open_count == close_count
+        && let Some(first_angle) = ty.find('<') {
             let base_type = &ty[..first_angle];
 
             let mut depth = 0;
@@ -420,7 +420,6 @@ pub fn summarize_type(ty: &str, max_len: usize) -> String {
                 return format!("{}<...>", base_type);
             }
         }
-    }
 
     if (ty.starts_with("fn(") || ty.starts_with("Fn(") || ty.starts_with("impl Fn("))
         && let Some(paren_end) = find_matching_paren(ty)

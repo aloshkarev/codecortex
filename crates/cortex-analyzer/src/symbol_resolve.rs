@@ -267,7 +267,7 @@ impl SymbolResolver {
         let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(rows
             .iter()
-            .filter_map(|r| row_to_hit(r))
+            .filter_map(row_to_hit)
             .filter(|h| is_definitional_kind(&h.kind))
             .collect())
     }
@@ -298,7 +298,7 @@ impl SymbolResolver {
         let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(rows
             .iter()
-            .filter_map(|r| row_to_hit(r))
+            .filter_map(row_to_hit)
             .filter(|h| is_definitional_kind(&h.kind))
             .collect())
     }
@@ -343,7 +343,7 @@ impl SymbolResolver {
             params.push(("branch", b.clone()));
         }
         let rows = self.graph.query_with_params(&cypher, params).await?;
-        Ok(rows.iter().filter_map(|r| row_to_hit(r)).collect())
+        Ok(rows.iter().filter_map(row_to_hit).collect())
     }
 
     fn branch_clause(&self, node_var: &str) -> String {

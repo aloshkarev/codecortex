@@ -442,7 +442,13 @@ pub(crate) async fn get_patch_context(
     h: &CortexHandler,
     req: crate::requests::PatchContextReq,
 ) -> Result<CallToolResult, McpError> {
-    let started = Instant::now();
+    let started = match h.ensure_enabled(
+        "mcp.patch_context.enabled",
+        "get_patch_context is disabled by feature flag",
+    ) {
+        Ok(s) => s,
+        Err(res) => return Ok(res),
+    };
     if req.task.trim().is_empty() {
         return Ok(EnvelopeBuilder::new(started).error(
             "INVALID_ARGUMENT",
@@ -450,11 +456,42 @@ pub(crate) async fn get_patch_context(
             None,
         ));
     }
-    // Full implementation moved from handler; uses intelligence::build_patch_pack, cache, savings, etc.
-    // For brevity in step, delegate pattern + skeleton (expand similarly to get_context_capsule).
-    let _ = h.graph_client().await?;
-    Ok(EnvelopeBuilder::new(started)
-        .success(json!({"task": req.task, "note": "patch context sibling extracted"})))
+    let repo_scope = req
+        .include_paths
+        .as_ref()
+        .and_then(|v| v.first().cloned())
+        .unwrap_or_else(|| ".".to_string());
+    let client = match h.graph_client().await {
+        Ok(c) => c,
+        Err(_) => {
+            return Ok(EnvelopeBuilder::new(started).error(
+                "GRAPH_UNREACHABLE",
+                "Graph database unreachable for patch context. Repair index first.",
+                Some(json!({"suggestion": ["check_health", "index_status"]})),
+            ));
+        }
+    };
+    let analyzer = cortex_analyzer::Analyzer::new(client.clone());
+    let budget = req.budget_tokens.unwrap_or(8000) as u32;
+    let scope = crate::intelligence::ScopeFilters {
+        include_paths: req.include_paths.clone().unwrap_or_default(),
+        exclude_paths: req.exclude_paths.clone().unwrap_or_default(),
+        ..Default::default()
+    };
+    let params = crate::intelligence::PatchContextParams {
+        task: req.task.clone(),
+        mode: req.mode.clone(),
+        budget_tokens: budget,
+        scope,
+    };
+    let pack = crate::intelligence::build_patch_pack(&client, &analyzer, &repo_scope, &params, None).await;
+    Ok(pack.to_envelope(
+        "get_patch_context",
+        started,
+        req.include_paths.clone().unwrap_or_default(),
+        req.exclude_paths.clone().unwrap_or_default(),
+        vec![],
+    ))
 }
 
 pub(crate) async fn get_delta_context(
@@ -462,8 +499,37 @@ pub(crate) async fn get_delta_context(
     req: crate::requests::DeltaContextReq,
 ) -> Result<CallToolResult, McpError> {
     let started = Instant::now();
-    // Similar extraction for delta.
-    Ok(EnvelopeBuilder::new(started).success(json!({"delta": true})))
+    let client = match h.graph_client().await {
+        Ok(c) => c,
+        Err(_) => {
+            return Ok(EnvelopeBuilder::new(started).error(
+                "GRAPH_UNREACHABLE",
+                "Graph database unreachable for delta context.",
+                None,
+            ));
+        }
+    };
+    let repo = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
+    let source = req.source_branch.clone().unwrap_or_else(|| "HEAD".to_string());
+    let target = req.target_branch.clone().unwrap_or_else(|| "main".to_string());
+    let delta = crate::intelligence::compute_delta_context(
+        &client,
+        &repo,
+        &source,
+        &target,
+        req.budget_tokens.unwrap_or(6000) as u32,
+        &crate::intelligence::ScopeFilters {
+            include_paths: req.include_paths.clone().unwrap_or_default(),
+            exclude_paths: req.exclude_paths.clone().unwrap_or_default(),
+            ..Default::default()
+        },
+    )
+    .await;
+    Ok(EnvelopeBuilder::new(started).success(json!({
+        "source_branch": source,
+        "target_branch": target,
+        "delta": delta
+    })))
 }
 
 // Add get_test_context, summarize_module, estimate_context_cost, recommend_tools, etc. following same pattern.

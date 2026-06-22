@@ -39,7 +39,7 @@ pub fn canonical_display_path(path: &Path) -> String {
 
 /// Normalize a root (file -> parent; else the path) with lossy canonicalization.
 /// Exact original semantics preserved for nonexistent paths (fallback to raw input on error).
-pub(crate) fn normalize_root(path: &Path) -> PathBuf {
+pub fn normalize_root(path: &Path) -> PathBuf {
     if path.is_file() {
         path.parent()
             .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))

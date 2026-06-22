@@ -347,8 +347,8 @@ impl SmartWatchSession {
         }
 
         let mut filter = filter_builder.build();
-        if config.use_cortexignore {
-            if let Some(ref repo) = config.repo_root {
+        if config.use_cortexignore
+            && let Some(ref repo) = config.repo_root {
                 let cortex_config = CortexConfig::load().unwrap_or_default();
                 filter = filter.with_cortex_ignore_scoped(
                     repo,
@@ -357,7 +357,6 @@ impl SmartWatchSession {
                     &config.policy_excludes,
                 );
             }
-        }
 
         Self {
             inner,

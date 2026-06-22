@@ -252,11 +252,10 @@ pub fn task_wire_to_spec_json_with_options(
     include_artifacts: bool,
 ) -> Result<Value> {
     let mut value = serde_json::to_value(wire).map_err(|e| anyhow!("task json: {e}"))?;
-    if !include_artifacts {
-        if let Value::Object(map) = &mut value {
+    if !include_artifacts
+        && let Value::Object(map) = &mut value {
             map.remove("artifacts");
         }
-    }
     Ok(value)
 }
 
@@ -282,13 +281,9 @@ pub fn send_request_wire_to_proto(req: &SendMessageRequestWire) -> SendMessageRe
 pub fn send_response_wire_to_proto(resp: &SendMessageResponseWire) -> SendMessageResponse {
     let payload = if let Some(t) = &resp.task {
         Some(send_message_response::Payload::Task(task_wire_to_proto(t)))
-    } else if let Some(m) = &resp.message {
-        Some(send_message_response::Payload::Message(
+    } else { resp.message.as_ref().map(|m| send_message_response::Payload::Message(
             message_wire_to_proto(m),
-        ))
-    } else {
-        None
-    };
+        )) };
     SendMessageResponse { payload }
 }
 

@@ -134,7 +134,7 @@ impl EdgeSpill {
         if !chunk.is_empty() {
             let t_bolt = Instant::now();
             bolt_executions += writer
-                .write_edges_profiled(&chunk, profile.as_deref_mut())
+                .write_edges_profiled(&chunk, profile)
                 .await?;
             if profile_on {
                 bolt_time += t_bolt.elapsed();

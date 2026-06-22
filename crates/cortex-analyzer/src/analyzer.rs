@@ -3,7 +3,7 @@
 //! All queries use parameterized inputs to prevent Cypher injection attacks.
 
 use crate::{ReviewAnalyzer, ReviewInput, ReviewReport};
-use cortex_core::{Language, ProjectProfile, Result, SearchKind};
+use cortex_core::{ProjectProfile, Result, SearchKind};
 use cortex_graph::GraphClient;
 use serde_json::Value;
 
@@ -78,11 +78,10 @@ fn collect_paths(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
             for (k, v) in map {
-                if (k == "path" || k.ends_with(".path")) && v.is_string() {
-                    if let Some(path) = v.as_str() {
+                if (k == "path" || k.ends_with(".path")) && v.is_string()
+                    && let Some(path) = v.as_str() {
                         out.push(path.to_string());
                     }
-                }
                 collect_paths(v, out);
             }
         }
@@ -711,7 +710,7 @@ impl Analyzer {
             )
             .await
         {
-            let mut langs: Vec<(String, i64)> = rows
+            let langs: Vec<(String, i64)> = rows
                 .into_iter()
                 .filter_map(|r| {
                     let l = r
@@ -760,8 +759,8 @@ impl Analyzer {
 
         // 3. Framework / ecosystem signals + tech stack from Cargo.toml (deps, features for better autoconfig)
         let cargo_toml = root.join("Cargo.toml");
-        if cargo_toml.exists() {
-            if let Ok(s) = std::fs::read_to_string(&cargo_toml) {
+        if cargo_toml.exists()
+            && let Ok(s) = std::fs::read_to_string(&cargo_toml) {
                 for (needle, sig) in [
                     ("tokio", "tokio"),
                     ("axum", "axum"),
@@ -819,7 +818,6 @@ impl Analyzer {
                     }
                 }
             }
-        }
 
         // Extra workspace / resolver signals for richer profile (drives agents/skills selection)
         // (re-parse is cheap)
@@ -840,8 +838,8 @@ impl Analyzer {
         let mut tops = vec![];
         for base in ["crates", "src"] {
             let p = root.join(base);
-            if p.is_dir() {
-                if let Ok(rd) = std::fs::read_dir(&p) {
+            if p.is_dir()
+                && let Ok(rd) = std::fs::read_dir(&p) {
                     for e in rd.flatten() {
                         if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                             tops.push(e.file_name().to_string_lossy().to_string());
@@ -851,7 +849,6 @@ impl Analyzer {
                         }
                     }
                 }
-            }
         }
         profile.top_modules = tops;
 

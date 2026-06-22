@@ -85,7 +85,6 @@ use cortex_analyzer::{
     detect_inappropriate_intimacy_with_context, detect_shotgun_surgery,
     detect_shotgun_surgery_with_context,
 };
-use cortex_core::ProjectProfile;
 use cortex_core::{CortexConfig, FileChangeType, FileDiff, GitOperations, SearchKind};
 use cortex_graph::{BundleStore, CrossProjectQueryBuilder, GraphClient, is_branch_index_current};
 use cortex_indexer::{IndexChangePlan, Indexer};
@@ -453,7 +452,11 @@ enum WorkspaceCommand {
         #[arg(long)]
         watch: bool,
         /// Comma-separated list of editor targets to configure (cursor,zed,grok,hermes,codex,gemini,claude,cli,all). Default enables common ones for broad automation (claude supported via explicit target, 'cli', or marker detection).
-        #[arg(long, value_delimiter = ',', default_value = "cursor,zed,grok,hermes,codex,gemini,claude,cli")]
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "cursor,zed,grok,hermes,codex,gemini,claude,cli"
+        )]
         targets: Vec<String>,
     },
 }
@@ -1160,31 +1163,52 @@ async fn run_workspace_bootstrap(
 
     // Auto-detect editors present in workspace for broader automation if 'all' or broad default used
     let mut detected = Vec::new();
-    if repo_path.join(".cursor").exists() { detected.push("cursor".to_string()); }
-    if repo_path.join(".grok").exists() || repo_path.join(".grok/settings.json").exists() { detected.push("grok".to_string()); }
-    if repo_path.join("GEMINI.md").exists() { detected.push("gemini".to_string()); }
-    if repo_path.join("AGENTS.md").exists() { detected.push("codex".to_string()); detected.push("hermes".to_string()); }
-    if repo_path.join(".config/zed/settings.json").exists() || repo_path.join(".zed").exists() { detected.push("zed".to_string()); }
-    if repo_path.join(".config/claude").exists() || repo_path.join("CLAUDE.md").exists() { detected.push("claude".to_string()); }
+    if repo_path.join(".cursor").exists() {
+        detected.push("cursor".to_string());
+    }
+    if repo_path.join(".grok").exists() || repo_path.join(".grok/settings.json").exists() {
+        detected.push("grok".to_string());
+    }
+    if repo_path.join("GEMINI.md").exists() {
+        detected.push("gemini".to_string());
+    }
+    if repo_path.join("AGENTS.md").exists() {
+        detected.push("codex".to_string());
+        detected.push("hermes".to_string());
+    }
+    if repo_path.join(".config/zed/settings.json").exists() || repo_path.join(".zed").exists() {
+        detected.push("zed".to_string());
+    }
+    if repo_path.join(".config/claude").exists() || repo_path.join("CLAUDE.md").exists() {
+        detected.push("claude".to_string());
+    }
 
     // Fetch real ProjectProfile
     let mut project_profile: Option<cortex_core::ProjectProfile> = None;
-    let mut config = CortexConfig::load()?;
-    if let Ok(client) = cortex_graph::GraphClient::connect(&config).await {
-        if let Ok(p) = cortex_analyzer::Analyzer::new(client)
+    let config = CortexConfig::load()?;
+    if let Ok(client) = cortex_graph::GraphClient::connect(&config).await
+        && let Ok(p) = cortex_analyzer::Analyzer::new(client)
             .project_profile(&repo_path.display().to_string())
             .await
         {
             project_profile = Some(p);
         }
-    }
 
     let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &pack_root);
     opts.overwrite = overwrite;
     opts.non_interactive = overwrite;
     opts.profile = project_profile.clone();
     let mut effective_targets = if targets.is_empty() || targets.iter().any(|t| t == "all") {
-        vec!["cursor".to_string(), "zed".to_string(), "grok".to_string(), "hermes".to_string(), "codex".to_string(), "gemini".to_string(), "claude".to_string(), "cli".to_string()]
+        vec![
+            "cursor".to_string(),
+            "zed".to_string(),
+            "grok".to_string(),
+            "hermes".to_string(),
+            "codex".to_string(),
+            "gemini".to_string(),
+            "claude".to_string(),
+            "cli".to_string(),
+        ]
     } else {
         targets.clone()
     };
@@ -1197,10 +1221,16 @@ async fn run_workspace_bootstrap(
     opts.targets = Some(effective_targets.clone());
     opts.install_skills = true;
     opts.install_agents = true;
-    opts.install_hooks = effective_targets.iter().any(|t| t == "cursor" || t == "grok" || t == "all");
-    opts.install_rules = effective_targets.iter().any(|t| t == "cursor" || t == "zed" || t == "all");
+    opts.install_hooks = effective_targets
+        .iter()
+        .any(|t| t == "cursor" || t == "grok" || t == "all");
+    opts.install_rules = effective_targets
+        .iter()
+        .any(|t| t == "cursor" || t == "zed" || t == "all");
     opts.install_mcp = true;
-    opts.install_cursor_mcp = effective_targets.iter().any(|t| t == "cursor" || t == "all");
+    opts.install_cursor_mcp = effective_targets
+        .iter()
+        .any(|t| t == "cursor" || t == "all");
     let result = install_agent_pack(opts).map_err(|e| anyhow::anyhow!(e))?;
 
     let mut out = serde_json::json!({
@@ -1212,7 +1242,8 @@ async fn run_workspace_bootstrap(
     // This ensures full automation for mcp setup per editor.
     for t in &effective_targets {
         let ed = t.to_lowercase();
-        let mut snippet = generate_editor_mcp_config(&ed, false, &project_profile, &serde_json::json!({}));
+        let mut snippet =
+            generate_editor_mcp_config(&ed, false, &project_profile, &serde_json::json!({}));
         if let Some(obj) = snippet.as_object_mut() {
             obj.remove("profile_hint");
             obj.remove("a2a_guidance");
@@ -1220,30 +1251,34 @@ async fn run_workspace_bootstrap(
         let (p, final_snippet) = match ed.as_str() {
             "cursor" | "claude" => (".cursor/mcp.json", snippet),
             "grok" => (".grok/mcp.json", snippet),
-            "zed" => ("zed-context-servers.json", serde_json::json!({
-                "context_servers": {
-                    "codecortex": {
-                        "source": "custom",
-                        "command": "cortex",
-                        "args": ["mcp", "start"]
+            "zed" => (
+                "zed-context-servers.json",
+                serde_json::json!({
+                    "context_servers": {
+                        "codecortex": {
+                            "source": "custom",
+                            "command": "cortex",
+                            "args": ["mcp", "start"]
+                        }
                     }
-                }
-            })),
+                }),
+            ),
             "codex" | "hermes" => (".config/codex/mcp.json", snippet),
             "gemini" => ("gemini-mcp.json", snippet),
             _ => ("mcp.json", snippet),
         };
         let path = repo_path.join(p);
-        if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let should_w = !path.exists() || overwrite;
-        if should_w {
-            if let Ok(s) = serde_json::to_string_pretty(&final_snippet) {
+        if should_w
+            && let Ok(s) = serde_json::to_string_pretty(&final_snippet) {
                 let _ = std::fs::write(&path, s);
             }
-        }
     }
 
-    // Populate .ai-sync.toml 
+    // Populate .ai-sync.toml
     // Use profile if available for rich activation; always ensure [targets] for editors.
     let manifest_path = repo_path.join(".ai-sync.toml");
     let should_write = !manifest_path.exists() || overwrite;
@@ -1303,7 +1338,11 @@ agents = [{}]
                     .map(|a| format!("\"{}\"", a))
                     .collect::<Vec<_>>()
                     .join(", "),
-                effective_targets.iter().map(|t| format!("{} = true", t)).collect::<Vec<_>>().join("\n")
+                effective_targets
+                    .iter()
+                    .map(|t| format!("{} = true", t))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             );
             if std::fs::write(&manifest_path, content).is_ok() {
                 out["created"] = serde_json::json!([".ai-sync.toml"]);
@@ -1315,7 +1354,11 @@ agents = [{}]
 {}
 # Run 'cortex index' then re-bootstrap for full [project_profile] + [activation] from recommended_activation
 "#,
-                effective_targets.iter().map(|t| format!("{} = true", t)).collect::<Vec<_>>().join("\n")
+                effective_targets
+                    .iter()
+                    .map(|t| format!("{} = true", t))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             );
             if std::fs::write(&manifest_path, basic).is_ok() {
                 out["created"] = serde_json::json!([".ai-sync.toml (basic)"]);
@@ -1328,22 +1371,42 @@ agents = [{}]
         for t in &effective_targets {
             let ed = t.to_lowercase();
             let (path, body): (String, Option<String>) = match ed.as_str() {
-                "cursor" => (".cursor/rules/codecortex-project.mdc".to_string(), Some(format!(r#"---
+                "cursor" => (
+                    ".cursor/rules/codecortex-project.mdc".to_string(),
+                    Some(r#"---
 description: Basic CodeCortex profile guidance
 alwaysApply: true
 ---
 # CodeCortex (no profile yet - run index + re-bootstrap)
-"#))),
-                "grok" => (".grok/project-guidance.md".to_string(), Some("# CodeCortex for Grok (basic - re-bootstrap after index)\n".to_string())),
-                "zed" => ("ZED_GUIDANCE.md".to_string(), Some("# CodeCortex + Zed (basic)\n".to_string())),
-                "gemini" => ("GEMINI.md".to_string(), Some("# CodeCortex for Gemini (basic)\n".to_string())),
-                "codex" | "hermes" => ("AGENTS.md".to_string(), Some("<!-- managed-by: codecortex -->\n# CodeCortex (basic)\n".to_string())),
-                "claude" | "cli" => ("CLAUDE.md".to_string(), Some("# CodeCortex (basic)\n".to_string())),
+"#.to_string()),
+                ),
+                "grok" => (
+                    ".grok/project-guidance.md".to_string(),
+                    Some("# CodeCortex for Grok (basic - re-bootstrap after index)\n".to_string()),
+                ),
+                "zed" => (
+                    "ZED_GUIDANCE.md".to_string(),
+                    Some("# CodeCortex + Zed (basic)\n".to_string()),
+                ),
+                "gemini" => (
+                    "GEMINI.md".to_string(),
+                    Some("# CodeCortex for Gemini (basic)\n".to_string()),
+                ),
+                "codex" | "hermes" => (
+                    "AGENTS.md".to_string(),
+                    Some("<!-- managed-by: codecortex -->\n# CodeCortex (basic)\n".to_string()),
+                ),
+                "claude" | "cli" => (
+                    "CLAUDE.md".to_string(),
+                    Some("# CodeCortex (basic)\n".to_string()),
+                ),
                 _ => (format!("{}-guidance.md", ed), None),
             };
             if let Some(b) = body {
                 let p = repo_path.join(path);
-                if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
                 if !p.exists() || overwrite {
                     let _ = std::fs::write(&p, b);
                 }
@@ -1369,8 +1432,8 @@ alwaysApply: true
         ));
     }
     for (i, c) in cat_candidates.iter().enumerate() {
-        if let Ok(s) = std::fs::read_to_string(c) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+        if let Ok(s) = std::fs::read_to_string(c)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
                 let key = match i % 3 {
                     0 => "mcp",
                     1 => "skills",
@@ -1378,7 +1441,6 @@ alwaysApply: true
                 };
                 catalogs[key] = v;
             }
-        }
     }
     if let Ok(raw) = std::fs::read_to_string("mcp/servers.toml") {
         let svs: Vec<String> = raw
@@ -1390,8 +1452,8 @@ alwaysApply: true
         catalogs["servers_toml"] = serde_json::to_value(svs).unwrap_or_default();
     }
     let mut relevant_catalogs = serde_json::json!({});
-    if let Some(p) = &project_profile {
-        if let Some(primary) = &p.primary_language {
+    if let Some(p) = &project_profile
+        && let Some(primary) = &p.primary_language {
             for (cat_name, cat_val) in catalogs.as_object().unwrap_or(&serde_json::Map::new()) {
                 if let Some(by_lang) = cat_val.get("by_language").and_then(|b| b.get(primary)) {
                     relevant_catalogs[cat_name]["by_language_match"] = by_lang.clone();
@@ -1410,8 +1472,7 @@ alwaysApply: true
                 }
             }
         }
-    }
-    if relevant_catalogs.as_object().map_or(true, |m| m.is_empty()) {
+    if relevant_catalogs.as_object().is_none_or(|m| m.is_empty()) {
         relevant_catalogs = catalogs.clone();
     }
 
@@ -1675,14 +1736,13 @@ async fn run_mcp(
             // Fetch profile for richer config if graph available (increase effectiveness)
             let profile = {
                 let mut p = None;
-                if let Ok(client) = cortex_graph::GraphClient::connect(config).await {
-                    if let Ok(pp) = cortex_analyzer::Analyzer::new(client)
+                if let Ok(client) = cortex_graph::GraphClient::connect(config).await
+                    && let Ok(pp) = cortex_analyzer::Analyzer::new(client)
                         .project_profile(".")
                         .await
                     {
                         p = Some(pp);
                     }
-                }
                 p
             };
             // Richer catalogs for A2A integration in config
@@ -1714,28 +1774,31 @@ async fn run_mcp(
                 }
             }
             let mut relevant = serde_json::json!({});
-            if let Some(pp) = &profile {
-                if let Some(pl) = &pp.primary_language {
+            if let Some(pp) = &profile
+                && let Some(pl) = &pp.primary_language {
                     for (k, v) in catalogs.as_object().unwrap_or(&serde_json::Map::new()) {
                         if let Some(by) = v.get("by_language").and_then(|b| b.get(pl)) {
                             relevant[k]["by_language"] = by.clone();
                         }
                     }
                 }
-            }
             let snippet = generate_editor_mcp_config(&editor, with_a2a, &profile, &relevant);
             if write {
                 match editor.as_str() {
                     "cursor" | "claude" => {
                         let p = std::path::Path::new(".cursor/mcp.json");
-                        if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
+                        if let Some(parent) = p.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
                         if let Ok(s) = serde_json::to_string_pretty(&snippet) {
                             let _ = std::fs::write(p, s);
                             println!("Wrote {}", p.display());
                         }
                         if editor == "claude" {
                             let cp = std::path::Path::new(".claude/mcp.json");
-                            if let Some(parent) = cp.parent() { let _ = std::fs::create_dir_all(parent); }
+                            if let Some(parent) = cp.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
                             if let Ok(s) = serde_json::to_string_pretty(&snippet) {
                                 let _ = std::fs::write(cp, s);
                                 println!("Wrote {}", cp.display());
@@ -1744,7 +1807,9 @@ async fn run_mcp(
                     }
                     "grok" | "grokcli" | "grokbuild" => {
                         let p = std::path::Path::new(".grok/mcp.json");
-                        if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
+                        if let Some(parent) = p.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
                         if let Ok(s) = serde_json::to_string_pretty(&snippet) {
                             let _ = std::fs::write(p, s);
                             println!("Wrote {}", p.display());
@@ -1764,16 +1829,24 @@ async fn run_mcp(
                         let p = std::path::Path::new("zed-context-servers.json");
                         if let Ok(s) = serde_json::to_string_pretty(&zed_snippet) {
                             let _ = std::fs::write(p, s);
-                            println!("Wrote {} (merge 'context_servers' into ~/.config/zed/settings.json)", p.display());
+                            println!(
+                                "Wrote {} (merge 'context_servers' into ~/.config/zed/settings.json)",
+                                p.display()
+                            );
                         }
                     }
                     "codex" | "hermes" => {
                         // Common locations for Codex/Hermes style
                         let p = std::path::Path::new(".config/codex/mcp.json"); // or similar for hermes
-                        if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
+                        if let Some(parent) = p.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
                         if let Ok(s) = serde_json::to_string_pretty(&snippet) {
                             let _ = std::fs::write(p, s);
-                            println!("Wrote {} (or merge for your Codex/Hermes install)", p.display());
+                            println!(
+                                "Wrote {} (or merge for your Codex/Hermes install)",
+                                p.display()
+                            );
                         }
                         // also project level
                         let p2 = std::path::Path::new("mcp.json");
@@ -1786,7 +1859,10 @@ async fn run_mcp(
                         let p = std::path::Path::new("GEMINI_MCP.json");
                         if let Ok(s) = serde_json::to_string_pretty(&snippet) {
                             let _ = std::fs::write(p, s);
-                            println!("Wrote {} (include in Gemini config or instructions)", p.display());
+                            println!(
+                                "Wrote {} (include in Gemini config or instructions)",
+                                p.display()
+                            );
                         }
                     }
                     _ => {
@@ -1830,7 +1906,9 @@ async fn run_mcp(
                     println!(
                         "#   Profile-aware guidance: .cursor/rules/codecortex-project.mdc + .grok/project-guidance.md + ZED_GUIDANCE.md + GEMINI.md + AGENTS.md (for codex/hermes) + CLAUDE.md"
                     );
-                    println!("#   For full multi-editor: use `cortex workspace bootstrap` (auto-detects or --targets cursor,gemini,codex,hermes,grok,zed,claude)");
+                    println!(
+                        "#   For full multi-editor: use `cortex workspace bootstrap` (auto-detects or --targets cursor,gemini,codex,hermes,grok,zed,claude)"
+                    );
                     if let Some(p) = &profile {
                         println!(
                             "#   Detected profile: primary={:?} signals={:?}",
@@ -2329,7 +2407,7 @@ async fn run_index(
         }
         Err(err) => {
             upsert_job(&job_id, "failed", err.to_string())?;
-            return Err(err.into());
+            return Err(err);
         }
     };
     pb.finish_and_clear();
@@ -2960,7 +3038,7 @@ async fn run_analyze_branch_diff(
     diff.changed_files.retain(|f| filters.matches_path(&f.path));
 
     diff.changed_files
-        .sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+        .sort_by_key(|a| a.path.to_lowercase());
 
     let mut by_change_type: BTreeMap<String, usize> = BTreeMap::new();
     let mut total_additions = 0usize;
@@ -3366,11 +3444,10 @@ fn parse_unified_diff_changed_ranges(patch: &str) -> HashMap<String, Vec<ReviewL
             current_path = None;
             continue;
         }
-        if line.starts_with("@@") {
-            if let (Some(path), Some(range)) = (current_path.as_ref(), parse_hunk_range(line)) {
+        if line.starts_with("@@")
+            && let (Some(path), Some(range)) = (current_path.as_ref(), parse_hunk_range(line)) {
                 out.entry(path.clone()).or_default().push(range);
             }
-        }
     }
     out
 }
@@ -6671,13 +6748,12 @@ fn find_git_repository_root_cli(path: &Path) -> Option<PathBuf> {
 fn resolve_cli_vector_git_context(path: &Path) -> (String, String) {
     if let Some(root) = find_git_repository_root_cli(path) {
         let git_ops = GitOperations::new(&root);
-        if git_ops.is_git_repo() {
-            if let (Ok(branch), Ok(revision)) =
+        if git_ops.is_git_repo()
+            && let (Ok(branch), Ok(revision)) =
                 (git_ops.get_current_branch(), git_ops.get_current_commit())
             {
                 return (branch, revision);
             }
-        }
     }
     ("main".to_string(), "unknown".to_string())
 }

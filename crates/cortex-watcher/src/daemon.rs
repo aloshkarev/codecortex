@@ -982,10 +982,7 @@ async fn process_pending_jobs_async(
     }
     let mut started = 0usize;
     while let Some(res) = join.join_next().await {
-        match res.map_err(|e| CortexError::Io(format!("daemon worker task: {e}")))?? {
-            Some(_) => started += 1,
-            None => {}
-        }
+        if let Some(_) = res.map_err(|e| CortexError::Io(format!("daemon worker task: {e}")))?? { started += 1 }
     }
     Ok(started)
 }
@@ -1222,7 +1219,7 @@ pub async fn run_daemon(paths: &DaemonPaths) -> Result<()> {
 
                 let process_started = Instant::now();
                 let started =
-                    process_pending_jobs_async(&paths, &executable, daemon_workers).await?;
+                    process_pending_jobs_async(paths, &executable, daemon_workers).await?;
                 if started > 0 {
                     increment_metric(&conn, "jobs_started", started as i64)?;
                 }

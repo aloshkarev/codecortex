@@ -595,8 +595,8 @@ pub fn extract_input_payload(task_description: &str) -> String {
         }
     }
     // Also support a YAML input_payload: | block at top level (simple heuristic without full parser)
-    if task_description.trim_start().starts_with("---") {
-        if let Some(ipos) = task_description.find("input_payload:") {
+    if task_description.trim_start().starts_with("---")
+        && let Some(ipos) = task_description.find("input_payload:") {
             let after = &task_description[ipos + "input_payload:".len()..];
             // Look for the next | or content until next top level key or ---
             let lines: Vec<&str> = after.lines().collect();
@@ -628,7 +628,6 @@ pub fn extract_input_payload(task_description: &str) -> String {
                 return joined.to_string();
             }
         }
-    }
     task_description.to_string()
 }
 

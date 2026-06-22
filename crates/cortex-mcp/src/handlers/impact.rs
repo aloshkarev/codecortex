@@ -5,9 +5,8 @@ use crate::cache::L1Cache;
 use crate::contracts::EnvelopeBuilder;
 use crate::handler::tool_params_hash;
 use crate::intelligence::{self, ImpactGraphParams};
-use crate::requests::{FindUsagesReq, ImpactGraphReq, LogicFlowReq};
-use cortex_analyzer::{Analyzer, ResolveSymbolInput};
-use cortex_core::SearchKind;
+use crate::requests::ImpactGraphReq;
+use cortex_analyzer::Analyzer;
 use rmcp::ErrorData as McpError;
 use rmcp::model::CallToolResult;
 use serde_json::{Value, json};
@@ -81,85 +80,62 @@ pub(crate) async fn get_impact_graph(
     ))
 }
 
-pub(crate) async fn search_logic_flow(
-    h: &CortexHandler,
-    req: LogicFlowReq,
-) -> Result<CallToolResult, McpError> {
-    let started = Instant::now();
-    if !h.tool_enabled("mcp.logic_flow.enabled", true) {
-        return Ok(h.unavailable(started, "search_logic_flow is disabled by feature flag"));
-    }
-    if req.from_symbol.trim().is_empty() || req.to_symbol.trim().is_empty() {
-        return Ok(EnvelopeBuilder::new(started).error(
-            "INVALID_ARGUMENT",
-            "from_symbol and to_symbol must not be empty",
-            None,
-        ));
-    }
-    let repo_scope = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
-    // Simplified; full logic flow extraction would use crate::logic_flow properly.
-    let _ = h.graph_client().await?;
-    Ok(EnvelopeBuilder::new(started)
-        .success(json!({ "paths": [], "note": "logic flow extraction in progress" })))
-}
-
-pub(crate) async fn find_all_usages(
-    h: &CortexHandler,
-    req: FindUsagesReq,
-) -> Result<CallToolResult, McpError> {
-    let started = Instant::now();
-    let (repo_scope, branch) =
-        h.resolve_navigation_scope(req.repo_path.as_deref(), None, req.branch.clone())?;
-    let branch_nav = branch.clone();
-    let resolver = h.build_symbol_resolver(Some(&repo_scope), branch).await?;
-    let from_file = req
-        .from_file
-        .as_deref()
-        .map(|f| cortex_analyzer::normalize_repo_relative_file(&repo_scope, f));
-    let _resolve = resolver
-        .resolve_definitions(&ResolveSymbolInput {
-            symbol: &req.symbol,
-            qualified_name: req.qualified_name.as_deref(),
-            from_file: from_file.as_deref(),
-            from_line: None,
-            repo_scope: repo_scope.clone(),
-        })
-        .await
-        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-    let graph = h.graph_client().await?;
-    let nav = cortex_analyzer::NavigationEngine::new(graph, repo_scope.clone(), branch_nav);
-    // Simplified extraction stub for compilation; full body from handler would be moved here.
-    let usages: Vec<Value> = vec![];
-    Ok(EnvelopeBuilder::new(started).success(json!({ "usages": usages })))
-}
-
 pub(crate) async fn analyze_code_relationships(
     h: &CortexHandler,
     req: crate::requests::RelationshipReq,
 ) -> Result<CallToolResult, McpError> {
     let started = Instant::now();
-    let repo_scope = req
-        .include_paths
-        .clone()
-        .unwrap_or_default()
-        .get(0)
-        .cloned()
-        .unwrap_or_else(|| ".".to_string());
-    let graph = h.graph_client().await?;
-    let analyzer = Analyzer::new(graph);
-    // Simplified; original does cypher based on query_type
-    let results = match req.query_type.as_str() {
-        "find_callers" => analyzer
-            .find_code(
-                &req.target.clone().unwrap_or_default(),
-                SearchKind::Pattern,
-                None,
-            )
-            .await
-            .unwrap_or_default(),
-        _ => vec![],
+    let a = match h
+        .scoped_analyzer_for_filters(req.include_paths.clone())
+        .await
+    {
+        Ok(a) => a,
+        Err(_) => {
+            return Ok(EnvelopeBuilder::new(started).error(
+                "GRAPH_UNREACHABLE",
+                "Graph database unreachable for relationship analysis. Repair index first.",
+                Some(json!({"suggestion": ["check_health", "index_status"]})),
+            ));
+        }
     };
-    Ok(EnvelopeBuilder::new(started).success(json!({ "results": results })))
+    let filters = crate::handler::build_analyze_filters(
+        req.include_paths.clone(),
+        req.include_files.clone(),
+        req.include_globs.clone(),
+        req.exclude_paths.clone(),
+        req.exclude_files.clone(),
+        req.exclude_globs.clone(),
+    )
+    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+    let t = req.target.as_deref().unwrap_or_default();
+    let t2 = req.target2.as_deref().unwrap_or_default();
+    let rows = match req.query_type.as_str() {
+        "find_callers" => a.callers_with_filters(t, Some(&filters)).await,
+        "find_callees" => a.callees_with_filters(t, Some(&filters)).await,
+        "find_all_callers" => a.all_callers_with_filters(t, Some(&filters)).await,
+        "find_all_callees" => a.all_callees_with_filters(t, Some(&filters)).await,
+        "call_chain" => {
+            a.call_chain_with_filters(t, t2, req.depth, Some(&filters))
+                .await
+        }
+        "class_hierarchy" => a.class_hierarchy_with_filters(t, Some(&filters)).await,
+        "dead_code" => a.dead_code_with_filters(Some(&filters)).await,
+        "overrides" => a.overrides_with_filters(t, Some(&filters)).await,
+        "module_deps" => a.module_dependencies_with_filters(t, Some(&filters)).await,
+        "variable_scope" => a.variable_scope_with_filters(t, Some(&filters)).await,
+        "find_importers" => a.find_importers_with_filters(t, Some(&filters)).await,
+        "find_by_decorator" => a.find_by_decorator_with_filters(t, Some(&filters)).await,
+        "find_by_argument" => a.find_by_argument_with_filters(t, Some(&filters)).await,
+        "find_complexity" => a.find_complexity_with_filters(t, Some(&filters)).await,
+        _ => {
+            return Err(McpError::invalid_params(
+                format!("unknown query_type: {}", req.query_type),
+                None,
+            ));
+        }
+    }
+    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+    Ok(EnvelopeBuilder::new(started).success(json!({ "results": rows })))
 }
 
 // Add more like find_dead_code, etc. as needed. For now core impact ones.

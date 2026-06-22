@@ -204,11 +204,10 @@ fn smart_merge_wizard_config(
                 "provider",
                 Item::Value(Value::from(config.llm.provider.clone())),
             );
-            if let Some(ref key) = config.llm.openai_api_key {
-                if !key.is_empty() {
+            if let Some(ref key) = config.llm.openai_api_key
+                && !key.is_empty() {
                     l.insert("openai_api_key", Item::Value(Value::from(key.clone())));
                 }
-            }
             l.insert(
                 "openai_embedding_model",
                 Item::Value(Value::from(config.llm.openai_embedding_model.clone())),
@@ -229,11 +228,10 @@ fn smart_merge_wizard_config(
         let a2a_item = doc
             .entry("a2a")
             .or_insert(Item::Table(toml_edit::Table::new()));
-        if let Some(table) = a2a_item.as_table_mut() {
-            if !table.contains_key("enabled") {
+        if let Some(table) = a2a_item.as_table_mut()
+            && !table.contains_key("enabled") {
                 table.insert("enabled", Item::Value(Value::from(true)));
             }
-        }
 
         // mcp.tools
         let mcp_item = doc
@@ -243,11 +241,10 @@ fn smart_merge_wizard_config(
             let tools_item = mcp
                 .entry("tools")
                 .or_insert(Item::Table(toml_edit::Table::new()));
-            if let Some(tools) = tools_item.as_table_mut() {
-                if !tools.contains_key("a2a_spawn_session") {
+            if let Some(tools) = tools_item.as_table_mut()
+                && !tools.contains_key("a2a_spawn_session") {
                     tools.insert("a2a_spawn_session", Item::Value(Value::from(true)));
                 }
-            }
         }
 
         // a2a.server + blackboard
@@ -255,20 +252,18 @@ fn smart_merge_wizard_config(
             let server = a2a
                 .entry("server")
                 .or_insert(Item::Table(toml_edit::Table::new()));
-            if let Some(s) = server.as_table_mut() {
-                if !s.contains_key("http_enabled") {
+            if let Some(s) = server.as_table_mut()
+                && !s.contains_key("http_enabled") {
                     s.insert("http_enabled", Item::Value(Value::from(true)));
                 }
-            }
             if !a2a.contains_key("blackboard") {
                 let bb = a2a
                     .entry("blackboard")
                     .or_insert(Item::Table(toml_edit::Table::new()));
-                if let Some(b) = bb.as_table_mut() {
-                    if !b.contains_key("enabled") {
+                if let Some(b) = bb.as_table_mut()
+                    && !b.contains_key("enabled") {
                         b.insert("enabled", Item::Value(Value::from(true)));
                     }
-                }
             }
         }
     }
@@ -584,7 +579,7 @@ pub fn run_setup_wizard(config: &mut CortexConfig) -> Result<()> {
 
                 // Offer to pull the model
                 let pull_model = Confirm::new()
-                    .with_prompt(&format!("Pull model '{}' if not present?", model))
+                    .with_prompt(format!("Pull model '{}' if not present?", model))
                     .default(true)
                     .interact()?;
 
@@ -744,11 +739,10 @@ pub fn run_setup_wizard(config: &mut CortexConfig) -> Result<()> {
 
     // Extra safety: if Grok was chosen, make absolutely sure the directory exists
     // right now, before we ask any further questions that might lead to writes inside it.
-    if editor_choice == grok_index {
-        if let Err(e) = std::fs::create_dir_all(".grok") {
+    if editor_choice == grok_index
+        && let Err(e) = std::fs::create_dir_all(".grok") {
             eprintln!("Warning: could not create .grok directory: {e}");
         }
-    }
 
     let enable_a2a = if editor_choice < grok_index + 1 {
         Confirm::new()
@@ -796,17 +790,16 @@ pub fn run_setup_wizard(config: &mut CortexConfig) -> Result<()> {
         };
 
         if Confirm::new()
-            .with_prompt(&format!("Write {} with A2A notes?", filename))
+            .with_prompt(format!("Write {} with A2A notes?", filename))
             .default(true)
             .interact()?
         {
             // Guarantee parent directory exists (robust against any path like ".grok/..." or ".cursor/...")
-            if let Some(parent) = std::path::Path::new(filename).parent() {
-                if !parent.as_os_str().is_empty() {
+            if let Some(parent) = std::path::Path::new(filename).parent()
+                && !parent.as_os_str().is_empty() {
                     std::fs::create_dir_all(parent)
                         .with_context(|| format!("creating directory for {}", filename))?;
                 }
-            }
             let content = serde_json::to_string_pretty(&mcp_snippet)
                 .with_context(|| format!("serializing A2A notes for {}", filename))?;
             std::fs::write(filename, content).with_context(|| format!("writing {}", filename))?;
@@ -890,12 +883,10 @@ pub fn run_setup_wizard(config: &mut CortexConfig) -> Result<()> {
         .with_prompt("Write wizard choices (FalkorDB / vector / LLM / A2A) via smart merge into ~/.cortex/config.toml ?")
         .default(true)
         .interact()?
-    {
-        if let Err(e) = smart_merge_wizard_config(config, enable_a2a, None) {
+        && let Err(e) = smart_merge_wizard_config(config, enable_a2a, None) {
             println!("{} Smart merge failed ({}); falling back to direct save", "⚠".yellow(), e);
             let _ = config.save();
         }
-    }
 
     // Generate .env file
     if Confirm::new()
@@ -925,11 +916,10 @@ CORTEX_FALKORDB_PASSWORD={}
             env_content.push_str(&format!("# Qdrant URI: {}\n", config.vector.qdrant_uri));
         }
 
-        if config.llm.provider == "openai" {
-            if let Some(ref key) = config.llm.openai_api_key {
+        if config.llm.provider == "openai"
+            && let Some(ref key) = config.llm.openai_api_key {
                 env_content.push_str(&format!("\n# OpenAI\nOPENAI_API_KEY={}\n", key));
             }
-        }
 
         std::fs::write(".env.cortex", env_content)?;
         println!("{} .env.cortex created", "✓".green());

@@ -225,11 +225,9 @@ fn extract_backtick_tools(text: &str) -> Vec<String> {
             if part.contains('_')
                 && part.chars().all(|c| c.is_ascii_lowercase() || c == '_')
                 && part.len() > 4
-            {
-                if !skills.contains(&part.to_string()) {
+                && !skills.contains(&part.to_string()) {
                     skills.push(part.to_string());
                 }
-            }
         }
     }
     skills
