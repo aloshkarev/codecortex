@@ -19,6 +19,7 @@ use super::language::{
 use crate::{CodeSmell, Severity, SmellConfig, SmellType};
 
 /// True when a braced/python/ruby function body ends at line `i`.
+#[allow(clippy::too_many_arguments)]
 fn function_body_closed(
     lines: &[&str],
     i: usize,
@@ -606,8 +607,8 @@ fn extract_switch_variable(line: &str) -> String {
     }
 
     // Other languages: switch (variable) { or switch variable {
-    if line.starts_with("switch ") {
-        let rest = &line[7..];
+    if let Some(rest) = line.strip_prefix("switch ") {
+
         let rest = rest.trim_start_matches('(');
         return rest
             .split([')', '{'])

@@ -19,6 +19,7 @@ pub fn compute_cyclomatic_complexity(source: &str) -> u32 {
 /// - Logical operators (&&, ||) but not at the top level
 ///
 /// See: https://www.sonarsource.com/resources/cognitive-complexity/
+#[allow(clippy::if_same_then_else)]
 pub fn compute_cognitive_complexity(source: &str) -> u32 {
     let bytes = source.as_bytes();
     let mut complexity = 0u32;

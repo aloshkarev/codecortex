@@ -1,0 +1,3 @@
+## 2026-06-24 - Rust HashMap Entry Cloning Bottleneck
+**Learning:** In Rust, using `HashMap::entry(key.clone()).or_insert(...)` on hot paths (like TF-IDF term frequency counters) causes unnecessary memory allocation on every single iteration, even when the entry already exists, because the `clone()` executes before the `entry` checks existence. For borrowed keys like `HashSet<&String>`, there is also a type mismatch if queried with `entry` against a `HashMap<String, V>`.
+**Action:** Always use `if let Some(val) = map.get_mut(key.as_str())` with a fallback to `map.insert(key.clone(), ...)` instead of `entry` on hot path frequency counting logic.
