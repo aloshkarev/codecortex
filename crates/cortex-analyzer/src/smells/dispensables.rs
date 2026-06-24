@@ -678,6 +678,7 @@ fn remove_strings_and_comments(line: &str, lang: SourceLanguage) -> String {
     let mut in_comment = false;
     let chars: Vec<char> = line.chars().collect();
 
+    #[allow(clippy::needless_range_loop)]
     for i in 0..chars.len() {
         let c = chars[i];
 
@@ -862,6 +863,7 @@ fn extract_function_calls(line: &str, lang: SourceLanguage) -> Vec<String> {
     let chars: Vec<char> = cleaned.chars().collect();
     let mut current_ident = String::new();
 
+    #[allow(clippy::needless_range_loop)]
     for i in 0..chars.len() {
         let c = chars[i];
 

@@ -495,6 +495,7 @@ fn extract_function_calls(line: &str) -> Vec<String> {
     let chars: Vec<char> = line.chars().collect();
     let mut current_ident = String::new();
 
+    #[allow(clippy::needless_range_loop)]
     for i in 0..chars.len() {
         let c = chars[i];
 

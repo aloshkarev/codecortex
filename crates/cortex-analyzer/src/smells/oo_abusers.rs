@@ -554,6 +554,7 @@ fn count_field_usages(lines: &[&str], field: &str, _class_name: &str) -> usize {
             format!("&mut self.{}", field),
         ];
 
+        #[allow(clippy::if_same_then_else)]
         if patterns.iter().any(|p| line.contains(p)) {
             count += 1;
         } else if !trimmed.starts_with("//") && line.contains(&format!(" {}", field)) {
