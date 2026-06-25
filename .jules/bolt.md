@@ -1,0 +1,3 @@
+## 2024-05-24 - Rust HashMap Entry API Allocation Trap
+**Learning:** Using `HashMap::entry(key.clone()).or_insert(...)` in a hot loop (like counting term frequencies in TF-IDF or BM25 indexing) forces a memory allocation for the key on *every single iteration*, even if the key already exists in the map. For text processing where vocabulary overlaps heavily, this causes massive unnecessary allocation overhead.
+**Action:** When updating frequencies or counts in hot loops, always use `if let Some(v) = map.get_mut(key) { *v += 1; } else { map.insert(key.clone(), 1); }`. Note that when the key is borrowed from a HashSet (e.g., `&String`), `.get_mut(key.as_str())` must be used to satisfy borrow checker bounds.
