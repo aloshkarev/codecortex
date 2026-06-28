@@ -26,7 +26,12 @@ pub fn term_frequency(terms: &[String]) -> HashMap<String, f64> {
     }
 
     for term in terms {
-        *tf.entry(term.clone()).or_insert(0.0) += 1.0;
+        // PERF: Avoid cloning the string if the term already exists in the map
+        if let Some(count) = tf.get_mut(term) {
+            *count += 1.0;
+        } else {
+            tf.insert(term.clone(), 1.0);
+        }
     }
 
     for count in tf.values_mut() {
@@ -101,7 +106,12 @@ impl TfIdfScorer {
         let seen: HashSet<&String> = doc.terms.iter().collect();
 
         for term in seen {
-            *self.document_frequencies.entry(term.clone()).or_insert(0) += 1;
+            // PERF: Avoid cloning the string if the term already exists in the map
+            if let Some(count) = self.document_frequencies.get_mut(term.as_str()) {
+                *count += 1;
+            } else {
+                self.document_frequencies.insert(term.clone(), 1);
+            }
         }
 
         self.idf_cache.clear();
@@ -247,7 +257,12 @@ impl Bm25Scorer {
 
         let seen: HashSet<&String> = doc.terms.iter().collect();
         for term in seen {
-            *self.document_frequencies.entry(term.clone()).or_insert(0) += 1;
+            // PERF: Avoid cloning the string if the term already exists in the map
+            if let Some(count) = self.document_frequencies.get_mut(term.as_str()) {
+                *count += 1;
+            } else {
+                self.document_frequencies.insert(term.clone(), 1);
+            }
         }
     }
 
