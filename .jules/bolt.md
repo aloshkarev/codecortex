@@ -1,0 +1,3 @@
+## 2024-06-30 - Avoid HashMap entry API with cloned keys on hot paths
+**Learning:** In highly frequent operations like TF-IDF token processing or document ranking, using `HashMap::entry(key.clone()).or_insert(...)` is a significant anti-pattern because the key is unconditionally cloned on every iteration, leading to unnecessary memory allocations and GC/drop overhead, even when the key already exists.
+**Action:** When updating a `HashMap` or `DashMap` where the key might exist and key creation involves a clone, prefer using a `get_mut`/`insert` two-step pattern instead: `if let Some(val) = map.get_mut(key) { ... } else { map.insert(key.clone(), ...); }` to defer allocation strictly to when a new entry is required.
