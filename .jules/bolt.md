@@ -1,0 +1,3 @@
+## 2024-07-05 - Avoid HashMap `.entry(key.clone()).or_insert(...)` in hot loops
+**Learning:** Using `HashMap::entry(key.clone()).or_insert(...)` inside a loop (like counting term frequencies) forces a heap allocation for the `String` key on *every* iteration, even if the key already exists. This causes unnecessary CPU and memory overhead on hot paths. Also, when querying a `HashMap<String, V>` with a key borrowed from a `HashSet<&String>`, using `.get_mut(term.as_str())` is required to avoid type mismatch errors.
+**Action:** Replace this pattern with a check like `if let Some(val) = map.get_mut(key)` with a fallback to `map.insert(key.clone(), new_val)`. This ensures that cloning (and heap allocation) only happens when inserting a genuinely new key.
