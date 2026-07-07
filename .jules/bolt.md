@@ -1,0 +1,3 @@
+## 2024-05-24 - Optimization: Removed HashMap entry clone overhead
+**Learning:** Found an unnecessary memory allocation in hot paths of `tfidf.rs` and `bm25` scoring where `HashMap::entry(key.clone()).or_insert(...)` was being used on string keys. Since these loops process thousands of terms, allocating a new String for every term, regardless of whether it's already in the hash map, creates massive allocator thrashing and cache misses. Rust's `entry` API doesn't allow passing a borrowed key for the get and then deferring the clone to the insert.
+**Action:** When updating a `HashMap<String, V>` inside a hot loop, use `if let Some(val) = map.get_mut(key)` with a fallback to `map.insert(key.clone(), init_val)` to avoid the clone penalty on cache hits.
