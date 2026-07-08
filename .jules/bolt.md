@@ -1,0 +1,3 @@
+## 2024-07-08 - [Avoid clone in HashMap entry on hot paths]
+**Learning:** [Using `HashMap::entry(key.clone()).or_insert(...)` inside a loop creates an unnecessary heap allocation (clone) on every single iteration, even if the key already exists. In hot paths like TF-IDF frequency counting or document scoring loops, this overhead is noticeable and degrades performance compared to using `get_mut` followed by conditional `insert`.]
+**Action:** [When querying or updating frequencies in a `HashMap` on a hot path, always use `if let Some(val) = map.get_mut(key)` with a fallback to `insert(key.clone(), ...)` instead of chaining `entry().or_insert()`.]
