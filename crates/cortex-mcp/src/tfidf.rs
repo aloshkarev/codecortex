@@ -26,7 +26,12 @@ pub fn term_frequency(terms: &[String]) -> HashMap<String, f64> {
     }
 
     for term in terms {
-        *tf.entry(term.clone()).or_insert(0.0) += 1.0;
+        // BOLT: Avoid unnecessary string allocation by checking existence first
+        if let Some(count) = tf.get_mut(term) {
+            *count += 1.0;
+        } else {
+            tf.insert(term.clone(), 1.0);
+        }
     }
 
     for count in tf.values_mut() {
@@ -101,7 +106,12 @@ impl TfIdfScorer {
         let seen: HashSet<&String> = doc.terms.iter().collect();
 
         for term in seen {
-            *self.document_frequencies.entry(term.clone()).or_insert(0) += 1;
+            // BOLT: Avoid unnecessary string allocation by checking existence first
+            if let Some(count) = self.document_frequencies.get_mut(term.as_str()) {
+                *count += 1;
+            } else {
+                self.document_frequencies.insert(term.to_string(), 1);
+            }
         }
 
         self.idf_cache.clear();
@@ -247,7 +257,12 @@ impl Bm25Scorer {
 
         let seen: HashSet<&String> = doc.terms.iter().collect();
         for term in seen {
-            *self.document_frequencies.entry(term.clone()).or_insert(0) += 1;
+            // BOLT: Avoid unnecessary string allocation by checking existence first
+            if let Some(count) = self.document_frequencies.get_mut(term.as_str()) {
+                *count += 1;
+            } else {
+                self.document_frequencies.insert(term.to_string(), 1);
+            }
         }
     }
 
@@ -313,7 +328,13 @@ pub fn rrf_fuse(rank_lists: &[Vec<String>], k: f64) -> Vec<(String, f64)> {
     let mut scores: HashMap<String, f64> = HashMap::new();
     for list in rank_lists {
         for (rank, id) in list.iter().enumerate() {
-            *scores.entry(id.clone()).or_insert(0.0) += 1.0 / (k + rank as f64 + 1.0);
+            let score = 1.0 / (k + rank as f64 + 1.0);
+            // BOLT: Avoid unnecessary string allocation by checking existence first
+            if let Some(count) = scores.get_mut(id) {
+                *count += score;
+            } else {
+                scores.insert(id.clone(), score);
+            }
         }
     }
     let mut fused: Vec<(String, f64)> = scores.into_iter().collect();

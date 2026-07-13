@@ -484,7 +484,8 @@ pub(crate) async fn get_patch_context(
         budget_tokens: budget,
         scope,
     };
-    let pack = crate::intelligence::build_patch_pack(&client, &analyzer, &repo_scope, &params, None).await;
+    let pack =
+        crate::intelligence::build_patch_pack(&client, &analyzer, &repo_scope, &params, None).await;
     Ok(pack.to_envelope(
         "get_patch_context",
         started,
@@ -510,8 +511,14 @@ pub(crate) async fn get_delta_context(
         }
     };
     let repo = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
-    let source = req.source_branch.clone().unwrap_or_else(|| "HEAD".to_string());
-    let target = req.target_branch.clone().unwrap_or_else(|| "main".to_string());
+    let source = req
+        .source_branch
+        .clone()
+        .unwrap_or_else(|| "HEAD".to_string());
+    let target = req
+        .target_branch
+        .clone()
+        .unwrap_or_else(|| "main".to_string());
     let delta = crate::intelligence::compute_delta_context(
         &client,
         &repo,
