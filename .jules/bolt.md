@@ -1,0 +1,3 @@
+## 2026-07-17 - Avoid `entry().or_insert()` for HashMap frequency counters
+**Learning:** Using `HashMap::entry(key.clone()).or_insert(...)` inside hot loops (like TF-IDF document scoring or term frequency algorithms) forces a heap allocation for the String clone on *every* single iteration, regardless of whether the key already exists. This is a severe micro-bottleneck in text processing.
+**Action:** Always replace this pattern with `if let Some(count) = map.get_mut(key) { *count += 1; } else { map.insert(key.clone(), 1); }`. Also, use `cargo fmt -p <crate>` instead of global `make fmt` to prevent massive unrelated formatting diffs across the entire workspace from blocking PR reviews.
