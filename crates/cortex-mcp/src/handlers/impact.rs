@@ -5,7 +5,10 @@ use crate::cache::L1Cache;
 use crate::contracts::EnvelopeBuilder;
 use crate::handler::{resolve_repo_scope, tool_params_hash};
 use crate::host_guard::{expensive_row_limit, relationship_query_needs_scope};
-use crate::intelligence::{self, ImpactGraphParams};
+use crate::intelligence::{
+    self, ImpactGraphParams, annotate_relationship_payload,
+    apply_high_confidence_freshness_guard, parse_freshness_label, repo_envelope_freshness,
+};
 use crate::requests::ImpactGraphReq;
 use cortex_analyzer::Analyzer;
 use rmcp::ErrorData as McpError;
@@ -150,16 +153,39 @@ pub(crate) async fn analyze_code_relationships(
                 .to_string(),
         );
     }
+
+    let repo_scope = resolve_repo_scope(
+        req.include_paths
+            .as_ref()
+            .and_then(|paths| paths.first())
+            .map(String::as_str),
+    );
+    let scope_paths: Vec<String> = req.include_paths.clone().unwrap_or_default();
+    let (freshness_label, mut envelope_warnings) = match h.graph_client().await {
+        Ok(client) => repo_envelope_freshness(&client, &repo_scope, &scope_paths)
+            .await
+            .unwrap_or_else(|_| ("unknown".to_string(), Vec::new())),
+        Err(_) => ("unknown".to_string(), Vec::new()),
+    };
+    warnings.append(&mut envelope_warnings);
+    let guard = apply_high_confidence_freshness_guard(&freshness_label, "analyze_code_relationships");
+    warnings.extend(guard.warnings.clone());
+    let partial = truncated || guard.partial;
+
+    let mut data = json!({ "results": rows, "limit": limit });
+    annotate_relationship_payload(&mut data, &guard);
+
     let mut b = EnvelopeBuilder::new(started)
         .audit_tool("analyze_code_relationships")
-        .cost_class("expensive");
-    if truncated {
+        .cost_class("expensive")
+        .freshness(parse_freshness_label(&freshness_label));
+    if partial {
         b = b.partial(true);
     }
     for w in warnings {
         b = b.warning(w);
     }
-    Ok(b.success(json!({ "results": rows, "limit": limit })))
+    Ok(b.success(data))
 }
 
 // Add more like find_dead_code, etc. as needed. For now core impact ones.
