@@ -106,6 +106,7 @@
 
 pub mod build_detector;
 mod clones;
+pub mod deleted_paths;
 mod edge_spill;
 mod hash;
 pub mod incremental;
@@ -113,6 +114,7 @@ mod indexer;
 pub mod parallel;
 pub mod reach;
 pub mod report_analysis;
+pub mod scoped_freshness;
 pub mod skeleton;
 
 pub use build_detector::{
@@ -121,7 +123,8 @@ pub use build_detector::{
 pub use clones::{
     CloneAccumulator, clear_similar_to_edges, compute_clone_pairs, write_clone_edges_to_graph,
 };
-pub use hash::file_hash;
+pub use deleted_paths::{DeletedPathsHook, DeletedPathsHookHandle, NoopDeletedPathsHook};
+pub use hash::{file_hash, path_hash_watermark_with_deletions, TOMBSTONE_WATERMARK_HASH};
 pub use incremental::{
     ChangeStatus, FileIndexState, FileIndexStatus, GitAwareIncremental, HashEntry,
     IncrementalIndexer, IncrementalStats, IndexChangePlan, IndexRunMode, PlannedFileChange,
@@ -130,6 +133,9 @@ pub use indexer::{
     EdgeSpillRelTypeTiming, IndexConfig, IndexPhase, IndexProgress, IndexReport, Indexer,
     collect_discoverable_source_files, default_indexer_parse_batch_size,
     default_indexer_parse_threads, hash_cache_held_in_process,
+};
+pub use scoped_freshness::{
+    ScopedPathFreshness, check_scoped_path_freshness, open_hash_cache,
 };
 pub use parallel::{AdaptiveBatcher, ParallelConfig, ParallelStats};
 pub use reach::{

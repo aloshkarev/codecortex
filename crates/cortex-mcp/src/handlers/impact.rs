@@ -3,8 +3,12 @@
 
 use crate::cache::L1Cache;
 use crate::contracts::EnvelopeBuilder;
-use crate::handler::tool_params_hash;
-use crate::intelligence::{self, ImpactGraphParams};
+use crate::handler::{resolve_repo_scope, tool_params_hash};
+use crate::host_guard::{expensive_row_limit, relationship_query_needs_scope};
+use crate::intelligence::{
+    self, ImpactGraphParams, annotate_relationship_payload,
+    apply_high_confidence_freshness_guard, parse_freshness_label, repo_envelope_freshness,
+};
 use crate::requests::ImpactGraphReq;
 use cortex_analyzer::Analyzer;
 use rmcp::ErrorData as McpError;
@@ -32,13 +36,28 @@ pub(crate) async fn get_impact_graph(
             None,
         ));
     }
-    let repo_scope = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
-    let cache_revision = repo_scope.clone();
+    let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
+    let cache_revision = h.repo_cache_revision(&repo_scope).await;
+    let include_paths = vec![repo_scope.clone()];
     if h.tool_enabled("cache", true) {
         let cache = h.tool_cache().await;
         let key = L1Cache::make_key("get_impact_graph", &repo_scope, &tool_params_hash(&req));
-        if let (Some(cached), _) = cache.get::<Value>(&key, &cache_revision) {
-            return Ok(EnvelopeBuilder::new(started).success(cached));
+        if let (Some(mut cached), _) = cache.get::<Value>(&key, &cache_revision) {
+            // Re-apply stale guard on cache hits (revision may lag worktree edits).
+            let client = h.graph_client().await?;
+            let (freshness_label, mut warnings) =
+                repo_envelope_freshness(&client, &repo_scope, &include_paths)
+                    .await
+                    .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+            let guard =
+                apply_high_confidence_freshness_guard(&freshness_label, "get_impact_graph");
+            intelligence::annotate_impact_payload(&mut cached, &guard);
+            warnings.extend(guard.warnings.iter().cloned());
+            let builder = EnvelopeBuilder::new(started)
+                .freshness(parse_freshness_label(&freshness_label))
+                .partial(guard.partial)
+                .warnings(warnings);
+            return Ok(builder.success(cached));
         }
     }
     let depth = req.depth.unwrap_or(4).clamp(1, 8) as usize;
@@ -55,7 +74,6 @@ pub(crate) async fn get_impact_graph(
             .clone()
             .unwrap_or_else(|| "auto".to_string()),
     };
-    let include_paths = vec![repo_scope.clone()];
     let pack = intelligence::build_impact_pack(
         &client,
         &analyzer,
@@ -135,7 +153,53 @@ pub(crate) async fn analyze_code_relationships(
         }
     }
     .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-    Ok(EnvelopeBuilder::new(started).success(json!({ "results": rows })))
+    let limit = expensive_row_limit(req.limit, 2000);
+    let truncated = rows.len() > limit;
+    let mut rows = rows;
+    rows.truncate(limit);
+    let mut warnings = Vec::new();
+    if truncated {
+        warnings.push(format!("truncated_to_{limit}"));
+    }
+    if filters.is_empty() && relationship_query_needs_scope(&req.query_type) {
+        warnings.push(
+            "unscoped_expensive_query: pass include_paths/include_globs to bound graph scan"
+                .to_string(),
+        );
+    }
+
+    let repo_scope = resolve_repo_scope(
+        req.include_paths
+            .as_ref()
+            .and_then(|paths| paths.first())
+            .map(String::as_str),
+    );
+    let scope_paths: Vec<String> = req.include_paths.clone().unwrap_or_default();
+    let (freshness_label, mut envelope_warnings) = match h.graph_client().await {
+        Ok(client) => repo_envelope_freshness(&client, &repo_scope, &scope_paths)
+            .await
+            .unwrap_or_else(|_| ("unknown".to_string(), Vec::new())),
+        Err(_) => ("unknown".to_string(), Vec::new()),
+    };
+    warnings.append(&mut envelope_warnings);
+    let guard = apply_high_confidence_freshness_guard(&freshness_label, "analyze_code_relationships");
+    warnings.extend(guard.warnings.clone());
+    let partial = truncated || guard.partial;
+
+    let mut data = json!({ "results": rows, "limit": limit });
+    annotate_relationship_payload(&mut data, &guard);
+
+    let mut b = EnvelopeBuilder::new(started)
+        .audit_tool("analyze_code_relationships")
+        .cost_class("expensive")
+        .freshness(parse_freshness_label(&freshness_label));
+    if partial {
+        b = b.partial(true);
+    }
+    for w in warnings {
+        b = b.warning(w);
+    }
+    Ok(b.success(data))
 }
 
 // Add more like find_dead_code, etc. as needed. For now core impact ones.

@@ -3,6 +3,8 @@
 mod capsule;
 mod filters;
 mod freshness;
+mod impact_trust;
+mod index_jobs;
 mod impact;
 mod pack;
 mod patch;
@@ -12,9 +14,24 @@ mod types;
 
 pub use capsule::{CapsuleParams, compute_context_capsule, merge_hybrid_targets};
 pub use filters::{ScopeFilters, path_matches_scope};
-pub use freshness::path_freshness;
+pub use freshness::{
+    FreshnessModality, ModalityFreshnessSnapshot, ModalityRepairCommands,
+    combine_graph_vector_labels, envelope_freshness_from_record, flattened_repair_commands,
+    freshness_meaning, modality_freshness_snapshot, modality_freshness_snapshot_with_jobs,
+    overall_meaning, path_freshness, repair_commands_for_modalities, repo_envelope_freshness,
+    INDEX_JOBS_WARMING_WARNING,
+};
+pub use index_jobs::{
+    IndexJobSummary, active_daemon_jobs_for_repo, apply_warming_graph_label,
+    index_jobs_payload, indexing_progress_pct, is_active_daemon_job_status,
+    list_daemon_index_jobs, local_jobs_have_active_work, summarize_index_jobs,
+};
 pub use impact::{
     ImpactGraphParams, build_impact_pack, compute_impact_graph, impact_summary_for_a2a,
+};
+pub use impact_trust::{
+    HighConfidenceClaims, HighConfidenceImpactGuard, annotate_impact_payload,
+    annotate_relationship_payload, apply_high_confidence_freshness_guard,
 };
 pub use pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
 pub use patch::{
@@ -125,9 +142,14 @@ pub async fn compute_delta_context(
     {
         Ok(diff) => {
             let scoped = scope_diff(&diff, scope);
-            let freshness = path_freshness(client, repo_path, &scope.include_paths)
-                .await
-                .unwrap_or_else(|_| "unknown".to_string());
+            let (freshness, mut envelope_warnings) = repo_envelope_freshness(
+                client,
+                repo_path,
+                &scope.include_paths,
+            )
+            .await
+            .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+            warnings.append(&mut envelope_warnings);
             if freshness != "fresh" {
                 warnings.push(format!("index freshness is {freshness} for scoped paths"));
             }
@@ -144,9 +166,10 @@ pub async fn compute_delta_context(
         }
     }
 
-    let freshness = path_freshness(client, repo_path, &scope.include_paths)
+    let (freshness, mut envelope_warnings) = repo_envelope_freshness(client, repo_path, &scope.include_paths)
         .await
-        .unwrap_or_else(|_| "unknown".to_string());
+        .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+    warnings.append(&mut envelope_warnings);
     if freshness != "fresh" {
         warnings.push(format!("index freshness is {freshness} for scoped paths"));
     }

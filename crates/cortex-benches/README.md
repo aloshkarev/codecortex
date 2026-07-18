@@ -6,73 +6,63 @@ Performance benchmarks for CodeCortex using Criterion.
 
 This crate contains benchmarks for critical performance paths in CodeCortex:
 
-| Benchmark | Description | Target |
-| --------- | ----------- | ------ |
-| `capsule_benchmark` | Context capsule building | `cortex-mcp` |
-| `impact_benchmark` | Impact graph construction | `cortex-mcp` |
-| `cache_benchmark` | L1/L2 cache operations | `cortex-mcp` |
-| `tfidf_benchmark` | TF-IDF scoring | `cortex-indexer` |
-| `parse_batch_benchmark` | Parse fixture tree batch | `cortex-parser` |
-| `pipeline_stage_benchmark` | Pipeline construct / empty run | `cortex-pipeline` |
-| `watcher_perf_benchmark` | Bounded event queue saturation | `cortex-watcher` |
-| `vector_smoke_benchmark` | Lance store open (temp dir) | `cortex-vector` |
-| `graph_bulk_benchmark` | Synthetic node build + writer chunk split | `cortex-core` |
-| `hybrid_search_benchmark` | Hybrid rerank with mock store/embedder | `cortex-vector` |
+| Benchmark | Description | Target | CI / gate |
+| --------- | ----------- | ------ | --------- |
+| `performance_scenarios` | Composite capsule/impact/TF-IDF/cache micro-scenarios | `cortex-mcp` | **yes** — `make perf-regression` |
+| `capsule_benchmark` | Context capsule building | `cortex-mcp` | local |
+| `impact_benchmark` | Impact graph construction | `cortex-mcp` | local |
+| `cache_benchmark` | L1/L2 cache operations | `cortex-mcp` | local |
+| `tfidf_benchmark` | TF-IDF scoring | `cortex-mcp` | local |
+| `parse_batch_benchmark` | Parse fixture tree batch | `cortex-parser` | local |
+| `pipeline_stage_benchmark` | Pipeline construct / empty run | `cortex-pipeline` | local |
+| `watcher_perf_benchmark` | Bounded event queue saturation | `cortex-watcher` | local |
+| `vector_smoke_benchmark` | Lance store open (temp dir) | `cortex-vector` | `CORTEX_BENCH_VECTOR=1` |
+| `graph_bulk_benchmark` | Synthetic node build + writer chunk split | `cortex-core` | local |
+| `hybrid_search_benchmark` | Hybrid rerank with mock store/embedder | `cortex-vector` | local |
+| `token_efficiency_twag` (bin) | MCP bounded vs full-file tokens on TWAG | `cortex-mcp` | `CORTEX_TEST_TWAG=1` + fresh index |
+
+## Performance budgets
+
+`perf_budget.json` holds p95 nanosecond budgets for `performance_scenarios` (CI gate via `make perf-regression`). Update budgets only when scenario semantics change or after measured regression on shared runners.
+
+```bash
+make perf-regression
+# or:
+cargo bench -p cortex-benches --bench performance_scenarios -- --sample-size 10
+python3 scripts/measurement/check_perf_regression.py --strict
+```
+
+## Freshness-sensitive paths
+
+Benchmarks that depend on indexed repository state are env-gated and reject **stale** / **partial** freshness:
+
+| Path | Env | Guard |
+| ---- | --- | ----- |
+| TWAG token efficiency | `CORTEX_TEST_TWAG=1` | `index_status` freshness check before MCP calls |
+| Lance smoke open | `CORTEX_BENCH_VECTOR=1` | opt-in (heavy); skipped by default |
+
+`performance_scenarios` uses in-memory fixtures (no graph) but mirrors MCP tools whose production results are freshness-sensitive (`get_context_capsule`, `get_impact_graph`, tool cache revision).
+
+Shared helpers: `cortex_benches::bench_guards`.
 
 ## Running Benchmarks
 
 ```bash
-# Run all benchmarks
-cargo bench
+# Run all benchmarks (vector smoke skipped unless CORTEX_BENCH_VECTOR=1)
+cargo bench -p cortex-benches
+
+# CI regression gate
+make perf-regression
 
 # Run specific benchmark
-cargo bench --bench capsule_benchmark
+cargo bench -p cortex-benches --bench capsule_benchmark
 
-# Generate HTML reports
-cargo bench -- --save-baseline new
+# TWAG token report (requires indexed TWAG checkout)
+CORTEX_TEST_TWAG=1 cargo run -p cortex-benches --bin token_efficiency_twag
+
+# Unit tests (report shape + bench guards)
+cargo test -p cortex-benches
 ```
-
-## Benchmark Details
-
-### Capsule Benchmark
-
-Measures performance of context capsule building:
-
-- Small corpus (50 items)
-- Medium corpus (200 items)
-- Large corpus (1000 items)
-
-### Impact Benchmark
-
-Measures impact graph construction:
-
-- Shallow call graphs (2 levels)
-- Deep call graphs (10 levels)
-- Wide call graphs (100 callers)
-
-### Cache Benchmark
-
-Measures cache hierarchy operations:
-
-- L1 in-memory cache get/put
-- L2 disk-based cache operations
-- Cache hit/miss scenarios
-
-### TF-IDF Benchmark
-
-Measures text scoring operations:
-
-- Document tokenization
-- TF-IDF computation
-- Corpus building
-
-## Output
-
-Benchmarks generate:
-
-- Console output with statistics
-- HTML reports in `target/criterion/`
-- Comparison with previous runs
 
 ## Requirements
 

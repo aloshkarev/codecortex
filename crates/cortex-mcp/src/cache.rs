@@ -8,11 +8,32 @@
 
 #![allow(dead_code)]
 
+use cortex_graph::schema::BranchIndexRecord;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Cache invalidation revision from branch metadata (watermark + modality freshness).
+///
+/// Keys change when the indexed file-hash watermark or graph/vector freshness labels change,
+/// so cached tool payloads are not served across index updates.
+pub fn cache_revision_from_record(record: Option<&BranchIndexRecord>) -> String {
+    match record {
+        Some(r) => {
+            let watermark = r.file_hash_watermark.as_deref().unwrap_or("");
+            let graph = r.graph_freshness.as_str();
+            let vector = r.vector_freshness.as_str();
+            if watermark.is_empty() {
+                format!("{}:{}:{}", r.commit_hash, graph, vector)
+            } else {
+                format!("{}:{}:{}", watermark, graph, vector)
+            }
+        }
+        None => "unknown".to_string(),
+    }
+}
 
 /// Default TTL for L1 cache entries (10-60 seconds)
 const DEFAULT_L1_TTL: Duration = Duration::from_secs(30);
@@ -630,5 +651,69 @@ mod tests {
 
         let stats = cache.stats();
         assert_eq!(stats.l1_entries, 2);
+    }
+
+    #[test]
+    fn cache_revision_uses_watermark_when_present() {
+        use cortex_core::IndexFreshness;
+        let mut record =
+            BranchIndexRecord::new("/repo", "main", "abc123", 1, 1, 1);
+        record.file_hash_watermark = Some("wm-deadbeef".to_string());
+        record.graph_freshness = IndexFreshness::Fresh;
+        record.vector_freshness = IndexFreshness::Unknown;
+        assert_eq!(
+            cache_revision_from_record(Some(&record)),
+            "wm-deadbeef:fresh:unknown"
+        );
+    }
+
+    #[test]
+    fn cache_revision_falls_back_to_commit_when_watermark_missing() {
+        use cortex_core::IndexFreshness;
+        let mut record =
+            BranchIndexRecord::new("/repo", "main", "commit9", 1, 1, 1);
+        record.graph_freshness = IndexFreshness::Stale;
+        record.vector_freshness = IndexFreshness::Fresh;
+        assert_eq!(
+            cache_revision_from_record(Some(&record)),
+            "commit9:stale:fresh"
+        );
+    }
+
+    #[test]
+    fn cache_revision_unknown_without_branch_record() {
+        assert_eq!(cache_revision_from_record(None), "unknown");
+    }
+
+    #[test]
+    fn cache_invalidates_when_watermark_includes_deletion() {
+        use cortex_indexer::{path_hash_watermark_with_deletions, TOMBSTONE_WATERMARK_HASH};
+
+        let cache = L1Cache::new();
+        let indexed = [("src/keep.rs", "hash1")];
+        let rev_before = format!(
+            "{}:fresh:unknown",
+            path_hash_watermark_with_deletions(indexed.iter().copied(), std::iter::empty())
+        );
+        let rev_after = format!(
+            "{}:fresh:unknown",
+            path_hash_watermark_with_deletions(
+                indexed.iter().copied(),
+                [("src/removed.rs", TOMBSTONE_WATERMARK_HASH)].map(|(p, _)| p),
+            )
+        );
+        cache.put("key1".to_string(), "v1".to_string(), rev_before);
+        assert!(cache.get::<String>("key1", &rev_after).is_none());
+    }
+
+    #[test]
+    fn cache_invalidates_on_revision_change() {
+        let cache = L1Cache::new();
+        cache.put("key1".to_string(), "v1".to_string(), "wm1:fresh:unknown".to_string());
+        assert_eq!(
+            cache.get::<String>("key1", "wm1:fresh:unknown"),
+            Some("v1".to_string())
+        );
+        assert!(cache.get::<String>("key1", "wm2:fresh:unknown").is_none());
     }
 }

@@ -4,7 +4,7 @@ use cortex_mcp::{
 };
 use std::collections::{BTreeSet, HashSet};
 
-const EXPECTED_TOOL_COUNT: usize = 84;
+const EXPECTED_TOOL_COUNT: usize = 85;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CoverageKind {

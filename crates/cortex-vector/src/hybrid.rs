@@ -229,6 +229,7 @@ impl HybridSearch {
                 if let Some(s) = score_map.get(&item.result.id) {
                     item.combined_score = *s;
                 }
+                apply_ranking_penalties(item);
             }
             reranked.sort_by(|a, b| {
                 b.combined_score
@@ -595,6 +596,12 @@ fn generation_context_boost(intent: QueryIntent, result: &HybridResult) -> f32 {
     }
 }
 
+fn apply_ranking_penalties(result: &mut HybridResult) {
+    result.combined_score -= freshness_penalty(result);
+    result.combined_score -= token_cost_penalty(result);
+    result.combined_score -= generated_or_vendor_penalty(result);
+}
+
 fn freshness_penalty(result: &HybridResult) -> f32 {
     match metadata_string(result, "freshness")
         .unwrap_or_else(|| "unknown".to_string())
@@ -745,6 +752,15 @@ mod tests {
             Ok(0)
         }
 
+        async fn evict_stale_chunks_for_path(
+            &self,
+            _repository: &str,
+            _path: &str,
+            _branch: Option<&str>,
+        ) -> Result<usize, crate::VectorError> {
+            Ok(0)
+        }
+
         async fn health_check(&self) -> Result<bool, crate::VectorError> {
             Ok(true)
         }
@@ -804,6 +820,70 @@ mod tests {
                 .expect("lock poisoned"),
             0
         );
+    }
+
+    #[test]
+    fn test_freshness_penalty_prefers_fresh_chunks() {
+        let fresh = HybridResult {
+            combined_score: 0.0,
+            graph_context: None,
+            result: crate::SearchResult {
+                id: "fresh".to_string(),
+                score: 0.9,
+                metadata: HashMap::from([(
+                    "freshness".to_string(),
+                    MetadataValue::String("fresh".to_string()),
+                )]),
+                content: None,
+            },
+        };
+        let stale = HybridResult {
+            combined_score: 0.0,
+            graph_context: None,
+            result: crate::SearchResult {
+                id: "stale".to_string(),
+                score: 0.9,
+                metadata: HashMap::from([(
+                    "freshness".to_string(),
+                    MetadataValue::String("stale".to_string()),
+                )]),
+                content: None,
+            },
+        };
+        assert!(freshness_penalty(&fresh) < freshness_penalty(&stale));
+    }
+
+    #[test]
+    fn test_rrf_preserves_freshness_penalty() {
+        let mut fresh = HybridResult {
+            combined_score: 0.5,
+            graph_context: None,
+            result: crate::SearchResult {
+                id: "fresh".to_string(),
+                score: 0.9,
+                metadata: HashMap::from([(
+                    "freshness".to_string(),
+                    MetadataValue::String("fresh".to_string()),
+                )]),
+                content: None,
+            },
+        };
+        let mut stale = HybridResult {
+            combined_score: 0.5,
+            graph_context: None,
+            result: crate::SearchResult {
+                id: "stale".to_string(),
+                score: 0.9,
+                metadata: HashMap::from([(
+                    "freshness".to_string(),
+                    MetadataValue::String("stale".to_string()),
+                )]),
+                content: None,
+            },
+        };
+        apply_ranking_penalties(&mut fresh);
+        apply_ranking_penalties(&mut stale);
+        assert!(fresh.combined_score > stale.combined_score);
     }
 
     #[test]

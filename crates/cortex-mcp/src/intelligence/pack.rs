@@ -18,6 +18,8 @@ pub struct IntelligenceMeta {
     pub estimated_tokens: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggested_next_tools: Vec<String>,
+    #[serde(default)]
+    pub partial_response: bool,
     pub source_policy: SourcePolicy,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_tool_id: Option<String>,
@@ -33,6 +35,7 @@ impl Default for IntelligenceMeta {
             budget_tokens: 6000,
             estimated_tokens: 0,
             suggested_next_tools: Vec::new(),
+            partial_response: false,
             source_policy: SourcePolicy::Snippets,
             mcp_tool_id: None,
             capsule_uri: None,
@@ -84,6 +87,7 @@ impl IntelligencePack {
         EnvelopeBuilder::new(started)
             .audit_tool(tool_id)
             .cost_class("bounded")
+            .partial(self.meta.partial_response)
             .freshness(self.meta.freshness)
             .token_budget(TokenBudget {
                 requested_tokens: self.meta.budget_tokens as usize,

@@ -366,6 +366,16 @@ pub fn tool_metadata_for(name: &str) -> Option<&'static ToolMetadata> {
     TOOL_METADATA.iter().find(|meta| meta.name == name)
 }
 
+/// Snake-case cost class label for response envelopes and audit logs.
+pub fn cost_class_label(class: ToolCostClass) -> &'static str {
+    match class {
+        ToolCostClass::Cheap => "cheap",
+        ToolCostClass::Bounded => "bounded",
+        ToolCostClass::Expensive => "expensive",
+        ToolCostClass::Background => "background",
+    }
+}
+
 /// Order-of-magnitude hint for typical tool JSON payload size (agent budgeting; not a hard cap).
 pub fn output_token_hint(meta: &ToolMetadata) -> usize {
     let base = match meta.cost_class {

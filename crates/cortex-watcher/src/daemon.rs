@@ -1,6 +1,6 @@
 use crate::registry::ProjectRegistry;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use cortex_core::{CortexConfig, CortexError, GitOperations, Result};
+use cortex_core::{canonical_display_path, canonicalize_lossy, CortexConfig, CortexError, GitOperations, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -151,6 +151,14 @@ fn io_err<E: std::fmt::Display>(err: E) -> CortexError {
 
 fn db_err<E: std::fmt::Display>(err: E) -> CortexError {
     CortexError::Database(err.to_string())
+}
+
+fn project_path_key<P: AsRef<Path>>(path: P) -> String {
+    canonical_display_path(path.as_ref())
+}
+
+fn normalize_project_path<P: AsRef<Path>>(path: P) -> PathBuf {
+    canonicalize_lossy(path.as_ref())
 }
 
 fn ensure_layout(paths: &DaemonPaths) -> Result<()> {
@@ -381,7 +389,7 @@ impl Default for ProjectPolicySnapshot {
 
 fn project_policy_for_path(project_path: &str) -> ProjectPolicySnapshot {
     let registry = ProjectRegistry::new();
-    let path = PathBuf::from(project_path);
+    let path = normalize_project_path(project_path);
     let Some(project) = registry.get_project(&path) else {
         return ProjectPolicySnapshot::default();
     };
@@ -767,11 +775,8 @@ pub fn record_branch_health_indexed<P: AsRef<Path>>(
     commit_hash: &str,
 ) -> Result<()> {
     let conn = open_db(paths)?;
-    let canonical = project_path
-        .as_ref()
-        .canonicalize()
-        .unwrap_or_else(|_| project_path.as_ref().to_path_buf());
-    update_branch_health_indexed(&conn, &canonical.display().to_string(), branch, commit_hash)
+    let path_text = project_path_key(project_path.as_ref());
+    update_branch_health_indexed(&conn, &path_text, branch, commit_hash)
 }
 
 fn update_branch_health_indexed(
@@ -877,7 +882,7 @@ fn poll_watches_and_enqueue(conn: &Connection) -> Result<usize> {
                     JobMode::Full
                 };
                 let request = IndexJobRequest {
-                    repository_path: project_path.clone(),
+                    repository_path: project_path_key(&project_path),
                     branch,
                     commit_hash,
                     mode,
@@ -1035,15 +1040,38 @@ fn process_next_pending_job(conn: &mut Connection, executable: &Path) -> Result<
             &current_branch,
             &current_commit,
         )?;
-        mark_job_failed(
-            conn,
-            &job.id,
-            &format!(
-                "branch/commit changed before indexing (expected {}/{} got {}/{})",
-                job.branch, job.commit_hash, current_branch, current_commit
-            ),
-        )?;
-        increment_metric(conn, "dropped_jobs", 1)?;
+        let now = Utc::now().to_rfc3339();
+        let new_dedupe_key = format!(
+            "{}::{}::{}::{}",
+            job.repository_path, current_branch, current_commit, job.mode
+        );
+        conn.execute(
+            "
+            UPDATE index_jobs
+            SET status = ?2,
+                branch = ?3,
+                commit_hash = ?4,
+                dedupe_key = ?5,
+                updated_at = ?6,
+                started_at = NULL,
+                finished_at = NULL,
+                error_text = NULL,
+                worker_id = NULL,
+                next_attempt_at = NULL,
+                attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END
+            WHERE id = ?1
+            ",
+            params![
+                job.id,
+                JOB_PENDING,
+                current_branch,
+                current_commit,
+                new_dedupe_key,
+                now
+            ],
+        )
+        .map_err(db_err)?;
+        increment_metric(conn, "stale_commit_requeued", 1)?;
         return Ok(Some(job));
     }
 
@@ -1306,7 +1334,7 @@ pub fn list_index_jobs(paths: &DaemonPaths, limit: usize) -> Result<Vec<IndexJob
 /// Smart-watch configuration for a registered project path (git root + policy excludes).
 pub fn smart_watch_config_for_project(project_path: &Path) -> crate::SmartWatchConfig {
     let mut config = crate::SmartWatchConfig::for_project_path(project_path);
-    let policy = project_policy_for_path(&project_path.display().to_string());
+    let policy = project_policy_for_path(&project_path_key(project_path));
     config.policy_excludes = policy.exclude_patterns;
     config
 }
@@ -1316,11 +1344,7 @@ pub fn register_watch<P: AsRef<Path>>(
     project_path: P,
 ) -> Result<WatchRegistration> {
     let conn = open_db(paths)?;
-    let canonical = project_path
-        .as_ref()
-        .canonicalize()
-        .unwrap_or_else(|_| project_path.as_ref().to_path_buf());
-    let path_text = canonical.display().to_string();
+    let path_text = project_path_key(project_path.as_ref());
     let now = Utc::now().to_rfc3339();
 
     conn.execute(
@@ -1341,7 +1365,7 @@ pub fn register_watch<P: AsRef<Path>>(
     let mut watches = list_watches(paths)?;
     watches
         .drain(..)
-        .find(|w| w.project_path == canonical.display().to_string())
+        .find(|w| w.project_path == path_text)
         .ok_or_else(|| {
             CortexError::Runtime("watch registration not found after insert".to_string())
         })
@@ -1349,10 +1373,7 @@ pub fn register_watch<P: AsRef<Path>>(
 
 pub fn unregister_watch<P: AsRef<Path>>(paths: &DaemonPaths, project_path: P) -> Result<bool> {
     let conn = open_db(paths)?;
-    let canonical = project_path
-        .as_ref()
-        .canonicalize()
-        .unwrap_or_else(|_| project_path.as_ref().to_path_buf());
+    let path_text = project_path_key(project_path.as_ref());
     let updated = conn
         .execute(
             "
@@ -1361,7 +1382,7 @@ pub fn unregister_watch<P: AsRef<Path>>(paths: &DaemonPaths, project_path: P) ->
                 updated_at = ?2
             WHERE project_path = ?1
             ",
-            params![canonical.display().to_string(), Utc::now().to_rfc3339()],
+            params![path_text, Utc::now().to_rfc3339()],
         )
         .map_err(db_err)?;
     Ok(updated > 0)
@@ -1405,11 +1426,7 @@ pub fn project_branch_health<P: AsRef<Path>>(
     project_path: P,
 ) -> Result<Vec<ProjectBranchHealth>> {
     let conn = open_db(paths)?;
-    let canonical = project_path
-        .as_ref()
-        .canonicalize()
-        .unwrap_or_else(|_| project_path.as_ref().to_path_buf());
-    let project = canonical.display().to_string();
+    let project = project_path_key(project_path.as_ref());
 
     let mut stmt = conn
         .prepare(
@@ -1453,6 +1470,20 @@ pub fn daemon_metrics(paths: &DaemonPaths) -> Result<DaemonMetrics> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn register_watch_uses_graph_scope_key() {
+        let dir = tempdir().unwrap();
+        let paths = DaemonPaths::from_root(dir.path());
+        let watch_path = dir.path().join("repo");
+        std::fs::create_dir_all(&watch_path).unwrap();
+
+        let registration = register_watch(&paths, &watch_path).unwrap();
+        assert_eq!(
+            registration.project_path,
+            cortex_core::graph_repository_path_for_index(&watch_path, None)
+        );
+    }
 
     #[test]
     fn daemon_paths_from_root() {

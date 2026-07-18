@@ -5,8 +5,8 @@
 
 use chrono::Utc;
 use cortex_core::{
-    BranchIndexInfo, GitError, GitInfo, GitOperations, ProjectConfig, ProjectRef, ProjectState,
-    ProjectStatus, ProjectSummary,
+    canonicalize_lossy, BranchIndexInfo, GitError, GitInfo, GitOperations, ProjectConfig,
+    ProjectRef, ProjectState, ProjectStatus, ProjectSummary,
 };
 use dashmap::DashMap;
 use parking_lot::RwLock;
@@ -132,10 +132,7 @@ impl ProjectRegistry {
 
     /// Remove a project from the registry
     pub fn remove_project<P: AsRef<Path>>(&self, path: P) -> Result<(), RegistryError> {
-        let path = path
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| path.as_ref().to_path_buf());
+        let path = canonicalize_lossy(path.as_ref());
 
         if self.projects.remove(&path).is_none() {
             return Err(RegistryError::ProjectNotFound(path.display().to_string()));
@@ -167,10 +164,7 @@ impl ProjectRegistry {
 
     /// Get a project by path
     pub fn get_project<P: AsRef<Path>>(&self, path: P) -> Option<ProjectState> {
-        let path = path
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| path.as_ref().to_path_buf());
+        let path = canonicalize_lossy(path.as_ref());
         self.projects.get(&path).map(|r| r.value().clone())
     }
 
@@ -179,10 +173,7 @@ impl ProjectRegistry {
     where
         F: FnOnce(&mut ProjectState),
     {
-        let path = path
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| path.as_ref().to_path_buf());
+        let path = canonicalize_lossy(path.as_ref());
 
         let mut state = self
             .projects
@@ -217,10 +208,7 @@ impl ProjectRegistry {
         path: P,
         branch: Option<String>,
     ) -> Result<ProjectRef, RegistryError> {
-        let path = path
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| path.as_ref().to_path_buf());
+        let path = canonicalize_lossy(path.as_ref());
 
         let state = self
             .projects
@@ -252,10 +240,7 @@ impl ProjectRegistry {
 
     /// Refresh Git info for a project
     pub fn refresh_git_info<P: AsRef<Path>>(&self, path: P) -> Result<GitInfo, RegistryError> {
-        let path = path
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| path.as_ref().to_path_buf());
+        let path = canonicalize_lossy(path.as_ref());
 
         let git_ops = GitOperations::new(&path);
         let git_info = git_ops.get_git_info()?;
@@ -272,10 +257,7 @@ impl ProjectRegistry {
         &self,
         path: P,
     ) -> Result<Option<(String, String)>, RegistryError> {
-        let path = path
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| path.as_ref().to_path_buf());
+        let path = canonicalize_lossy(path.as_ref());
 
         let state = self
             .projects
@@ -304,10 +286,7 @@ impl ProjectRegistry {
         symbol_count: usize,
         duration_ms: u64,
     ) -> Result<(), RegistryError> {
-        let path = path
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| path.as_ref().to_path_buf());
+        let path = canonicalize_lossy(path.as_ref());
 
         let index_info = BranchIndexInfo::new(branch.clone(), commit_hash)
             .with_counts(file_count, symbol_count)
@@ -326,10 +305,7 @@ impl ProjectRegistry {
         &self,
         path: P,
     ) -> Result<Vec<String>, RegistryError> {
-        let path = path
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| path.as_ref().to_path_buf());
+        let path = canonicalize_lossy(path.as_ref());
 
         let removed = {
             let state = self
@@ -377,10 +353,7 @@ impl ProjectRegistry {
         path: P,
         status: ProjectStatus,
     ) -> Result<(), RegistryError> {
-        let path = path
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| path.as_ref().to_path_buf());
+        let path = canonicalize_lossy(path.as_ref());
 
         self.update_project(&path, |state| {
             state.status = status;

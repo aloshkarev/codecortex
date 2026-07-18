@@ -1,5 +1,6 @@
 use super::common::{
-    CallCaptures, DefCaptures, ImportCaptures, ParamCaptures, entity_id, extract_all, file_id,
+    augment_placeholder_edges, push_unique_edge, CallCaptures, DefCaptures, ImportCaptures,
+    ParamCaptures, entity_id, extract_all, file_id,
 };
 use crate::parser_impl::ParseResult;
 use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
@@ -207,7 +208,7 @@ fn augment_navigation_edges(
                 continue;
             };
             let from = entity_id(&EntityKind::Function, path, &method_name, method_line);
-            push_edge(
+            push_unique_edge(
                 &mut result.edges,
                 CodeEdge {
                     from,
@@ -219,56 +220,14 @@ fn augment_navigation_edges(
         }
     }
 
-    if let Ok(type_q) = Query::new(&lang, TYPE_REF_QUERY) {
-        let mut cursor = QueryCursor::new();
-        let mut matches = cursor.matches(&type_q, root, src);
-        while let Some(m) = matches.next() {
-            for cap in m.captures.iter() {
-                let type_name = super::common::node_text(cap.node, src).trim().to_string();
-                if type_name.is_empty() {
-                    continue;
-                }
-                push_edge(
-                    &mut result.edges,
-                    CodeEdge {
-                        from: fid.clone(),
-                        to: format!("call_target:{type_name}"),
-                        kind: EdgeKind::TypeReference,
-                        properties: HashMap::new(),
-                    },
-                );
-            }
-        }
-    }
-
-    if let Ok(field_q) = Query::new(&lang, FIELD_ACCESS_QUERY) {
-        let mut cursor = QueryCursor::new();
-        let mut matches = cursor.matches(&field_q, root, src);
-        while let Some(m) = matches.next() {
-            for cap in m.captures.iter() {
-                let field_name = super::common::node_text(cap.node, src).trim().to_string();
-                if field_name.is_empty() {
-                    continue;
-                }
-                push_edge(
-                    &mut result.edges,
-                    CodeEdge {
-                        from: fid.clone(),
-                        to: format!("call_target:{field_name}"),
-                        kind: EdgeKind::FieldAccess,
-                        properties: HashMap::new(),
-                    },
-                );
-            }
-        }
-    }
-}
-
-fn push_edge(edges: &mut Vec<CodeEdge>, edge: CodeEdge) {
-    let exists = edges
-        .iter()
-        .any(|e| e.from == edge.from && e.to == edge.to && e.kind == edge.kind);
-    if !exists {
-        edges.push(edge);
-    }
+    augment_placeholder_edges(
+        source,
+        &fid,
+        tree,
+        &lang,
+        TYPE_REF_QUERY,
+        FIELD_ACCESS_QUERY,
+        &result.nodes,
+        &mut result.edges,
+    );
 }

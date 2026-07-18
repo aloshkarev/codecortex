@@ -294,6 +294,20 @@ mod tests {
         listener.local_addr().expect("local addr").port()
     }
 
+    async fn wait_for_listen(port: u16, timeout: Duration) {
+        let addr = format!("127.0.0.1:{port}");
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if tokio::net::TcpStream::connect(&addr).await.is_ok() {
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!("server did not start on {addr}");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
     #[tokio::test]
     async fn websocket_supports_multiple_clients() {
         let port = free_port();
@@ -310,7 +324,7 @@ mod tests {
         let handle = tokio::spawn(async move {
             let _ = start_network(CortexConfig::default(), options).await;
         });
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait_for_listen(port, Duration::from_secs(5)).await;
 
         let url = format!("ws://127.0.0.1:{port}/ws");
         let (mut ws1, _) = connect_async(url.as_str()).await.expect("ws1 connect");
@@ -387,7 +401,7 @@ mod tests {
         let handle = tokio::spawn(async move {
             let _ = start_network(CortexConfig::default(), options).await;
         });
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait_for_listen(port, Duration::from_secs(5)).await;
 
         let client = reqwest::Client::new();
         let payload = json!({

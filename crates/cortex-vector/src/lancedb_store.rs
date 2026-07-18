@@ -25,8 +25,8 @@
 //! - Automatic indexing for vectors > 256 dimensions
 
 use crate::{
-    EMBEDDING_DIMENSION, MetadataValue, SearchResult, VectorDocument, VectorError, VectorMetadata,
-    VectorStore,
+    evict_stale_chunks_for_documents, mark_documents_fresh, EMBEDDING_DIMENSION, MetadataValue,
+    SearchResult, VectorDocument, VectorError, VectorMetadata, VectorStore,
 };
 use arrow_array::{
     Array, ArrayRef, FixedSizeListArray, Float32Array, Int64Array, RecordBatch,
@@ -37,9 +37,11 @@ use async_trait::async_trait;
 use lancedb::connection::Connection;
 use lancedb::index::Index;
 use lancedb::query::{ExecutableQuery, QueryBase};
+use lancedb::Table;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
 /// Table name for vector documents
@@ -49,9 +51,27 @@ const TABLE_NAME: &str = "vectors";
 pub struct LanceStore {
     conn: Connection,
     schema: SchemaRef,
+    table: OnceCell<Arc<Table>>,
 }
 
 impl LanceStore {
+    async fn table(&self) -> Result<Arc<Table>, VectorError> {
+        self.table
+            .get_or_try_init(|| async {
+                let table = self
+                    .conn
+                    .open_table(TABLE_NAME)
+                    .execute()
+                    .await
+                    .map_err(|e| {
+                        VectorError::DatabaseError(format!("Failed to open table: {}", e))
+                    })?;
+                Ok(Arc::new(table))
+            })
+            .await
+            .map(Arc::clone)
+    }
+
     /// Open or create a LanceDB vector store at the given path
     pub async fn open<P: AsRef<Path>>(path: P) -> Result<Self, VectorError> {
         let path_str = path.as_ref().to_string_lossy().to_string();
@@ -104,7 +124,11 @@ impl LanceStore {
                 })?;
         }
 
-        Ok(Self { conn, schema })
+        Ok(Self {
+            conn,
+            schema,
+            table: OnceCell::new(),
+        })
     }
 
     /// Create the Arrow schema for vector documents
@@ -237,12 +261,7 @@ impl LanceStore {
 
     /// Create vector index for faster search
     pub async fn create_index(&self) -> Result<(), VectorError> {
-        let table = self
-            .conn
-            .open_table(TABLE_NAME)
-            .execute()
-            .await
-            .map_err(|e| VectorError::DatabaseError(format!("Failed to open table: {}", e)))?;
+        let table = self.table().await?;
 
         info!("Creating vector index on embedding column");
 
@@ -480,7 +499,7 @@ impl VectorStore for LanceStore {
         Ok(())
     }
 
-    async fn upsert_batch(&self, documents: Vec<VectorDocument>) -> Result<usize, VectorError> {
+    async fn upsert_batch(&self, mut documents: Vec<VectorDocument>) -> Result<usize, VectorError> {
         if documents.is_empty() {
             return Ok(0);
         }
@@ -498,12 +517,10 @@ impl VectorStore for LanceStore {
             })?;
         }
 
-        let table = self
-            .conn
-            .open_table(TABLE_NAME)
-            .execute()
-            .await
-            .map_err(|e| VectorError::DatabaseError(format!("Failed to open table: {}", e)))?;
+        evict_stale_chunks_for_documents(self, &documents).await?;
+        mark_documents_fresh(&mut documents);
+
+        let table = self.table().await?;
 
         // First, delete existing documents with same IDs
         let ids: Vec<String> = documents.iter().map(|d| d.id.clone()).collect();
@@ -538,14 +555,7 @@ impl VectorStore for LanceStore {
                 actual: query.len(),
             });
         }
-        let table = self
-            .conn
-            .open_table(TABLE_NAME)
-            .execute()
-            .await
-            .map_err(|e| VectorError::DatabaseError(format!("Failed to open table: {}", e)))?;
-
-        // Perform vector search
+        let table = self.table().await?;
         let results = Self::collect_stream(
             table
                 .query()
@@ -608,12 +618,7 @@ impl VectorStore for LanceStore {
                 actual: query.len(),
             });
         }
-        let table = self
-            .conn
-            .open_table(TABLE_NAME)
-            .execute()
-            .await
-            .map_err(|e| VectorError::DatabaseError(format!("Failed to open table: {}", e)))?;
+        let table = self.table().await?;
 
         // Build query with filter
         let mut query_builder = table
@@ -668,12 +673,7 @@ impl VectorStore for LanceStore {
     }
 
     async fn get(&self, id: &str) -> Result<Option<VectorDocument>, VectorError> {
-        let table = self
-            .conn
-            .open_table(TABLE_NAME)
-            .execute()
-            .await
-            .map_err(|e| VectorError::DatabaseError(format!("Failed to open table: {}", e)))?;
+        let table = self.table().await?;
 
         let filter = format!("id = '{}'", id.replace("'", "''"));
 
@@ -699,12 +699,7 @@ impl VectorStore for LanceStore {
     }
 
     async fn delete(&self, id: &str) -> Result<bool, VectorError> {
-        let table = self
-            .conn
-            .open_table(TABLE_NAME)
-            .execute()
-            .await
-            .map_err(|e| VectorError::DatabaseError(format!("Failed to open table: {}", e)))?;
+        let table = self.table().await?;
 
         // Check if document exists first
         let exists = self.get(id).await?.is_some();
@@ -729,12 +724,7 @@ impl VectorStore for LanceStore {
             return Ok(0);
         }
 
-        let table = self
-            .conn
-            .open_table(TABLE_NAME)
-            .execute()
-            .await
-            .map_err(|e| VectorError::DatabaseError(format!("Failed to open table: {}", e)))?;
+        let table = self.table().await?;
 
         // Count documents before deletion
         let count_before = self.count().await?;
@@ -764,12 +754,7 @@ impl VectorStore for LanceStore {
         &self,
         filter: HashMap<String, MetadataValue>,
     ) -> Result<usize, VectorError> {
-        let table = self
-            .conn
-            .open_table(TABLE_NAME)
-            .execute()
-            .await
-            .map_err(|e| VectorError::DatabaseError(format!("Failed to open table: {}", e)))?;
+        let table = self.table().await?;
 
         let mut query = table.query();
         if let Some(filter_sql) = Self::build_filter_sql(&filter) {
@@ -1065,6 +1050,48 @@ mod tests {
 
         assert_eq!(deleted, 0);
         assert_eq!(store.count().await.expect("Count failed"), 1);
+    }
+
+    #[tokio::test]
+    async fn test_store_evicts_stale_revision_chunks() {
+        let dir = TempDir::new().expect("Failed to create temp dir");
+        let store = LanceStore::open(dir.path())
+            .await
+            .expect("Failed to open store");
+
+        let embedding = vec![0.1; EMBEDDING_DIMENSION];
+        let mut metadata = HashMap::new();
+        metadata.insert(
+            "path".to_string(),
+            MetadataValue::String("src/main.rs".to_string()),
+        );
+        metadata.insert(
+            "repository".to_string(),
+            MetadataValue::String("/repo".to_string()),
+        );
+        metadata.insert(
+            "branch".to_string(),
+            MetadataValue::String("main".to_string()),
+        );
+
+        store
+            .upsert("rev-a", embedding.clone(), metadata.clone())
+            .await
+            .expect("Upsert failed");
+        assert_eq!(store.count().await.expect("Count failed"), 1);
+
+        store
+            .upsert("rev-b", embedding, metadata)
+            .await
+            .expect("Re-upsert failed");
+        assert_eq!(store.count().await.expect("Count failed"), 1);
+
+        let doc = store
+            .get("rev-b")
+            .await
+            .expect("Get failed")
+            .expect("Document should exist");
+        assert_eq!(doc.metadata.freshness_label(), Some("fresh"));
     }
 
     #[tokio::test]

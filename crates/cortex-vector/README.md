@@ -12,8 +12,14 @@ It is used for semantic retrieval and hybrid graph+vector workflows.
 - Embedder trait and providers
 - Hybrid search integration with graph context
 
+**Graph vs vector:** structural MCP tools use the graph index; this crate powers the **vector** modality. Graph can be `fresh` while vector is `unknown` or `stale` — overall freshness is `partial` until `cortex vector-index` completes.
+
 ## Recent updates
 
+- Indexed chunks carry `freshness: fresh` metadata for hybrid ranking.
+- `upsert_batch` evicts prior revision chunks for the same repository/path/branch.
+- Hybrid RRF fusion preserves freshness/token/vendor ranking penalties.
+- `LanceStore` caches the opened table handle (no per-operation `open_table`).
 - Hybrid search layer includes cross-repository query paths:
   - `search_across_repositories`
   - `find_similar_across_projects`

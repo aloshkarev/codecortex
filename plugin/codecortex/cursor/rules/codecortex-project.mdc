@@ -14,7 +14,7 @@ alwaysApply: true
 ## Discover → Act → Verify (tailored for *this* project)
 1. **Discover** — `check_health`, `index_status`, `get_project_profile`, `recommend_tools`
 2. **Act** — `get_patch_context` before edits; `get_impact_graph` on symbols from cortex-indexer, cortex-core, cortex-parser, cortex-graph, cortex-pipeline, cortex-benches
-3. **Verify** — always inspect response `freshness`; re-index if not fresh.
+3. **Verify** — `index_status` / `explain_index_freshness` (`graph`, `vector`, `overall`); re-index or vector-index if not `fresh`. `unknown` = repo not registered or backend unavailable.
 
 ## Recommended tools for this profile
 - Impact analysis: `get_impact_graph` (focus top modules)
@@ -24,7 +24,8 @@ alwaysApply: true
 - Routing: `recommend_tools`
 
 **Guardrails**
-- Respect `freshness` (stale/unknown/partial) before blast-radius or safety claims.
+- Respect `freshness` (`stale` / `partial` / `warming` / `unknown`) before blast-radius or safety claims; impact tools refuse when not trustworthy.
+- Graph fresh + vector stale/unknown → overall `partial` — run `cortex vector-index` before hybrid search.
 - Always pass `include_paths` / `budget_tokens`.
 - Scope to the modules listed above.
 

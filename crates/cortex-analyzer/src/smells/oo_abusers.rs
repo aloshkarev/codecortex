@@ -554,9 +554,9 @@ fn count_field_usages(lines: &[&str], field: &str, _class_name: &str) -> usize {
             format!("&mut self.{}", field),
         ];
 
-        if patterns.iter().any(|p| line.contains(p)) {
-            count += 1;
-        } else if !trimmed.starts_with("//") && line.contains(&format!(" {}", field)) {
+        let field_used = patterns.iter().any(|p| line.contains(p))
+            || (!trimmed.starts_with("//") && line.contains(&format!(" {}", field)));
+        if field_used {
             count += 1;
         }
     }

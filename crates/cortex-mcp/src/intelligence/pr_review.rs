@@ -4,7 +4,7 @@ use super::filters::ScopeFilters;
 use super::impact::{ImpactGraphParams, compute_impact_graph, impact_summary_for_a2a};
 use super::pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
 use super::patch::{PatchContextParams, compute_patch_context, patch_context_json};
-use super::{compute_delta_context, freshness::path_freshness, resolve_symbol};
+use super::{compute_delta_context, resolve_symbol};
 use cortex_analyzer::Analyzer;
 use cortex_graph::GraphClient;
 use serde_json::{Value, json};
@@ -72,6 +72,8 @@ pub async fn compute_pr_review_pack(
     )
     .await;
 
+    // Delta already carries envelope freshness + vector-repair warnings via
+    // `repo_envelope_freshness`; do not re-query (avoids duplicate warnings).
     if let Some(w) = delta.get("warnings").and_then(Value::as_array) {
         for item in w {
             if let Some(s) = item.as_str() {
@@ -79,11 +81,16 @@ pub async fn compute_pr_review_pack(
             }
         }
     }
-
-    let freshness_label = path_freshness(client, &params.repo_path, &params.scope.include_paths)
-        .await
-        .unwrap_or_else(|_| "unknown".to_string());
-    if freshness_label != "fresh" {
+    let freshness_label = delta
+        .get("freshness")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    if freshness_label != "fresh"
+        && !warnings
+            .iter()
+            .any(|w| w.contains(&format!("index freshness is {freshness_label}")))
+    {
         warnings.push(format!("index freshness is {freshness_label}"));
     }
 

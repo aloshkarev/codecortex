@@ -563,7 +563,7 @@ impl RefactoringEngine {
         recommendations: Vec<RefactoringRecommendation>,
     ) -> Vec<RefactoringRecommendation> {
         let mut sorted = recommendations;
-        sorted.sort_by(|a, b| b.priority.cmp(&a.priority));
+        sorted.sort_by_key(|b| std::cmp::Reverse(b.priority));
         sorted
     }
 

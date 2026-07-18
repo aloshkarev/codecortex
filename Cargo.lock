@@ -1489,6 +1489,8 @@ dependencies = [
 name = "cortex-indexer"
 version = "1.1.0"
 dependencies = [
+ "async-trait",
+ "chrono",
  "cortex-analyzer",
  "cortex-core",
  "cortex-graph",
@@ -1575,11 +1577,9 @@ version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "cortex-core",
- "cortex-graph",
- "cortex-parser",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "walkdir",

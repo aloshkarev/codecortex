@@ -200,41 +200,42 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
                 }
 
                 // Phase 0: surface index-driven project profile (for auto agent/skill config)
-                match Analyzer::new(client.clone()).project_profile(".").await {
-                    Ok(p) => {
-                        let langs: Vec<_> = p
-                            .languages
-                            .iter()
-                            .take(3)
-                            .map(|(l, c)| format!("{}:{}", l, c))
-                            .collect();
-                        println!(
-                            "   {} Project profile: primary={:?} langs=[{}] signals=[{}] structure={}",
-                            "✓".green(),
-                            p.primary_language,
-                            langs.join(","),
-                            p.signals
+                if let Some(repo_scope) = crate::scope::resolved_graph_scope_for_default_project() {
+                    match Analyzer::new(client.clone()).project_profile(&repo_scope).await {
+                        Ok(p) => {
+                            let langs: Vec<_> = p
+                                .languages
                                 .iter()
-                                .take(4)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join(","),
-                            p.structure
-                        );
-                        // Phase 2 recommendation
-                        println!(
-                            "   {} For autoconfig: cortex mcp config --for <editor>; or MCP workspace_setup( install_agent_pack=true ) / manage_codecortex bootstrap. Guidance will be profile-driven for {} signals.",
-                            "→".blue(),
-                            p.signals
-                                .iter()
-                                .take(2)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join(",")
-                        );
-                    }
-                    Err(_) => {
-                        // Non-fatal; profile is best-effort on indexed data
+                                .take(3)
+                                .map(|(l, c)| format!("{}:{}", l, c))
+                                .collect();
+                            println!(
+                                "   {} Project profile: primary={:?} langs=[{}] signals=[{}] structure={}",
+                                "✓".green(),
+                                p.primary_language,
+                                langs.join(","),
+                                p.signals
+                                    .iter()
+                                    .take(4)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join(","),
+                                p.structure
+                            );
+                            println!(
+                                "   {} For autoconfig: cortex mcp config --for <editor>; or MCP workspace_setup( install_agent_pack=true ) / manage_codecortex bootstrap. Guidance will be profile-driven for {} signals.",
+                                "→".blue(),
+                                p.signals
+                                    .iter()
+                                    .take(2)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            );
+                        }
+                        Err(_) => {
+                            // Non-fatal; profile is best-effort on indexed data
+                        }
                     }
                 }
             }

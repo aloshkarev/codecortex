@@ -2,7 +2,9 @@
 
 use crate::contracts::EnvelopeBuilder;
 use crate::handler::CortexHandler;
+use crate::index_hooks::VectorDeletedPathsHook;
 use crate::requests::PathReq;
+use crate::vector_service::VectorService;
 use cortex_graph::GraphClient;
 use cortex_indexer::Indexer;
 use cortex_watcher::WatchSession;
@@ -10,6 +12,7 @@ use rmcp::ErrorData as McpError;
 use rmcp::model::CallToolResult;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::handler::now_millis; // reexported helper
 
@@ -37,7 +40,12 @@ pub(crate) async fn watch_directory(
     tokio::spawn(async move {
         let watch_outcome = async {
             let client = GraphClient::connect(&cfg).await?;
-            let indexer = Indexer::from_cortex_config(client, &cfg)?;
+            let mut indexer = Indexer::from_cortex_config(client, &cfg)?;
+            if let Ok(service) = VectorService::from_config(&cfg).await {
+                indexer = indexer.with_deleted_paths_hook(Arc::new(VectorDeletedPathsHook::new(
+                    Arc::new(service),
+                )));
+            }
             let watcher = WatchSession::new(&cfg);
             watcher.watch(watch_path.as_ref())?;
             watcher.run(indexer).await?;

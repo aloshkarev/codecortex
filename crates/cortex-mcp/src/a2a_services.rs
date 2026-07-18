@@ -110,10 +110,12 @@ impl A2aServices for McpA2aServices {
                 });
             }
         };
-        let repo = self.repo_root.display().to_string();
-        let label = crate::intelligence::path_freshness(&client, &repo, paths)
+        let repo = crate::repo_scope::resolve_repo_scope(Some(
+            self.repo_root.to_str().unwrap_or("."),
+        ));
+        let (label, _) = crate::intelligence::repo_envelope_freshness(&client, &repo, paths)
             .await
-            .unwrap_or_else(|_| "unknown".to_string());
+            .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
         Ok(IndexFreshnessLabel { label })
     }
 

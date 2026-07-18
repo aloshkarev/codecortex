@@ -55,9 +55,10 @@ max_batch_size = 4096
 falkordb_unwind_batch_max = 4096
 CFG
 
-# Verify and index
+# Verify graph backend, then index (graph + optional vector are separate)
 cortex doctor
 cortex index /path/to/repo --force
+cortex vector-index /path/to/repo   # optional — required for semantic/hybrid MCP tools
 
 # Query and analyze
 cortex find name GraphClient
@@ -126,6 +127,26 @@ cortex analyze callers authenticate \
   --include-glob "**/*.rs" \
   --exclude-path src/auth/generated
 ```
+
+## Graph vs vector index
+
+| Index | CLI | Purpose |
+| --- | --- | --- |
+| **Graph** | `cortex index <repo>` | Structural intelligence — callers, navigation, impact, patch context |
+| **Vector** | `cortex vector-index <repo>` | Semantic / hybrid search (`vector_search`, `vector_search_hybrid`) |
+
+Freshness is tracked **per modality**. Graph can be `fresh` while vector is `unknown` or `stale`; overall freshness is then `partial` and responses include `cortex vector-index` repair guidance.
+
+### MCP verify loop (before trusting analysis)
+
+1. `check_health` — FalkorDB / runtime connectivity
+2. `index_status` — `graph`, `vector`, and `overall` freshness (+ `warming` when jobs are queued)
+3. `explain_index_freshness` — human-readable meaning and repair commands when not `fresh`
+4. Use scoped tools; read per-response `freshness` before blast-radius claims
+
+`unknown` means the repository is not registered or a backend is unavailable — not that a tool skipped a freshness check. Scoped `include_paths` compare hash watermarks and may report `stale` even when the repo-wide graph is `fresh`.
+
+High-confidence impact tools (`get_impact_graph`, etc.) refuse blast-radius narrative when freshness is `stale`, `partial`, or `unknown`.
 
 ## MCP mode
 
@@ -217,6 +238,7 @@ Indexing notes:
 - `crates/cortex-pipeline`
 - `crates/cortex-mcp`
 - `crates/cortex-cli`
+- `crates/cortex-a2a`
 - `crates/cortex-benches`
 
 ## Development

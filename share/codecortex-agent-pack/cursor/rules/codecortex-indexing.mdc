@@ -7,15 +7,19 @@ alwaysApply: false
 
 ## When to use
 
-- Stale, partial, or unknown `freshness`
+- Stale, partial, warming, or unknown `freshness`
 - First-time setup, `cortex watch`, vector-index, background jobs
+- Graph fresh but vector missing (`partial` overall)
 
 ## Workflow
 
-1. `check_health` → `index_status` (+ `vector_index_status` if semantic search needed)
-2. `explain_index_freshness` / `diagnose` when repairing
-3. Repair: `add_code_to_graph` (default `force: true`) or `cortex index <repo> --force`
-4. Poll `list_jobs` / `check_job_status` for background work
+1. `check_health` → `index_status` (read `graph`, `vector`, `overall`; `warming` when jobs queued)
+2. `explain_index_freshness` / `diagnose` when repairing — `unknown` = repo not registered or backend down
+3. Repair graph: `add_code_to_graph` (default `force: true`) or `cortex index <repo> --force`
+4. Repair vector: `cortex vector-index <repo>` or MCP `vector_index_repository`
+5. Poll `list_jobs` / `check_job_status` for background work
+
+BranchIndex keys use canonical `resolve_repo_scope` paths, not `"."` aliases.
 
 ## MUST NOT
 
