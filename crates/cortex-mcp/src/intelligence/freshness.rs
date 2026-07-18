@@ -468,6 +468,20 @@ mod tests {
     }
 
     #[test]
+    fn warming_graph_label_propagates_to_overall() {
+        let snapshot = modality_freshness_snapshot("warming", "fresh", "/repo");
+        assert_eq!(snapshot.graph, "warming");
+        assert_eq!(snapshot.overall, "warming");
+        assert!(snapshot.warnings.is_empty());
+    }
+
+    #[test]
+    fn warming_meaning_describes_queued_or_processing() {
+        let meaning = freshness_meaning("warming", FreshnessModality::Overall);
+        assert!(meaning.contains("queued or processing"));
+    }
+
+    #[test]
     fn empty_include_paths_uses_repo_wide_graph_freshness() {
         let record = sample_record(IndexFreshness::Stale, IndexFreshness::Fresh);
         assert_eq!(record.graph_freshness.as_str(), "stale");
