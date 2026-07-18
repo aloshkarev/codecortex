@@ -562,6 +562,28 @@ impl CortexHandler {
         "unknown".to_string()
     }
 
+    pub(crate) async fn agent_envelope_freshness(
+        &self,
+        repo_path: &str,
+        include_paths: &[String],
+    ) -> (FreshnessState, Vec<String>) {
+        match self.graph_client().await {
+            Ok(client) => {
+                match crate::intelligence::repo_envelope_freshness(
+                    &client,
+                    repo_path,
+                    include_paths,
+                )
+                .await
+                {
+                    Ok((label, warnings)) => (freshness_state_from_label(&label), warnings),
+                    Err(_) => (FreshnessState::Unknown, Vec::new()),
+                }
+            }
+            Err(_) => (FreshnessState::Unknown, Vec::new()),
+        }
+    }
+
     async fn diagnose_issues_summary(&self, repo_path: &str) -> Vec<Value> {
         let mut issues = Vec::new();
         match self.graph_client().await {
@@ -1893,6 +1915,10 @@ impl CortexHandler {
             .unwrap_or_default();
         let run_commands = synthesize_test_run_commands(&limited, &langs);
         let estimated_tokens = limited.len() * 96 + 128;
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
+        let (freshness, freshness_warnings) = self
+            .agent_envelope_freshness(&repo_path, &test_paths)
+            .await;
         let payload = json!({
             "symbol": req.symbol,
             "tests": limited,
@@ -1928,7 +1954,8 @@ impl CortexHandler {
                 .audit_tool("get_test_context")
                 .etag(&etag)
                 .cost_class("bounded")
-                .freshness(FreshnessState::Unknown)
+                .freshness(freshness)
+                .warnings(freshness_warnings)
                 .token_budget(TokenBudget {
                     requested_tokens: budget,
                     estimated_tokens,
@@ -2044,6 +2071,9 @@ impl CortexHandler {
             }));
         }
         let estimated_tokens = contracts.len() * 128 + 128;
+        let (freshness, freshness_warnings) = self
+            .agent_envelope_freshness(&repo_path, &[])
+            .await;
         let payload = json!({
             "symbol": req.symbol,
             "include_related": include_related,
@@ -2069,7 +2099,8 @@ impl CortexHandler {
                 .audit_tool("get_api_contract")
                 .etag(&etag)
                 .cost_class("bounded")
-                .freshness(FreshnessState::Unknown)
+                .freshness(freshness)
+                .warnings(freshness_warnings)
                 .token_budget(TokenBudget {
                     requested_tokens: 4000,
                     estimated_tokens,
@@ -2102,6 +2133,11 @@ impl CortexHandler {
         let started = Instant::now();
         let default_b = mcp_scaled_budget(3000, 512, 8000);
         let budget = req.budget_tokens.unwrap_or(default_b).clamp(512, 8000);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
+        let include_paths = vec![req.path.clone()];
+        let (freshness, freshness_warnings) = self
+            .agent_envelope_freshness(&repo_path, &include_paths)
+            .await;
         let analyzer = Analyzer::new(self.graph_client().await?);
         let rows = analyzer
             .find_code(&req.path, SearchKind::Pattern, Some(req.path.as_str()))
@@ -2134,7 +2170,8 @@ impl CortexHandler {
             EnvelopeBuilder::new(started)
                 .audit_tool("summarize_module")
                 .cost_class("bounded")
-                .freshness(FreshnessState::Unknown)
+                .freshness(freshness)
+                .warnings(freshness_warnings)
                 .token_budget(TokenBudget {
                     requested_tokens: budget,
                     estimated_tokens,
@@ -2176,11 +2213,17 @@ impl CortexHandler {
         let mode = req
             .mode
             .unwrap_or_else(|| detect_intent(&req.task).to_string());
+        let include_paths = req.include_paths.clone().unwrap_or_default();
+        let repo_path = resolve_repo_scope(None);
+        let (freshness, freshness_warnings) = self
+            .agent_envelope_freshness(&repo_path, &include_paths)
+            .await;
         let estimate = (req.task.len() / 2 + scope_factor * 350 + 750).min(requested);
         Ok(EnvelopeBuilder::new(started)
             .audit_tool("estimate_context_cost")
             .cost_class("cheap")
-            .freshness(FreshnessState::Unknown)
+            .freshness(freshness)
+            .warnings(freshness_warnings)
             .source_policy(SourcePolicy::MetadataOnly)
             .success(json!({
                 "task": req.task,

@@ -12,7 +12,10 @@ mod types;
 
 pub use capsule::{CapsuleParams, compute_context_capsule, merge_hybrid_targets};
 pub use filters::{ScopeFilters, path_matches_scope};
-pub use freshness::path_freshness;
+pub use freshness::{
+    combine_graph_vector_labels, envelope_freshness_from_record, path_freshness,
+    repo_envelope_freshness,
+};
 pub use impact::{
     ImpactGraphParams, build_impact_pack, compute_impact_graph, impact_summary_for_a2a,
 };
