@@ -112,7 +112,7 @@ pub(crate) fn merge_filters_with_scope(
     filters
 }
 
-fn normalize_scope_path_str(value: &str) -> String {
+pub(crate) fn normalize_scope_path_str(value: &str) -> String {
     value
         .replace('\\', "/")
         .trim()
@@ -121,7 +121,12 @@ fn normalize_scope_path_str(value: &str) -> String {
 }
 
 pub(crate) fn default_project_scope_root_str() -> Option<String> {
-    default_project_scope_root().map(|p| normalize_scope_path_str(p.to_string_lossy().as_ref()))
+    default_project_scope_root().map(|p| crate::cli_indexing::graph_repository_scope(&p))
+}
+
+/// Graph `repository_path` key for the default CLI project scope (cwd / current project).
+pub(crate) fn resolved_graph_scope_for_default_project() -> Option<String> {
+    default_project_scope_root_str()
 }
 
 pub(crate) fn effective_search_repo_scope(
@@ -150,8 +155,46 @@ pub(crate) fn filter_repository_stats_to_scope(
         .filter(|row| {
             row.get("repository")
                 .and_then(|v| v.as_str())
-                .map(|repo| normalize_scope_path_str(repo) == scope)
+                .map(|repo| {
+                    normalize_scope_path_str(repo) == scope
+                        || crate::cli_indexing::graph_repository_scope(std::path::Path::new(repo))
+                            == scope
+                })
                 .unwrap_or(false)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_project_scope_root_str_uses_graph_scope() {
+        if let Some(root) = default_project_scope_root() {
+            assert_eq!(
+                default_project_scope_root_str(),
+                Some(crate::cli_indexing::graph_repository_scope(&root))
+            );
+        }
+    }
+
+    #[test]
+    fn filter_repository_stats_to_scope_keeps_matching_repo_only() {
+        if let Some(scope) = default_project_scope_root_str() {
+            let rows = vec![
+                serde_json::json!({ "repository": scope.clone(), "node_count": 10 }),
+                serde_json::json!({
+                    "repository": "/tmp/definitely-not-this-repo-xyz",
+                    "node_count": 5
+                }),
+            ];
+            let filtered = filter_repository_stats_to_scope(rows);
+            assert_eq!(filtered.len(), 1);
+            assert_eq!(
+                filtered[0].get("repository").and_then(|v| v.as_str()),
+                Some(scope.as_str())
+            );
+        }
+    }
 }

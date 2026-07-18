@@ -65,9 +65,10 @@ mod setup_wizard;
 
 use output::{OutputFormat, print_formatted};
 use scope::{
-    ProjectScope, default_project_scope_root, effective_search_repo_scope,
-    filter_repository_stats_to_scope, merge_filters_with_scope, navigation_scope,
-    resolve_project_scope,
+    ProjectScope, default_project_scope_root, default_project_scope_root_str,
+    effective_search_repo_scope, filter_repository_stats_to_scope, merge_filters_with_scope,
+    navigation_scope, normalize_scope_path_str, resolve_project_scope,
+    resolved_graph_scope_for_default_project,
 };
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
@@ -1186,13 +1187,15 @@ async fn run_workspace_bootstrap(
     // Fetch real ProjectProfile
     let mut project_profile: Option<cortex_core::ProjectProfile> = None;
     let config = CortexConfig::load()?;
-    if let Ok(client) = cortex_graph::GraphClient::connect(&config).await
-        && let Ok(p) = cortex_analyzer::Analyzer::new(client)
-            .project_profile(&repo_path.display().to_string())
+    if let Ok(client) = cortex_graph::GraphClient::connect(&config).await {
+        let repo_scope = cli_indexing::graph_repository_scope(&repo_path);
+        if let Ok(p) = cortex_analyzer::Analyzer::new(client)
+            .project_profile(&repo_scope)
             .await
         {
             project_profile = Some(p);
         }
+    }
 
     let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &pack_root);
     opts.overwrite = overwrite;
@@ -1736,13 +1739,15 @@ async fn run_mcp(
             // Fetch profile for richer config if graph available (increase effectiveness)
             let profile = {
                 let mut p = None;
-                if let Ok(client) = cortex_graph::GraphClient::connect(config).await
-                    && let Ok(pp) = cortex_analyzer::Analyzer::new(client)
-                        .project_profile(".")
-                        .await
+                if let Ok(client) = cortex_graph::GraphClient::connect(config).await {
+                    if let Some(repo_scope) = resolved_graph_scope_for_default_project()
+                        && let Ok(pp) = cortex_analyzer::Analyzer::new(client)
+                            .project_profile(&repo_scope)
+                            .await
                     {
                         p = Some(pp);
                     }
+                }
                 p
             };
             // Richer catalogs for A2A integration in config
@@ -2411,8 +2416,8 @@ async fn run_index(
         }
     };
     pb.finish_and_clear();
-    if let Some(root) = repo_root {
-        cli_indexing::record_project_branch_index(&root, &report);
+    if repo_root.is_some() {
+        cli_indexing::record_project_branch_index(&target_path, &report);
     }
     if planner.is_some() {
         let planner_value = planner.as_ref().map(incremental_diff_plan_to_value);
@@ -2460,8 +2465,8 @@ async fn run_watch(config: &CortexConfig, path: &str) -> anyhow::Result<()> {
             )
             .await?
         };
-        if let Some(root) = repo_root {
-            cli_indexing::record_project_branch_index(&root, &initial_report);
+        if repo_root.is_some() {
+            cli_indexing::record_project_branch_index(&watch_path, &initial_report);
         }
 
         let client = GraphClient::connect(config).await?;
@@ -2524,12 +2529,13 @@ async fn run_watch(config: &CortexConfig, path: &str) -> anyhow::Result<()> {
 }
 
 fn run_unwatch(config: &CortexConfig, path: &str) -> anyhow::Result<()> {
+    let unwatch_path = cortex_core::canonicalize_lossy(Path::new(path));
     let daemon_paths = cortex_watcher::DaemonPaths::default_paths();
-    let daemon_removed = cortex_watcher::unregister_watch(&daemon_paths, PathBuf::from(path))
+    let daemon_removed = cortex_watcher::unregister_watch(&daemon_paths, &unwatch_path)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
 
     let session = WatchSession::new(config);
-    let removed = session.unwatch(path.as_ref())?;
+    let removed = session.unwatch(unwatch_path.as_path())?;
     println!(
         "{}",
         if removed || daemon_removed {
@@ -2541,16 +2547,7 @@ fn run_unwatch(config: &CortexConfig, path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn normalize_scope_path_str(value: &str) -> String {
-    value
-        .replace('\\', "/")
-        .trim()
-        .trim_end_matches('/')
-        .to_string()
-}
-
-// Scope logic moved to scope.rs (extracted per code-review recommendations to centralize
-// project resolution and filter merging, reducing duplication in the main god file).
+// Scope logic moved to scope.rs
 
 fn print_cross_project_results(
     format: OutputFormat,
@@ -3818,7 +3815,7 @@ async fn build_project_context(config: &CortexConfig) -> anyhow::Result<ProjectA
     let graph = GraphClient::connect(config).await?;
     let scope_root = default_project_scope_root()
         .ok_or_else(|| anyhow::anyhow!("Cannot determine project root"))?;
-    let repository_path = normalize_scope_path_str(scope_root.to_string_lossy().as_ref());
+    let repository_path = cli_indexing::graph_repository_scope(&scope_root);
     let branch = cli_indexing::resolve_git_context(&scope_root).map(|(_, branch, _)| branch);
     ProjectAnalysisContext::build(graph, repository_path, branch)
         .await
@@ -3915,11 +3912,12 @@ async fn run_list(config: &CortexConfig, format: OutputFormat) -> anyhow::Result
 }
 
 async fn run_delete(config: &CortexConfig, path: &str) -> anyhow::Result<()> {
+    let graph_key = cli_indexing::graph_repository_scope(Path::new(path));
     GraphClient::connect(config)
         .await?
-        .delete_repository(path)
+        .delete_repository(&graph_key)
         .await?;
-    println!("Deleted {}", path.red());
+    println!("Deleted {}", graph_key.red());
     Ok(())
 }
 
@@ -4311,7 +4309,7 @@ async fn run_debug(
 
             // Get repositories to validate
             let repos: Vec<String> = if let Some(repo_path) = repo {
-                vec![repo_path]
+                vec![cli_indexing::graph_repository_scope(Path::new(&repo_path))]
             } else {
                 client
                     .list_repositories()
@@ -6677,7 +6675,9 @@ async fn run_vector_index(
     let service = VectorService::from_config(config)
         .await
         .map_err(anyhow::Error::msg)?;
-    let repository = repo.unwrap_or(path).to_string();
+    let repository = repo
+        .map(|r| cli_indexing::graph_repository_scope(Path::new(r)))
+        .unwrap_or_else(|| cli_indexing::graph_repository_scope(&target_path));
     let (branch, revision) = resolve_cli_vector_git_context(target_path.as_path());
 
     if target_path.is_dir() {
@@ -6734,19 +6734,8 @@ async fn run_vector_index(
     Ok(())
 }
 
-fn find_git_repository_root_cli(path: &Path) -> Option<PathBuf> {
-    let mut current = Some(path);
-    while let Some(dir) = current {
-        if dir.join(".git").exists() {
-            return Some(dir.to_path_buf());
-        }
-        current = dir.parent();
-    }
-    None
-}
-
 fn resolve_cli_vector_git_context(path: &Path) -> (String, String) {
-    if let Some(root) = find_git_repository_root_cli(path) {
+    if let Some(root) = cli_indexing::find_git_repository_root(path) {
         let git_ops = GitOperations::new(&root);
         if git_ops.is_git_repo()
             && let (Ok(branch), Ok(revision)) =
@@ -7776,7 +7765,10 @@ mod tests {
             ProjectScope::ExplicitProject {
                 repository_path, ..
             } => {
-                assert_eq!(repository_path, "/tmp/repo");
+                assert_eq!(
+                    repository_path,
+                    cli_indexing::graph_repository_scope(Path::new("/tmp/repo"))
+                );
             }
             _ => panic!("expected explicit project scope"),
         }
@@ -8066,7 +8058,7 @@ mod tests {
         let mut filters = AnalyzePathFilters::default();
         if let Some(scope_root) = default_project_scope_root() {
             let scope = ProjectScope::SingleProject {
-                repository_path: normalize_scope_path_str(scope_root.to_string_lossy().as_ref()),
+                repository_path: cli_indexing::graph_repository_scope(&scope_root),
                 branch: None,
             };
             filters
