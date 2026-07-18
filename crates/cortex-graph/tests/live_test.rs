@@ -13,18 +13,63 @@ use cortex_core::{CortexConfig, SearchKind};
 use cortex_graph::GraphClient;
 use cortex_indexer::Indexer;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
+
+/// Live tests share one FalkorDB instance; serialize graph/hash-cache access.
+static LIVE_TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+struct LiveSession {
+    client: GraphClient,
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+}
 
 fn live_indexer_hash_db() -> PathBuf {
     static CACHE: OnceLock<PathBuf> = OnceLock::new();
     CACHE
         .get_or_init(|| {
-            let dir =
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-sled-cache-live");
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/test-sled-cache-live")
+                .join(format!("pid-{}", std::process::id()));
             std::fs::create_dir_all(&dir).ok();
             dir.join("hashes.db")
         })
         .clone()
+}
+
+async fn live_session(wipe: bool) -> LiveSession {
+    let guard = LIVE_TEST_LOCK.lock().await;
+    eprintln!("DEBUG: Starting connect()...");
+    eprintln!("DEBUG: indexer hash cache {:?}", live_indexer_hash_db());
+    let config = live_config();
+    eprintln!(
+        "DEBUG: Config created: uri={}, password={}",
+        config.falkordb_uri, config.falkordb_password
+    );
+    let client = GraphClient::connect(&config)
+        .await
+        .expect("connect to live FalkorDB on 127.0.0.1:6379");
+    eprintln!("DEBUG: GraphClient::connect returned");
+    if wipe {
+        client
+            .raw_query("MATCH (n) DETACH DELETE n")
+            .await
+            .expect("wipe graph");
+        let db = live_indexer_hash_db();
+        let _ = std::fs::remove_file(&db);
+        if let Some(parent) = db.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+    }
+    LiveSession { client, _guard: guard }
+}
+
+async fn connect() -> LiveSession {
+    live_session(false).await
+}
+
+async fn fresh_client() -> LiveSession {
+    live_session(true).await
 }
 
 fn live_uri() -> String {
@@ -55,37 +100,18 @@ fn live_indexer(client: &GraphClient) -> Indexer {
     Indexer::from_cortex_config(client.clone(), &live_config()).expect("indexer")
 }
 
-async fn connect() -> GraphClient {
-    eprintln!("DEBUG: Starting connect()...");
-    eprintln!("DEBUG: indexer hash cache {:?}", live_indexer_hash_db());
-    let config = live_config();
-    eprintln!(
-        "DEBUG: Config created: uri={}, password={}",
-        config.falkordb_uri, config.falkordb_password
-    );
-    let result = GraphClient::connect(&config).await;
-    eprintln!("DEBUG: GraphClient::connect returned");
-    result.expect("connect to live FalkorDB on 127.0.0.1:6379")
-}
+impl std::ops::Deref for LiveSession {
+    type Target = GraphClient;
 
-async fn fresh_client() -> GraphClient {
-    let client = connect().await;
-    client
-        .raw_query("MATCH (n) DETACH DELETE n")
-        .await
-        .expect("wipe graph");
-    let db = live_indexer_hash_db();
-    let _ = std::fs::remove_file(&db);
-    if let Some(parent) = db.parent() {
-        std::fs::create_dir_all(parent).ok();
+    fn deref(&self) -> &Self::Target {
+        &self.client
     }
-    client
 }
 
 #[tokio::test]
 async fn live_connect_and_ping() {
-    let client = connect().await;
-    let rows = client.raw_query("RETURN 42 AS n").await.expect("RETURN 42");
+    let session = connect().await;
+    let rows = session.raw_query("RETURN 42 AS n").await.expect("RETURN 42");
     assert_eq!(rows.len(), 1, "expected one row");
     let val = rows[0].get("n").and_then(|v| v.as_i64());
     assert_eq!(val, Some(42), "expected 42, got {:?}", val);
@@ -93,8 +119,8 @@ async fn live_connect_and_ping() {
 
 #[tokio::test]
 async fn live_index_rust_fixture() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
 
     let fixture = fixture_path();
     assert!(fixture.exists(), "fixture must exist: {fixture:?}");
@@ -114,14 +140,14 @@ async fn live_index_rust_fixture() {
 
 #[tokio::test]
 async fn live_index_produces_function_nodes() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let rows = client
+    let rows = session
         .raw_query("MATCH (n:Function) RETURN n.name AS name")
         .await
         .expect("query :Function");
@@ -140,14 +166,14 @@ async fn live_index_produces_function_nodes() {
 
 #[tokio::test]
 async fn live_index_produces_file_nodes() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let rows = client
+    let rows = session
         .raw_query("MATCH (n:File) RETURN n.name AS name, n.path AS path LIMIT 10")
         .await
         .expect("query :File");
@@ -158,21 +184,21 @@ async fn live_index_produces_file_nodes() {
 
 #[tokio::test]
 async fn live_index_produces_repository_and_directory_nodes() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let repo_rows = client
+    let repo_rows = session
         .raw_query("MATCH (r:Repository) RETURN r.path AS path")
         .await
         .expect("query :Repository");
     println!("Repository nodes: {repo_rows:?}");
     assert!(!repo_rows.is_empty(), ":Repository node must exist");
 
-    let dir_rows = client
+    let dir_rows = session
         .raw_query("MATCH (d:Directory) RETURN d.path AS path LIMIT 10")
         .await
         .expect("query :Directory");
@@ -182,14 +208,14 @@ async fn live_index_produces_repository_and_directory_nodes() {
 
 #[tokio::test]
 async fn live_analyzer_callers_of_fib() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let analyzer = Analyzer::new(client);
+    let analyzer = Analyzer::new(session.client.clone());
     let rows = analyzer.callers("fib").await.expect("callers query");
     println!("callers(fib): {rows:?}");
     // fib is self-recursive, so it must appear as its own caller
@@ -198,8 +224,8 @@ async fn live_analyzer_callers_of_fib() {
 
 #[tokio::test]
 async fn live_analyzer_callees_of_main() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
@@ -210,7 +236,7 @@ async fn live_analyzer_callees_of_main() {
     // inside the macro arguments (opaque token_tree) — this is a known static-analysis
     // limitation for Rust macros.
     // We verify that main has AT LEAST ONE outgoing CALLS edge (to `println`).
-    let all_calls = client
+    let all_calls = session
         .raw_query(
             "MATCH (caller:Function {name:'main'})-[:CALLS]->(b) \
              RETURN b.name AS callee LIMIT 10",
@@ -226,14 +252,14 @@ async fn live_analyzer_callees_of_main() {
 
 #[tokio::test]
 async fn live_analyzer_dead_code() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let analyzer = Analyzer::new(client);
+    let analyzer = Analyzer::new(session.client.clone());
     let rows = analyzer.dead_code().await.expect("dead_code query");
     println!("dead_code: {rows:?}");
     // main() is an entry point — never called — so it is in dead_code results
@@ -251,14 +277,14 @@ async fn live_analyzer_dead_code() {
 
 #[tokio::test]
 async fn live_analyzer_complexity() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let analyzer = Analyzer::new(client);
+    let analyzer = Analyzer::new(session.client.clone());
     let rows = analyzer.complexity(10).await.expect("complexity query");
     println!("complexity top-10: {rows:?}");
     assert!(!rows.is_empty(), "complexity result must not be empty");
@@ -266,14 +292,14 @@ async fn live_analyzer_complexity() {
 
 #[tokio::test]
 async fn live_analyzer_repository_stats() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let analyzer = Analyzer::new(client);
+    let analyzer = Analyzer::new(session.client.clone());
     let rows = analyzer.repository_stats().await.expect("repo_stats query");
     println!("repository_stats: {rows:?}");
     assert!(!rows.is_empty(), "repository_stats must return rows");
@@ -287,14 +313,14 @@ async fn live_analyzer_repository_stats() {
 
 #[tokio::test]
 async fn live_find_code_by_name() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let analyzer = Analyzer::new(client);
+    let analyzer = Analyzer::new(session.client.clone());
     let rows = analyzer
         .find_code("fib", SearchKind::Name, None)
         .await
@@ -308,14 +334,14 @@ async fn live_find_code_by_name() {
 
 #[tokio::test]
 async fn live_find_code_by_pattern() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let analyzer = Analyzer::new(client);
+    let analyzer = Analyzer::new(session.client.clone());
     let rows = analyzer
         .find_code("fi", SearchKind::Pattern, None)
         .await
@@ -329,14 +355,14 @@ async fn live_find_code_by_pattern() {
 
 #[tokio::test]
 async fn live_call_chain() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let analyzer = Analyzer::new(client);
+    let analyzer = Analyzer::new(session.client.clone());
     let rows = analyzer
         .call_chain("fib", "fib", Some(8))
         .await
@@ -351,14 +377,14 @@ async fn live_call_chain() {
 
 #[tokio::test]
 async fn live_execute_cypher_count_nodes() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let rows = client
+    let rows = session
         .raw_query("MATCH (n) RETURN count(n) AS c")
         .await
         .expect("execute cypher count");
@@ -372,8 +398,8 @@ async fn live_execute_cypher_count_nodes() {
 
 #[tokio::test]
 async fn live_resolve_call_targets_chunked() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     let fixture = fixture_path();
     let repo = fixture.display().to_string();
     indexer
@@ -381,7 +407,7 @@ async fn live_resolve_call_targets_chunked() {
         .await
         .expect("index");
 
-    let rows = client
+    let rows = session
         .raw_query("MATCH (ct:CallTarget) RETURN ct.id AS id LIMIT 500")
         .await
         .expect("list call targets");
@@ -391,7 +417,7 @@ async fn live_resolve_call_targets_chunked() {
         .collect();
     assert!(!ids.is_empty(), "fixture should produce CallTarget nodes");
 
-    let chunked = client
+    let chunked = session
         .resolve_call_targets(&repo, None, &ids)
         .await
         .expect("chunked resolve");
@@ -403,15 +429,15 @@ async fn live_resolve_call_targets_chunked() {
 
 #[tokio::test]
 async fn live_resolve_call_targets() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     let fixture = fixture_path();
     indexer
         .index_path_with_options(&fixture, true)
         .await
         .expect("index");
 
-    let resolved = client
+    let resolved = session
         .resolve_call_targets(&fixture.display().to_string(), None, &[])
         .await
         .expect("resolve_call_targets");
@@ -424,8 +450,8 @@ async fn live_resolve_call_targets() {
 
 #[tokio::test]
 async fn live_delete_repository() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
 
     let fixture = fixture_path();
     indexer
@@ -433,7 +459,7 @@ async fn live_delete_repository() {
         .await
         .expect("index");
 
-    let before = client
+    let before = session
         .raw_query("MATCH (n:File) RETURN count(n) AS c")
         .await
         .expect("count before");
@@ -444,12 +470,12 @@ async fn live_delete_repository() {
     println!("File nodes before delete: {before_count}");
     assert!(before_count > 0, "need nodes before delete");
 
-    client
+    session
         .delete_repository(&fixture.display().to_string())
         .await
         .expect("delete_repository");
 
-    let after = client
+    let after = session
         .raw_query("MATCH (n:File) RETURN count(n) AS c")
         .await
         .expect("count after");
@@ -466,14 +492,14 @@ async fn live_delete_repository() {
 
 #[tokio::test]
 async fn live_raw_query_returns_json_objects() {
-    let client = fresh_client().await;
-    let indexer = live_indexer(&client);
+    let session = fresh_client().await;
+    let indexer = live_indexer(&session);
     indexer
         .index_path_with_options(&fixture_path(), true)
         .await
         .expect("index");
 
-    let rows = client
+    let rows = session
         .raw_query("MATCH (n:Function) RETURN n LIMIT 5")
         .await
         .expect("raw query");

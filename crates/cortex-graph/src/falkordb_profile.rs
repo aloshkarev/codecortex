@@ -89,11 +89,9 @@ pub fn snapshot(reset_after: bool) -> FalkorDbProfileSnapshot {
         query_count,
         query_bytes_total,
         query_bytes_max,
-        query_bytes_avg: if query_count > 0 {
-            query_bytes_total / query_count
-        } else {
-            0
-        },
+        query_bytes_avg: query_bytes_total
+            .checked_div(query_count.max(1))
+            .unwrap_or(0),
         lock_wait_secs,
         query_wall_secs,
         query_wall_secs_avg: query_wall_secs / denom,
