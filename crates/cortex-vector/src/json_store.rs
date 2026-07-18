@@ -691,4 +691,45 @@ mod tests {
             }
         ));
     }
+
+    #[tokio::test]
+    async fn test_evict_paths_from_store_removes_matching_chunks() {
+        use crate::evict_paths_from_store;
+
+        let dir = TempDir::new().expect("Failed to create temp dir");
+        let store = JsonStore::open(dir.path())
+            .await
+            .expect("Failed to open store");
+
+        let mut metadata = HashMap::new();
+        metadata.insert(
+            "path".to_string(),
+            MetadataValue::String("/repo/src/gone.rs".to_string()),
+        );
+        metadata.insert(
+            "repository".to_string(),
+            MetadataValue::String("/repo".to_string()),
+        );
+        metadata.insert(
+            "branch".to_string(),
+            MetadataValue::String("main".to_string()),
+        );
+
+        store
+            .upsert("gone-rev", vec![0.1; EMBEDDING_DIMENSION], metadata)
+            .await
+            .expect("Upsert failed");
+        assert_eq!(store.count().await.expect("Count failed"), 1);
+
+        let evicted = evict_paths_from_store(
+            &store,
+            "/repo",
+            &["/repo/src/gone.rs".to_string()],
+            Some("main"),
+        )
+        .await
+        .expect("Evict failed");
+        assert_eq!(evicted, 1);
+        assert_eq!(store.count().await.expect("Count failed"), 0);
+    }
 }

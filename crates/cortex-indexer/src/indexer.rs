@@ -1,5 +1,6 @@
 use crate::build_detector::{BuildDetector, ProjectConfig};
-use crate::hash::{file_hash, path_hash_watermark};
+use crate::deleted_paths::DeletedPathsHookHandle;
+use crate::hash::{file_hash, path_hash_watermark_with_deletions};
 use crate::incremental::{IndexChangePlan, IndexRunMode};
 use cortex_core::index_scope::normalize_root;
 use cortex_core::{
@@ -168,7 +169,7 @@ pub fn default_indexer_parse_threads() -> usize {
 }
 
 /// Configuration for indexing operations
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct IndexConfig {
     /// Maximum time allowed for indexing (0 = no timeout)
     pub timeout_secs: u64,
@@ -216,6 +217,9 @@ pub struct IndexConfig {
     pub index_reach_max_ids: usize,
     /// Index-time MinHash+LSH clone detection (`SIMILAR_TO` edges).
     pub clone_detection_enabled: bool,
+    /// Optional hook to evict vector chunks (or other side indexes) for deleted paths.
+    #[serde(skip)]
+    pub deleted_paths_hook: Option<DeletedPathsHookHandle>,
 }
 
 impl Default for IndexConfig {
@@ -244,7 +248,23 @@ impl Default for IndexConfig {
             index_reach_depth: 3,
             index_reach_max_ids: 64,
             clone_detection_enabled: false,
+            deleted_paths_hook: None,
         }
+    }
+}
+
+impl std::fmt::Debug for IndexConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IndexConfig")
+            .field("timeout_secs", &self.timeout_secs)
+            .field("batch_size", &self.batch_size)
+            .field("max_files", &self.max_files)
+            .field("branch", &self.branch)
+            .field("commit_hash", &self.commit_hash)
+            .field("repository_path", &self.repository_path)
+            .field("skip_if_current", &self.skip_if_current)
+            .field("deleted_paths_hook", &self.deleted_paths_hook.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -587,6 +607,12 @@ impl Indexer {
             config,
             parse_rayon_pool,
         })
+    }
+
+    /// Attach a hook invoked after graph tombstones are written for deleted files.
+    pub fn with_deleted_paths_hook(mut self, hook: DeletedPathsHookHandle) -> Self {
+        self.config.deleted_paths_hook = Some(hook);
+        self
     }
 
     /// Build an indexer using settings from [`cortex_core::CortexConfig`].
@@ -1225,6 +1251,19 @@ impl Indexer {
                     .await?;
                     tombstoned_files += 1;
                 }
+                if let Some(hook) = &config.deleted_paths_hook {
+                    let evicted = hook
+                        .on_deleted_paths(&repository_path, branch.as_deref(), &del_paths)
+                        .await?;
+                    if evicted > 0 {
+                        info!(
+                            target: "cortex_indexer::metrics",
+                            evicted_vector_chunks = evicted,
+                            deleted_paths = del_paths.len(),
+                            "evicted vector chunks for deleted paths"
+                        );
+                    }
+                }
             }
             phase_incremental_cleanup_secs = t_ic.elapsed().as_secs_f64();
         } else if defer_node_writes
@@ -1452,7 +1491,10 @@ impl Indexer {
                     symbol_count,
                     start.elapsed().as_millis() as u64,
                 );
-                record.file_hash_watermark = Some(file_hash_watermark_pairs(&cache_pairs));
+                record.file_hash_watermark = Some(file_hash_watermark_for_run(
+                    &cache_pairs,
+                    &change_plan.deleted_files,
+                ));
                 record.worktree_hash = Some(worktree_hash_from_plan(&change_plan, ch));
                 create_branch_index(&self.client, &record).await?;
             }
@@ -2133,20 +2175,34 @@ pub fn collect_discoverable_source_files(
     .0
 }
 
-#[allow(dead_code)]
-fn file_hash_watermark(files: &[IndexedFile]) -> String {
-    path_hash_watermark(
-        files
+fn file_hash_watermark_for_run(
+    indexed: &[(String, String)],
+    deleted: &[PathBuf],
+) -> String {
+    let deleted_owned: Vec<String> = deleted
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    path_hash_watermark_with_deletions(
+        indexed
             .iter()
-            .map(|file| (file.path.as_str(), file.content_hash.as_str())),
+            .map(|(path, hash)| (path.as_str(), hash.as_str())),
+        deleted_owned.iter().map(|path| path.as_str()),
     )
 }
 
+#[allow(dead_code)]
 fn file_hash_watermark_pairs(files: &[(String, String)]) -> String {
-    path_hash_watermark(
+    file_hash_watermark_for_run(files, &[])
+}
+
+#[allow(dead_code)]
+fn file_hash_watermark(files: &[IndexedFile]) -> String {
+    path_hash_watermark_with_deletions(
         files
             .iter()
-            .map(|(path, hash)| (path.as_str(), hash.as_str())),
+            .map(|file| (file.path.as_str(), file.content_hash.as_str())),
+        std::iter::empty::<&str>(),
     )
 }
 
@@ -2205,6 +2261,17 @@ mod tests {
     use super::*;
     use cortex_core::Language;
     use tempfile::TempDir;
+
+    #[test]
+    fn file_hash_watermark_for_run_includes_deletions() {
+        let indexed = vec![("src/keep.rs".to_string(), "abc".to_string())];
+        let baseline = file_hash_watermark_for_run(&indexed, &[]);
+        let with_delete = file_hash_watermark_for_run(
+            &indexed,
+            &[PathBuf::from("src/removed.rs")],
+        );
+        assert_ne!(baseline, with_delete);
+    }
 
     #[test]
     fn test_build_branch_properties() {

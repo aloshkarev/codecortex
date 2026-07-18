@@ -98,6 +98,7 @@ pub mod contracts;
 mod flags;
 pub mod handler;
 mod handler_guides;
+mod index_hooks;
 mod handlers;
 pub mod host_guard;
 mod impact;

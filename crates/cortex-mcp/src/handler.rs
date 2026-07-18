@@ -13,6 +13,7 @@ use crate::handler_guides::{
     metadata_safe_fallbacks, recommendation_entry, recommendation_warnings,
     recommended_tool_sequence, tool_card_for,
 };
+use crate::index_hooks::VectorDeletedPathsHook;
 use crate::jobs::{JobRegistry, JobState};
 use crate::lazy_tools::{self, PromotedTools, new_promoted_tools};
 use crate::memory::MemoryStore;
@@ -536,7 +537,12 @@ impl CortexHandler {
         tokio::spawn(async move {
             let watch_outcome = async {
                 let client = GraphClient::connect(&cfg).await?;
-                let indexer = Indexer::from_cortex_config(client, &cfg)?;
+                let mut indexer = Indexer::from_cortex_config(client, &cfg)?;
+                if let Ok(service) = VectorService::from_config(&cfg).await {
+                    indexer = indexer.with_deleted_paths_hook(Arc::new(VectorDeletedPathsHook::new(
+                        Arc::new(service),
+                    )));
+                }
                 let watcher = WatchSession::new(&cfg);
                 watcher.watch(watch_path.as_ref())?;
                 watcher.run(indexer).await?;
@@ -761,7 +767,12 @@ impl CortexHandler {
         tokio::spawn(async move {
             let outcome = async {
                 let client = GraphClient::connect(&cfg).await?;
-                let indexer = Indexer::from_cortex_config(client, &cfg)?;
+                let mut indexer = Indexer::from_cortex_config(client, &cfg)?;
+                if let Ok(service) = McpServices::init_vector_service(&vector_svc, &cfg).await {
+                    indexer = indexer.with_deleted_paths_hook(Arc::new(VectorDeletedPathsHook::new(
+                        service,
+                    )));
+                }
                 let scan = Path::new(&path);
                 let graph_scope = cortex_core::graph_repository_path_for_index(scan, None);
                 let graph_report = if let Some((_repo_root, branch, revision)) =
