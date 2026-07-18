@@ -169,10 +169,7 @@ mod tests {
         file_path: &Path,
         state: &FileIndexState,
     ) {
-        let key = format!(
-            "{repository_path}::{branch}::{}",
-            file_path.display()
-        );
+        let key = format!("{repository_path}::{branch}::{}", file_path.display());
         let value = serde_json::to_vec(state).unwrap();
         cache.insert(key.as_bytes(), value).unwrap();
         cache.flush().unwrap();
@@ -195,14 +192,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let cache = sled::open(dir.path().join("cache.db")).unwrap();
         assert_eq!(
-            check_scoped_path_freshness(
-                &cache,
-                "/repo",
-                "main",
-                "abc",
-                &[],
-                None
-            ),
+            check_scoped_path_freshness(&cache, "/repo", "main", "abc", &[], None),
             ScopedPathFreshness::Fresh
         );
     }
@@ -218,13 +208,8 @@ mod tests {
 
         let cache = sled::open(dir.path().join("cache.db")).unwrap();
         let repo_path = repo.display().to_string();
-        let state = FileIndexState::from_content(
-            &file,
-            "fn main() {}",
-            &repo_path,
-            Some("main"),
-            "abc",
-        );
+        let state =
+            FileIndexState::from_content(&file, "fn main() {}", &repo_path, Some("main"), "abc");
         write_cache_entry(&cache, &repo_path, "main", &file, &state);
 
         assert_eq!(
@@ -251,13 +236,8 @@ mod tests {
 
         let cache = sled::open(dir.path().join("cache.db")).unwrap();
         let repo_path = repo.display().to_string();
-        let state = FileIndexState::from_content(
-            &file,
-            "fn main() {}",
-            &repo_path,
-            Some("main"),
-            "abc",
-        );
+        let state =
+            FileIndexState::from_content(&file, "fn main() {}", &repo_path, Some("main"), "abc");
         write_cache_entry(&cache, &repo_path, "main", &file, &state);
 
         assert_eq!(
@@ -301,13 +281,8 @@ mod tests {
 
         let cache = sled::open(dir.path().join("cache.db")).unwrap();
         let repo_path = repo.display().to_string();
-        let state = FileIndexState::from_content(
-            &file,
-            "fn main() {}",
-            &repo_path,
-            Some("main"),
-            "abc",
-        );
+        let state =
+            FileIndexState::from_content(&file, "fn main() {}", &repo_path, Some("main"), "abc");
         write_cache_entry(&cache, &repo_path, "main", &file, &state);
 
         let indexed_at = Utc.with_ymd_and_hms(2099, 1, 1, 0, 0, 0).unwrap();

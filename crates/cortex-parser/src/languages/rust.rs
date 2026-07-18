@@ -1,6 +1,6 @@
 use super::common::{
-    augment_placeholder_edges, push_unique_edge, CallCaptures, DefCaptures, ImportCaptures,
-    InheritCaptures, ParamCaptures, VariableCaptures, entity_id, extract_all, file_id,
+    CallCaptures, DefCaptures, ImportCaptures, InheritCaptures, ParamCaptures, VariableCaptures,
+    augment_placeholder_edges, entity_id, extract_all, file_id, push_unique_edge,
 };
 use crate::parser_impl::ParseResult;
 use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
@@ -576,9 +576,10 @@ mod tests {
             .find(|n| n.name == "Profile" && n.kind == EntityKind::Struct)
             .expect("Profile struct");
         assert!(
-            result.edges.iter().any(|e| {
-                e.kind == EdgeKind::TypeReference && e.to == profile.id
-            }),
+            result
+                .edges
+                .iter()
+                .any(|e| { e.kind == EdgeKind::TypeReference && e.to == profile.id }),
             "TYPE_REFERENCE should resolve same-file struct without call_target placeholder"
         );
     }

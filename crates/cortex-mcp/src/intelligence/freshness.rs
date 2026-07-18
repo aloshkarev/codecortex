@@ -76,11 +76,7 @@ pub fn envelope_freshness_from_record(
     record: &BranchIndexRecord,
     repo_path: &str,
 ) -> (String, Vec<String>) {
-    combine_graph_vector_freshness(
-        record.graph_freshness,
-        record.vector_freshness,
-        repo_path,
-    )
+    combine_graph_vector_freshness(record.graph_freshness, record.vector_freshness, repo_path)
 }
 
 /// Repo-wide agent envelope freshness label and warnings from branch metadata.
@@ -229,7 +225,9 @@ pub fn modality_freshness_snapshot_with_jobs(
         if snapshot.overall == "fresh" {
             snapshot.overall = "warming".to_string();
         } else {
-            snapshot.warnings.push(INDEX_JOBS_WARMING_WARNING.to_string());
+            snapshot
+                .warnings
+                .push(INDEX_JOBS_WARMING_WARNING.to_string());
         }
     }
     snapshot
@@ -450,18 +448,17 @@ mod tests {
     #[test]
     fn repair_commands_target_graph_vs_vector() {
         let stale_graph = repair_commands_for_modalities("/repo", "stale", "fresh");
-        assert!(stale_graph
-            .graph
-            .iter()
-            .any(|c| c.contains("cortex index")));
+        assert!(stale_graph.graph.iter().any(|c| c.contains("cortex index")));
         assert!(stale_graph.vector.is_empty());
 
         let missing_vector = repair_commands_for_modalities("/repo", "fresh", "unknown");
         assert!(missing_vector.graph.is_empty());
-        assert!(missing_vector
-            .vector
-            .iter()
-            .any(|c| c.contains("cortex vector-index")));
+        assert!(
+            missing_vector
+                .vector
+                .iter()
+                .any(|c| c.contains("cortex vector-index"))
+        );
     }
 
     #[test]
@@ -515,10 +512,12 @@ mod tests {
         let snapshot = modality_freshness_snapshot_with_jobs("stale", "fresh", "/repo", true);
         assert_eq!(snapshot.graph, "stale");
         assert_eq!(snapshot.overall, "partial");
-        assert!(snapshot
-            .warnings
-            .iter()
-            .any(|w| w.contains("queued or processing")));
+        assert!(
+            snapshot
+                .warnings
+                .iter()
+                .any(|w| w.contains("queued or processing"))
+        );
     }
 
     #[test]
@@ -526,14 +525,18 @@ mod tests {
         let snapshot = modality_freshness_snapshot_with_jobs("fresh", "unknown", "/repo", true);
         assert_eq!(snapshot.graph, "warming");
         assert_eq!(snapshot.overall, "partial");
-        assert!(snapshot
-            .warnings
-            .iter()
-            .any(|w| w.contains("cortex vector-index")));
-        assert!(snapshot
-            .warnings
-            .iter()
-            .any(|w| w.contains("queued or processing")));
+        assert!(
+            snapshot
+                .warnings
+                .iter()
+                .any(|w| w.contains("cortex vector-index"))
+        );
+        assert!(
+            snapshot
+                .warnings
+                .iter()
+                .any(|w| w.contains("queued or processing"))
+        );
     }
 
     #[test]

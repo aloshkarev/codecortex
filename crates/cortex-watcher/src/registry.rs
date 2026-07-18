@@ -5,8 +5,8 @@
 
 use chrono::Utc;
 use cortex_core::{
-    canonicalize_lossy, BranchIndexInfo, GitError, GitInfo, GitOperations, ProjectConfig,
-    ProjectRef, ProjectState, ProjectStatus, ProjectSummary,
+    BranchIndexInfo, GitError, GitInfo, GitOperations, ProjectConfig, ProjectRef, ProjectState,
+    ProjectStatus, ProjectSummary, canonicalize_lossy,
 };
 use dashmap::DashMap;
 use parking_lot::RwLock;

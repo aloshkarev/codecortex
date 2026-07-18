@@ -709,8 +709,8 @@ pub fn augment_placeholder_edges(
 mod tests {
     use super::{
         call_target_id, file_path_to_module_path, is_call_expression_callee,
-        is_type_definition_site, local_symbol_index, normalize_import_text, resolve_navigation_target,
-        truncate_source_snippet,
+        is_type_definition_site, local_symbol_index, normalize_import_text,
+        resolve_navigation_target, truncate_source_snippet,
     };
     use cortex_core::{CodeNode, EntityKind, Language};
     use std::collections::HashMap;
@@ -851,7 +851,10 @@ mod tests {
         let tree = parser.parse(source, None).unwrap();
         let field_node = tree
             .root_node()
-            .descendant_for_byte_range(source.find("method").unwrap(), source.find("method").unwrap() + 6)
+            .descendant_for_byte_range(
+                source.find("method").unwrap(),
+                source.find("method").unwrap() + 6,
+            )
             .expect("method identifier");
         assert!(is_call_expression_callee(field_node));
     }

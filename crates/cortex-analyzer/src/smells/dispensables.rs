@@ -418,19 +418,20 @@ fn detect_unreachable_and_unused_variables(
         }
 
         if let Some(var_name) = extract_variable_definition(trimmed)
-            && !is_variable_used(lines, &var_name, i + 1) {
-                smells.push(CodeSmell {
-                    smell_type: SmellType::DeadCode,
-                    severity: Severity::Info,
-                    file_path: file_path.to_string(),
-                    line_number: (i + 1) as u32,
-                    symbol_name: var_name.clone(),
-                    message: format!("Variable '{}' is defined but never used", var_name),
-                    metric_value: Some(0),
-                    threshold: Some(1),
-                    suggestion: Some("Remove unused variable or use it".to_string()),
-                });
-            }
+            && !is_variable_used(lines, &var_name, i + 1)
+        {
+            smells.push(CodeSmell {
+                smell_type: SmellType::DeadCode,
+                severity: Severity::Info,
+                file_path: file_path.to_string(),
+                line_number: (i + 1) as u32,
+                symbol_name: var_name.clone(),
+                message: format!("Variable '{}' is defined but never used", var_name),
+                metric_value: Some(0),
+                threshold: Some(1),
+                suggestion: Some("Remove unused variable or use it".to_string()),
+            });
+        }
     }
     smells
 }
@@ -447,26 +448,28 @@ pub fn detect_lazy_classes(source: &str, file_path: &str, config: &SmellConfig) 
         let field_count = class_info.fields.len();
         let line_count = class_info.end_line - class_info.line_number + 1;
 
-        if method_count <= config.max_lazy_methods && field_count <= config.max_lazy_fields
-            && method_count >= 1 && line_count >= 5 {
-                smells.push(CodeSmell {
-                    smell_type: SmellType::LazyClass,
-                    severity: Severity::Info,
-                    file_path: file_path.to_string(),
-                    line_number: class_info.line_number,
-                    symbol_name: class_name.clone(),
-                    message: format!(
-                        "Class '{}' doesn't do enough ({} methods, {} fields, {} lines)",
-                        class_name, method_count, field_count, line_count
-                    ),
-                    metric_value: Some(method_count),
-                    threshold: Some(config.max_lazy_methods),
-                    suggestion: Some(
-                        "Consider collapsing this class into its caller using Inline Class"
-                            .to_string(),
-                    ),
-                });
-            }
+        if method_count <= config.max_lazy_methods
+            && field_count <= config.max_lazy_fields
+            && method_count >= 1
+            && line_count >= 5
+        {
+            smells.push(CodeSmell {
+                smell_type: SmellType::LazyClass,
+                severity: Severity::Info,
+                file_path: file_path.to_string(),
+                line_number: class_info.line_number,
+                symbol_name: class_name.clone(),
+                message: format!(
+                    "Class '{}' doesn't do enough ({} methods, {} fields, {} lines)",
+                    class_name, method_count, field_count, line_count
+                ),
+                metric_value: Some(method_count),
+                threshold: Some(config.max_lazy_methods),
+                suggestion: Some(
+                    "Consider collapsing this class into its caller using Inline Class".to_string(),
+                ),
+            });
+        }
     }
 
     smells
@@ -1021,26 +1024,28 @@ fn find_generic_types(lines: &[&str], lang: SourceLanguage) -> HashMap<String, G
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
 
-        if trimmed.contains('<') && trimmed.contains('>')
-            && (is_class_definition(trimmed) || is_function_definition(trimmed, lang)) {
-                let name = if is_class_definition(trimmed) {
-                    extract_class_name(trimmed)
-                } else {
-                    extract_function_name(trimmed)
-                };
+        if trimmed.contains('<')
+            && trimmed.contains('>')
+            && (is_class_definition(trimmed) || is_function_definition(trimmed, lang))
+        {
+            let name = if is_class_definition(trimmed) {
+                extract_class_name(trimmed)
+            } else {
+                extract_function_name(trimmed)
+            };
 
-                let type_params = count_type_parameters(trimmed);
+            let type_params = count_type_parameters(trimmed);
 
-                if type_params > 0 {
-                    types.insert(
-                        name,
-                        GenericTypeInfo {
-                            line_number: (i + 1) as u32,
-                            unused_params: 0, // Would need deeper analysis
-                        },
-                    );
-                }
+            if type_params > 0 {
+                types.insert(
+                    name,
+                    GenericTypeInfo {
+                        line_number: (i + 1) as u32,
+                        unused_params: 0, // Would need deeper analysis
+                    },
+                );
             }
+        }
     }
 
     types
@@ -1048,10 +1053,11 @@ fn find_generic_types(lines: &[&str], lang: SourceLanguage) -> HashMap<String, G
 
 fn count_type_parameters(line: &str) -> usize {
     if let Some(start) = line.find('<')
-        && let Some(end) = line.rfind('>') {
-            let params = &line[start + 1..end];
-            return params.split(',').filter(|p| !p.trim().is_empty()).count();
-        }
+        && let Some(end) = line.rfind('>')
+    {
+        let params = &line[start + 1..end];
+        return params.split(',').filter(|p| !p.trim().is_empty()).count();
+    }
     0
 }
 

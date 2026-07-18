@@ -383,43 +383,45 @@ pub fn summarize_type(ty: &str, max_len: usize) -> String {
     let open_count = ty.chars().filter(|&c| c == '<').count();
     let close_count = ty.chars().filter(|&c| c == '>').count();
 
-    if open_count > 0 && open_count == close_count
-        && let Some(first_angle) = ty.find('<') {
-            let base_type = &ty[..first_angle];
+    if open_count > 0
+        && open_count == close_count
+        && let Some(first_angle) = ty.find('<')
+    {
+        let base_type = &ty[..first_angle];
 
-            let mut depth = 0;
-            let mut last_close = 0;
-            for (i, c) in ty[first_angle..].char_indices() {
-                match c {
-                    '<' => depth += 1,
-                    '>' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            last_close = first_angle + i;
-                            break;
-                        }
+        let mut depth = 0;
+        let mut last_close = 0;
+        for (i, c) in ty[first_angle..].char_indices() {
+            match c {
+                '<' => depth += 1,
+                '>' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        last_close = first_angle + i;
+                        break;
                     }
-                    _ => {}
                 }
-            }
-
-            // Check if we can keep the first type parameter
-            let inner = &ty[first_angle + 1..last_close];
-            let inner_parts: Vec<&str> = inner.split(',').collect();
-
-            if inner_parts.len() > 1 {
-                // Multiple type parameters - keep first and abbreviate
-                let first_param = inner_parts[0].trim();
-                if base_type.len() + first_param.len() + 8 <= max_len {
-                    return format!("{}<{}, ...>", base_type, first_param);
-                }
-            }
-
-            // Single nested type or too long - just show base
-            if base_type.len() + 5 <= max_len {
-                return format!("{}<...>", base_type);
+                _ => {}
             }
         }
+
+        // Check if we can keep the first type parameter
+        let inner = &ty[first_angle + 1..last_close];
+        let inner_parts: Vec<&str> = inner.split(',').collect();
+
+        if inner_parts.len() > 1 {
+            // Multiple type parameters - keep first and abbreviate
+            let first_param = inner_parts[0].trim();
+            if base_type.len() + first_param.len() + 8 <= max_len {
+                return format!("{}<{}, ...>", base_type, first_param);
+            }
+        }
+
+        // Single nested type or too long - just show base
+        if base_type.len() + 5 <= max_len {
+            return format!("{}<...>", base_type);
+        }
+    }
 
     if (ty.starts_with("fn(") || ty.starts_with("Fn(") || ty.starts_with("impl Fn("))
         && let Some(paren_end) = find_matching_paren(ty)

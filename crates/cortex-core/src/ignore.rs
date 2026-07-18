@@ -103,9 +103,10 @@ impl CortexIgnoreWalker {
             builder.add_custom_ignore_filename(CORTEXIGNORE_FILENAME);
         }
         if let Some(ref global) = self.options.global_ignore_path
-            && global.is_file() {
-                builder.add_ignore(global);
-            }
+            && global.is_file()
+        {
+            builder.add_ignore(global);
+        }
         builder
     }
 
@@ -164,9 +165,10 @@ impl CortexIgnoreWalker {
         }
 
         if let Some(selected) = include_files
-            && !selected.is_empty() {
-                return Ok(self.collect_explicit_files(&scan_root, selected, &accept));
-            }
+            && !selected.is_empty()
+        {
+            return Ok(self.collect_explicit_files(&scan_root, selected, &accept));
+        }
 
         let mut files = Vec::new();
         let mut policy_excluded = 0usize;
@@ -479,11 +481,7 @@ mod tests {
                 path.display()
             );
         }
-        fn walk_dir(
-            dir: &Path,
-            walker: &CortexIgnoreWalker,
-            collected: &HashSet<PathBuf>,
-        ) {
+        fn walk_dir(dir: &Path, walker: &CortexIgnoreWalker, collected: &HashSet<PathBuf>) {
             let Ok(read) = fs::read_dir(dir) else {
                 return;
             };

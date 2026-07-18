@@ -63,7 +63,7 @@ pub use hybrid::{HybridResult, HybridSearch, SearchType};
 pub use json_store::JsonStore;
 #[cfg(feature = "lancedb")]
 pub use lancedb_store::LanceStore;
-pub use schema::{VectorDocument, VectorMetadata, FRESHNESS_METADATA_KEY};
+pub use schema::{FRESHNESS_METADATA_KEY, VectorDocument, VectorMetadata};
 pub use static_embedder::{FallbackEmbedder, StaticEmbedder};
 
 use async_trait::async_trait;

@@ -98,10 +98,10 @@ pub mod contracts;
 mod flags;
 pub mod handler;
 mod handler_guides;
-mod index_hooks;
 mod handlers;
 pub mod host_guard;
 mod impact;
+mod index_hooks;
 pub mod intelligence;
 mod jobs;
 mod lazy_tools;
@@ -174,8 +174,8 @@ pub use telemetry::{TelemetryCollector, TelemetryRegistry, ToolTelemetry};
 pub use tfidf::{Bm25Scorer, Document, LexicalMode, TfIdfScorer, rrf_fuse, tokenize};
 pub use tools::{
     IndexTier, PrivacyRisk, TimeoutTier, TokenPolicy, ToolCard, ToolCostClass, ToolGuidance,
-    ToolMetadata, cost_class_label, output_token_hint, tool_cards, tool_guidance_for, tool_metadata,
-    tool_metadata_for, tool_names,
+    ToolMetadata, cost_class_label, output_token_hint, tool_cards, tool_guidance_for,
+    tool_metadata, tool_metadata_for, tool_names,
 };
 pub use vector_service::collect_indexable_code_files;
 pub use vector_service::{VectorIndexResult, VectorService};

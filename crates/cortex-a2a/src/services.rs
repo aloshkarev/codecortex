@@ -600,38 +600,39 @@ pub fn extract_input_payload(task_description: &str) -> String {
     }
     // Also support a YAML input_payload: | block at top level (simple heuristic without full parser)
     if task_description.trim_start().starts_with("---")
-        && let Some(ipos) = task_description.find("input_payload:") {
-            let after = &task_description[ipos + "input_payload:".len()..];
-            // Look for the next | or content until next top level key or ---
-            let lines: Vec<&str> = after.lines().collect();
-            let mut collected = Vec::new();
-            let mut in_block = false;
-            for line in lines {
-                let l = line.trim_start();
-                if !in_block && (l.starts_with('|') || l.starts_with('>')) {
-                    in_block = true;
-                    continue;
-                }
-                if in_block {
-                    if l.starts_with("---")
-                        || (l.contains(':')
-                            && !l.starts_with(' ')
-                            && !l.starts_with('\t')
-                            && !l.is_empty()
-                            && !l.starts_with('-'))
-                    {
-                        break;
-                    }
-                    // strip one leading indent
-                    let stripped = l.strip_prefix("  ").unwrap_or(l);
-                    collected.push(stripped);
-                }
+        && let Some(ipos) = task_description.find("input_payload:")
+    {
+        let after = &task_description[ipos + "input_payload:".len()..];
+        // Look for the next | or content until next top level key or ---
+        let lines: Vec<&str> = after.lines().collect();
+        let mut collected = Vec::new();
+        let mut in_block = false;
+        for line in lines {
+            let l = line.trim_start();
+            if !in_block && (l.starts_with('|') || l.starts_with('>')) {
+                in_block = true;
+                continue;
             }
-            let joined = collected.join("\n").trim().to_string();
-            if !joined.is_empty() && !joined.starts_with("system_metadata") {
-                return joined.to_string();
+            if in_block {
+                if l.starts_with("---")
+                    || (l.contains(':')
+                        && !l.starts_with(' ')
+                        && !l.starts_with('\t')
+                        && !l.is_empty()
+                        && !l.starts_with('-'))
+                {
+                    break;
+                }
+                // strip one leading indent
+                let stripped = l.strip_prefix("  ").unwrap_or(l);
+                collected.push(stripped);
             }
         }
+        let joined = collected.join("\n").trim().to_string();
+        if !joined.is_empty() && !joined.starts_with("system_metadata") {
+            return joined.to_string();
+        }
+    }
     task_description.to_string()
 }
 

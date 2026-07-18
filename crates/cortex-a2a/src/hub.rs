@@ -236,9 +236,10 @@ impl A2aHub {
 
     pub async fn record_event(&self, envelope: A2aEnvelope) {
         if let Some(store) = &self.sled_store
-            && let Some(task_id) = envelope.task_id {
-                let _ = store.append_event(&task_id, &envelope);
-            }
+            && let Some(task_id) = envelope.task_id
+        {
+            let _ = store.append_event(&task_id, &envelope);
+        }
         if let Ok(mut guard) = self.events.write() {
             guard.push(envelope.clone());
             trim_event_log(&mut guard, MAX_HUB_EVENTS);
@@ -478,20 +479,22 @@ impl A2aHub {
                         | crate::wire::TaskStateWire::TaskStateFailed
                         | crate::wire::TaskStateWire::TaskStateCanceled
                         | crate::wire::TaskStateWire::TaskStateRejected
-                ) {
-                    return Ok(());
-                }
+                )
+            {
+                return Ok(());
+            }
             if let Ok(stream) = rx.try_recv()
                 && let Some(task) = stream.task
-                    && matches!(
-                        task.status.state,
-                        crate::wire::TaskStateWire::TaskStateCompleted
-                            | crate::wire::TaskStateWire::TaskStateFailed
-                            | crate::wire::TaskStateWire::TaskStateCanceled
-                            | crate::wire::TaskStateWire::TaskStateRejected
-                    ) {
-                        return Ok(());
-                    }
+                && matches!(
+                    task.status.state,
+                    crate::wire::TaskStateWire::TaskStateCompleted
+                        | crate::wire::TaskStateWire::TaskStateFailed
+                        | crate::wire::TaskStateWire::TaskStateCanceled
+                        | crate::wire::TaskStateWire::TaskStateRejected
+                )
+            {
+                return Ok(());
+            }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         Err(anyhow!("timeout waiting for task {task_id}"))

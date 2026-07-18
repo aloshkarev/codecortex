@@ -206,9 +206,10 @@ impl ReviewAnalyzer {
                 }
                 graph_lookups += 1;
                 if let Ok(affected) = nav.find_usages(&func_name, None).await
-                    && !affected.is_empty() {
-                        let caller_count = affected.len();
-                        impact_findings.push(ReviewSmellFinding {
+                    && !affected.is_empty()
+                {
+                    let caller_count = affected.len();
+                    impact_findings.push(ReviewSmellFinding {
                             file_path: file.path.clone(),
                             line_number: find_function_line(&file.source, &func_name).unwrap_or(0),
                             severity: if caller_count > 10 {
@@ -224,7 +225,7 @@ impl ReviewAnalyzer {
                             ),
                             in_changed_lines: true,
                         });
-                    }
+                }
             }
         }
 
@@ -240,8 +241,9 @@ impl ReviewAnalyzer {
                 }
                 graph_lookups += 1;
                 if let Ok(usages) = nav.find_usages(&func_name, None).await
-                    && usages.is_empty() {
-                        impact_findings.push(ReviewSmellFinding {
+                    && usages.is_empty()
+                {
+                    impact_findings.push(ReviewSmellFinding {
                             file_path: file.path.clone(),
                             line_number: find_function_line(&file.source, &func_name).unwrap_or(0),
                             severity: Severity::Info,
@@ -253,7 +255,7 @@ impl ReviewAnalyzer {
                             ),
                             in_changed_lines: true,
                         });
-                    }
+                }
             }
         }
 

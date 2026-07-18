@@ -25,8 +25,8 @@
 //! - Automatic indexing for vectors > 256 dimensions
 
 use crate::{
-    evict_stale_chunks_for_documents, mark_documents_fresh, EMBEDDING_DIMENSION, MetadataValue,
-    SearchResult, VectorDocument, VectorError, VectorMetadata, VectorStore,
+    EMBEDDING_DIMENSION, MetadataValue, SearchResult, VectorDocument, VectorError, VectorMetadata,
+    VectorStore, evict_stale_chunks_for_documents, mark_documents_fresh,
 };
 use arrow_array::{
     Array, ArrayRef, FixedSizeListArray, Float32Array, Int64Array, RecordBatch,
@@ -34,10 +34,10 @@ use arrow_array::{
 };
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use async_trait::async_trait;
+use lancedb::Table;
 use lancedb::connection::Connection;
 use lancedb::index::Index;
 use lancedb::query::{ExecutableQuery, QueryBase};
-use lancedb::Table;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;

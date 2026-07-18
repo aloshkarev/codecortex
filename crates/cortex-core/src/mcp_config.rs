@@ -13,7 +13,6 @@ pub enum McpProfileKind {
     Strict,
 }
 
-
 impl McpProfileKind {
     pub fn from_str_lossy(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {

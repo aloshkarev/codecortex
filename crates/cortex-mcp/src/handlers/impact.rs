@@ -6,8 +6,8 @@ use crate::contracts::EnvelopeBuilder;
 use crate::handler::{resolve_repo_scope, tool_params_hash};
 use crate::host_guard::{expensive_row_limit, relationship_query_needs_scope};
 use crate::intelligence::{
-    self, ImpactGraphParams, annotate_relationship_payload,
-    apply_high_confidence_freshness_guard, parse_freshness_label, repo_envelope_freshness,
+    self, ImpactGraphParams, annotate_relationship_payload, apply_high_confidence_freshness_guard,
+    parse_freshness_label, repo_envelope_freshness,
 };
 use crate::requests::ImpactGraphReq;
 use cortex_analyzer::Analyzer;
@@ -49,8 +49,7 @@ pub(crate) async fn get_impact_graph(
                 repo_envelope_freshness(&client, &repo_scope, &include_paths)
                     .await
                     .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
-            let guard =
-                apply_high_confidence_freshness_guard(&freshness_label, "get_impact_graph");
+            let guard = apply_high_confidence_freshness_guard(&freshness_label, "get_impact_graph");
             intelligence::annotate_impact_payload(&mut cached, &guard);
             warnings.extend(guard.warnings.iter().cloned());
             let builder = EnvelopeBuilder::new(started)
@@ -182,7 +181,8 @@ pub(crate) async fn analyze_code_relationships(
         Err(_) => ("unknown".to_string(), Vec::new()),
     };
     warnings.append(&mut envelope_warnings);
-    let guard = apply_high_confidence_freshness_guard(&freshness_label, "analyze_code_relationships");
+    let guard =
+        apply_high_confidence_freshness_guard(&freshness_label, "analyze_code_relationships");
     warnings.extend(guard.warnings.clone());
     let partial = truncated || guard.partial;
 

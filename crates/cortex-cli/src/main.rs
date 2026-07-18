@@ -1275,10 +1275,9 @@ async fn run_workspace_bootstrap(
             let _ = std::fs::create_dir_all(parent);
         }
         let should_w = !path.exists() || overwrite;
-        if should_w
-            && let Ok(s) = serde_json::to_string_pretty(&final_snippet) {
-                let _ = std::fs::write(&path, s);
-            }
+        if should_w && let Ok(s) = serde_json::to_string_pretty(&final_snippet) {
+            let _ = std::fs::write(&path, s);
+        }
     }
 
     // Populate .ai-sync.toml
@@ -1376,12 +1375,15 @@ agents = [{}]
             let (path, body): (String, Option<String>) = match ed.as_str() {
                 "cursor" => (
                     ".cursor/rules/codecortex-project.mdc".to_string(),
-                    Some(r#"---
+                    Some(
+                        r#"---
 description: Basic CodeCortex profile guidance
 alwaysApply: true
 ---
 # CodeCortex (no profile yet - run index + re-bootstrap)
-"#.to_string()),
+"#
+                        .to_string(),
+                    ),
                 ),
                 "grok" => (
                     ".grok/project-guidance.md".to_string(),
@@ -1436,14 +1438,15 @@ alwaysApply: true
     }
     for (i, c) in cat_candidates.iter().enumerate() {
         if let Ok(s) = std::fs::read_to_string(c)
-            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
-                let key = match i % 3 {
-                    0 => "mcp",
-                    1 => "skills",
-                    _ => "agents",
-                };
-                catalogs[key] = v;
-            }
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&s)
+        {
+            let key = match i % 3 {
+                0 => "mcp",
+                1 => "skills",
+                _ => "agents",
+            };
+            catalogs[key] = v;
+        }
     }
     if let Ok(raw) = std::fs::read_to_string("mcp/servers.toml") {
         let svs: Vec<String> = raw
@@ -1456,25 +1459,26 @@ alwaysApply: true
     }
     let mut relevant_catalogs = serde_json::json!({});
     if let Some(p) = &project_profile
-        && let Some(primary) = &p.primary_language {
-            for (cat_name, cat_val) in catalogs.as_object().unwrap_or(&serde_json::Map::new()) {
-                if let Some(by_lang) = cat_val.get("by_language").and_then(|b| b.get(primary)) {
-                    relevant_catalogs[cat_name]["by_language_match"] = by_lang.clone();
+        && let Some(primary) = &p.primary_language
+    {
+        for (cat_name, cat_val) in catalogs.as_object().unwrap_or(&serde_json::Map::new()) {
+            if let Some(by_lang) = cat_val.get("by_language").and_then(|b| b.get(primary)) {
+                relevant_catalogs[cat_name]["by_language_match"] = by_lang.clone();
+            }
+            if let Some(by_task) = cat_val.get("by_task") {
+                let mut matches = vec![];
+                for sig in &p.signals {
+                    if let Some(items) = by_task.get(sig) {
+                        matches.push((sig.clone(), items.clone()));
+                    }
                 }
-                if let Some(by_task) = cat_val.get("by_task") {
-                    let mut matches = vec![];
-                    for sig in &p.signals {
-                        if let Some(items) = by_task.get(sig) {
-                            matches.push((sig.clone(), items.clone()));
-                        }
-                    }
-                    if !matches.is_empty() {
-                        relevant_catalogs[cat_name]["by_task_matches"] =
-                            serde_json::to_value(matches).unwrap_or_default();
-                    }
+                if !matches.is_empty() {
+                    relevant_catalogs[cat_name]["by_task_matches"] =
+                        serde_json::to_value(matches).unwrap_or_default();
                 }
             }
         }
+    }
     if relevant_catalogs.as_object().is_none_or(|m| m.is_empty()) {
         relevant_catalogs = catalogs.clone();
     }
@@ -1780,13 +1784,14 @@ async fn run_mcp(
             }
             let mut relevant = serde_json::json!({});
             if let Some(pp) = &profile
-                && let Some(pl) = &pp.primary_language {
-                    for (k, v) in catalogs.as_object().unwrap_or(&serde_json::Map::new()) {
-                        if let Some(by) = v.get("by_language").and_then(|b| b.get(pl)) {
-                            relevant[k]["by_language"] = by.clone();
-                        }
+                && let Some(pl) = &pp.primary_language
+            {
+                for (k, v) in catalogs.as_object().unwrap_or(&serde_json::Map::new()) {
+                    if let Some(by) = v.get("by_language").and_then(|b| b.get(pl)) {
+                        relevant[k]["by_language"] = by.clone();
                     }
                 }
+            }
             let snippet = generate_editor_mcp_config(&editor, with_a2a, &profile, &relevant);
             if write {
                 match editor.as_str() {
@@ -3034,8 +3039,7 @@ async fn run_analyze_branch_diff(
 
     diff.changed_files.retain(|f| filters.matches_path(&f.path));
 
-    diff.changed_files
-        .sort_by_key(|a| a.path.to_lowercase());
+    diff.changed_files.sort_by_key(|a| a.path.to_lowercase());
 
     let mut by_change_type: BTreeMap<String, usize> = BTreeMap::new();
     let mut total_additions = 0usize;
@@ -3442,9 +3446,10 @@ fn parse_unified_diff_changed_ranges(patch: &str) -> HashMap<String, Vec<ReviewL
             continue;
         }
         if line.starts_with("@@")
-            && let (Some(path), Some(range)) = (current_path.as_ref(), parse_hunk_range(line)) {
-                out.entry(path.clone()).or_default().push(range);
-            }
+            && let (Some(path), Some(range)) = (current_path.as_ref(), parse_hunk_range(line))
+        {
+            out.entry(path.clone()).or_default().push(range);
+        }
     }
     out
 }
@@ -6740,9 +6745,9 @@ fn resolve_cli_vector_git_context(path: &Path) -> (String, String) {
         if git_ops.is_git_repo()
             && let (Ok(branch), Ok(revision)) =
                 (git_ops.get_current_branch(), git_ops.get_current_commit())
-            {
-                return (branch, revision);
-            }
+        {
+            return (branch, revision);
+        }
     }
     ("main".to_string(), "unknown".to_string())
 }

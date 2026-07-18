@@ -356,11 +356,12 @@ fn extract_class_methods(
         let trimmed = line.trim();
 
         if (trimmed.contains("class ") || trimmed.contains("struct ") || trimmed.contains("impl "))
-            && trimmed.contains(class_name) {
-                in_class = true;
-                _target_class = class_name.to_string();
-                brace_count = 0;
-            }
+            && trimmed.contains(class_name)
+        {
+            in_class = true;
+            _target_class = class_name.to_string();
+            brace_count = 0;
+        }
 
         if in_class {
             brace_count += trimmed.matches('{').count() as i32;
@@ -393,31 +394,38 @@ fn find_inheritance_relationships(
         // Python: class Child(Parent):
 
         if trimmed.contains("extends ")
-            && let Some((child, parent)) = extract_extends_relation(trimmed) {
-                relations.push(InheritanceRelation {
-                    subclass: child,
-                    parent,
-                    line_number: (i + 1) as u32,
-                });
-            }
+            && let Some((child, parent)) = extract_extends_relation(trimmed)
+        {
+            relations.push(InheritanceRelation {
+                subclass: child,
+                parent,
+                line_number: (i + 1) as u32,
+            });
+        }
 
-        if trimmed.starts_with("class ") && trimmed.contains('(') && !trimmed.contains("():")
-            && let Some((child, parent)) = extract_python_inheritance(trimmed) {
-                relations.push(InheritanceRelation {
-                    subclass: child,
-                    parent,
-                    line_number: (i + 1) as u32,
-                });
-            }
+        if trimmed.starts_with("class ")
+            && trimmed.contains('(')
+            && !trimmed.contains("():")
+            && let Some((child, parent)) = extract_python_inheritance(trimmed)
+        {
+            relations.push(InheritanceRelation {
+                subclass: child,
+                parent,
+                line_number: (i + 1) as u32,
+            });
+        }
 
-        if trimmed.starts_with("class ") && trimmed.contains(':') && !trimmed.contains("::")
-            && let Some((child, parent)) = extract_csharp_inheritance(trimmed) {
-                relations.push(InheritanceRelation {
-                    subclass: child,
-                    parent,
-                    line_number: (i + 1) as u32,
-                });
-            }
+        if trimmed.starts_with("class ")
+            && trimmed.contains(':')
+            && !trimmed.contains("::")
+            && let Some((child, parent)) = extract_csharp_inheritance(trimmed)
+        {
+            relations.push(InheritanceRelation {
+                subclass: child,
+                parent,
+                line_number: (i + 1) as u32,
+            });
+        }
     }
 
     relations
@@ -473,10 +481,7 @@ fn extract_csharp_inheritance(line: &str) -> Option<(String, String)> {
     let colon_pos = line.find(':')?;
 
     let child = line[..colon_pos].trim().to_string();
-    let parent = line[colon_pos + 1..]
-        .split_whitespace()
-        .next()?
-        .to_string();
+    let parent = line[colon_pos + 1..].split_whitespace().next()?.to_string();
 
     if child.is_empty() || parent.is_empty() {
         return None;

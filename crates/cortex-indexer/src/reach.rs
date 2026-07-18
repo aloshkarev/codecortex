@@ -92,13 +92,14 @@ pub fn compute_reach_index(
             }
             reach_d3_ids.push(id.to_string());
             if d < depth
-                && let Some(parents) = reverse.get(id) {
-                    for parent in parents {
-                        if seen.insert(*parent) {
-                            queue.push_back((*parent, d + 1));
-                        }
+                && let Some(parents) = reverse.get(id)
+            {
+                for parent in parents {
+                    if seen.insert(*parent) {
+                        queue.push_back((*parent, d + 1));
                     }
                 }
+            }
         }
 
         entries.insert(

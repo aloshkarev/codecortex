@@ -41,6 +41,5 @@ pub mod stage;
 pub use context::PipelineContext;
 pub use pipeline::Pipeline;
 pub use stage::{
-    CognifyStage, EmbedStage, ExtractStage, LoadStage, Stage, StageResult,
-    EMBED_STAGE_STUB_MODEL,
+    CognifyStage, EMBED_STAGE_STUB_MODEL, EmbedStage, ExtractStage, LoadStage, Stage, StageResult,
 };

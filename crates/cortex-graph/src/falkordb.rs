@@ -345,10 +345,7 @@ mod tests {
     #[test]
     fn kv_pair_array_flattens_node_properties() {
         let raw = Value::Array(vec![
-            Value::Array(vec![
-                Value::BulkString(b"id".to_vec()),
-                Value::Int(42),
-            ]),
+            Value::Array(vec![Value::BulkString(b"id".to_vec()), Value::Int(42)]),
             Value::Array(vec![
                 Value::BulkString(b"labels".to_vec()),
                 Value::Array(vec![Value::BulkString(b"Function".to_vec())]),

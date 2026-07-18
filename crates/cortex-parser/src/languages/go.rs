@@ -1,6 +1,6 @@
 use super::common::{
-    augment_placeholder_edges, push_unique_edge, CallCaptures, DefCaptures, ImportCaptures,
-    ParamCaptures, entity_id, extract_all, file_id,
+    CallCaptures, DefCaptures, ImportCaptures, ParamCaptures, augment_placeholder_edges, entity_id,
+    extract_all, file_id, push_unique_edge,
 };
 use crate::parser_impl::ParseResult;
 use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
