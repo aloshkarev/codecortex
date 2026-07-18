@@ -3,7 +3,7 @@
 use super::filters::{ScopeFilters, path_matches_scope};
 use super::pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
 use super::types::{detect_intent, redact_secrets};
-use super::{freshness::path_freshness, tool_router};
+use super::{freshness::repo_envelope_freshness, tool_router};
 use cortex_analyzer::Analyzer;
 use cortex_core::SearchKind;
 use cortex_graph::GraphClient;
@@ -171,10 +171,11 @@ pub async fn build_patch_pack(
     workflow: Option<&str>,
 ) -> IntelligencePack {
     let data = compute_patch_context(analyzer, params).await;
-    let freshness_label = path_freshness(client, repo_path, &params.scope.include_paths)
-        .await
-        .unwrap_or_else(|_| "unknown".to_string());
-    let mut warnings = Vec::new();
+    let (freshness_label, envelope_warnings) =
+        repo_envelope_freshness(client, repo_path, &params.scope.include_paths)
+            .await
+            .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+    let mut warnings = envelope_warnings;
     if freshness_label != "fresh" {
         warnings.push(format!("index freshness is {freshness_label}"));
     }
@@ -209,4 +210,15 @@ pub async fn build_patch_pack(
     pack.meta.suggested_next_tools =
         tool_router::next_tools("get_patch_context", &pack, workflow, None);
     pack
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::intelligence::combine_graph_vector_labels;
+
+    #[test]
+    fn patch_pack_meta_fresh_graph_unknown_vector_is_partial() {
+        let (label, _) = combine_graph_vector_labels("fresh", "unknown", "/repo");
+        assert_eq!(label, "partial");
+    }
 }

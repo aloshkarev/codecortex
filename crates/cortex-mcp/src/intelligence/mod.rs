@@ -128,9 +128,14 @@ pub async fn compute_delta_context(
     {
         Ok(diff) => {
             let scoped = scope_diff(&diff, scope);
-            let freshness = path_freshness(client, repo_path, &scope.include_paths)
-                .await
-                .unwrap_or_else(|_| "unknown".to_string());
+            let (freshness, mut envelope_warnings) = repo_envelope_freshness(
+                client,
+                repo_path,
+                &scope.include_paths,
+            )
+            .await
+            .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+            warnings.append(&mut envelope_warnings);
             if freshness != "fresh" {
                 warnings.push(format!("index freshness is {freshness} for scoped paths"));
             }
@@ -147,9 +152,10 @@ pub async fn compute_delta_context(
         }
     }
 
-    let freshness = path_freshness(client, repo_path, &scope.include_paths)
+    let (freshness, mut envelope_warnings) = repo_envelope_freshness(client, repo_path, &scope.include_paths)
         .await
-        .unwrap_or_else(|_| "unknown".to_string());
+        .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+    warnings.append(&mut envelope_warnings);
     if freshness != "fresh" {
         warnings.push(format!("index freshness is {freshness} for scoped paths"));
     }
