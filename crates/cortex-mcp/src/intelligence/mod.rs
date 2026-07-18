@@ -3,6 +3,7 @@
 mod capsule;
 mod filters;
 mod freshness;
+mod index_jobs;
 mod impact;
 mod pack;
 mod patch;
@@ -17,6 +18,11 @@ pub use freshness::{
     combine_graph_vector_labels, envelope_freshness_from_record, flattened_repair_commands,
     freshness_meaning, modality_freshness_snapshot, overall_meaning, path_freshness,
     repair_commands_for_modalities, repo_envelope_freshness,
+};
+pub use index_jobs::{
+    IndexJobSummary, active_daemon_jobs_for_repo, apply_warming_graph_label,
+    index_jobs_payload, indexing_progress_pct, is_active_daemon_job_status,
+    list_daemon_index_jobs, local_jobs_have_active_work, summarize_index_jobs,
 };
 pub use impact::{
     ImpactGraphParams, build_impact_pack, compute_impact_graph, impact_summary_for_a2a,

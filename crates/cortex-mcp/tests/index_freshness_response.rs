@@ -29,6 +29,40 @@ fn fresh_graph_unknown_vector_overall_meaning_does_not_question_graph() {
 }
 
 #[test]
+fn warming_overall_when_graph_jobs_active() {
+    use cortex_mcp::intelligence::{apply_warming_graph_label, modality_freshness_snapshot};
+
+    let graph = apply_warming_graph_label("fresh", true);
+    let snapshot = modality_freshness_snapshot(&graph, "fresh", "/repo");
+    assert_eq!(snapshot.overall, "warming");
+}
+
+#[test]
+fn daemon_pending_jobs_trigger_warming_graph_label() {
+    use cortex_mcp::intelligence::{
+        active_daemon_jobs_for_repo, apply_warming_graph_label, summarize_index_jobs,
+    };
+    use cortex_watcher::{IndexJob, JobMode};
+
+    let repo = "/tmp/cortex_warming_repo";
+    let jobs = vec![IndexJob {
+        id: "job-1".to_string(),
+        dedupe_key: format!("{repo}::main::abc::incremental"),
+        repository_path: repo.to_string(),
+        branch: "main".to_string(),
+        commit_hash: "abc".to_string(),
+        mode: JobMode::IncrementalDiff,
+        status: "pending".to_string(),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+    }];
+    let active = active_daemon_jobs_for_repo(&jobs, repo);
+    let summary = summarize_index_jobs(&[], &active);
+    let graph = apply_warming_graph_label("fresh", summary.has_active_work());
+    assert_eq!(graph, "warming");
+    assert_eq!(summary.daemon_pending, 1);
+}
+
+#[test]
 fn repair_commands_split_graph_and_vector_modalities() {
     let repairs = repair_commands_for_modalities("/repo", "fresh", "unknown");
     assert!(repairs.graph.is_empty());

@@ -557,15 +557,26 @@ impl CortexHandler {
     }
 
     async fn repo_freshness_label(&self, repo_path: &str) -> String {
-        if let Ok(client) = self.graph_client().await {
+        let base = if let Ok(client) = self.graph_client().await {
             let branch_records = get_branch_indexes(&client, repo_path)
                 .await
                 .unwrap_or_default();
-            if let Some(record) = branch_records.first() {
-                return record.graph_freshness.as_str().to_string();
-            }
-        }
-        "unknown".to_string()
+            branch_records
+                .first()
+                .map(|record| record.graph_freshness.as_str().to_string())
+                .unwrap_or_else(|| "unknown".to_string())
+        } else {
+            "unknown".to_string()
+        };
+        let local_jobs = self.jobs.list();
+        let daemon_jobs =
+            crate::intelligence::active_daemon_jobs_for_repo(
+                &crate::intelligence::list_daemon_index_jobs(250),
+                repo_path,
+            );
+        let warming = crate::intelligence::local_jobs_have_active_work(&local_jobs)
+            || !daemon_jobs.is_empty();
+        crate::intelligence::apply_warming_graph_label(&base, warming)
     }
 
     pub(crate) async fn agent_envelope_freshness(
@@ -2601,17 +2612,27 @@ impl CortexHandler {
             .await
             .unwrap_or_default();
         let latest = branch_records.first();
-        let graph_label = latest
-            .map(|record| record.graph_freshness.as_str())
-            .unwrap_or("unknown");
+        let local_jobs = self.jobs.list();
+        let daemon_jobs = crate::intelligence::active_daemon_jobs_for_repo(
+            &crate::intelligence::list_daemon_index_jobs(250),
+            &repo_path,
+        );
+        let job_summary =
+            crate::intelligence::summarize_index_jobs(&local_jobs, &daemon_jobs);
+        let graph_label = crate::intelligence::apply_warming_graph_label(
+            &latest
+                .map(|record| record.graph_freshness.as_str())
+                .unwrap_or("unknown"),
+            job_summary.has_active_work(),
+        );
         let vector_label = self
             .resolve_vector_freshness_label(&repo_path, latest)
             .await;
         let snapshot =
-            crate::intelligence::modality_freshness_snapshot(graph_label, &vector_label, &repo_path);
+            crate::intelligence::modality_freshness_snapshot(&graph_label, &vector_label, &repo_path);
         let repairs = crate::intelligence::repair_commands_for_modalities(
             &repo_path,
-            graph_label,
+            &graph_label,
             &vector_label,
         );
         let mode_hint = latest
@@ -2640,7 +2661,7 @@ impl CortexHandler {
                 },
                 "meaning": {
                     "graph": crate::intelligence::freshness_meaning(
-                        graph_label,
+                        &graph_label,
                         crate::intelligence::FreshnessModality::Graph,
                     ),
                     "vector": crate::intelligence::freshness_meaning(
@@ -2649,6 +2670,7 @@ impl CortexHandler {
                     ),
                     "overall": crate::intelligence::overall_meaning(&snapshot),
                 },
+                "jobs": crate::intelligence::index_jobs_payload(&local_jobs, &daemon_jobs, true),
                 "warnings": snapshot.warnings,
                 "mode_hint": mode_hint,
                 "latest_branch_index": latest,
@@ -2929,19 +2951,31 @@ impl CortexHandler {
         } else {
             Vec::new()
         };
+        let daemon_jobs = if include_jobs {
+            crate::intelligence::active_daemon_jobs_for_repo(
+                &crate::intelligence::list_daemon_index_jobs(250),
+                &path,
+            )
+        } else {
+            Vec::new()
+        };
+        let job_summary =
+            crate::intelligence::summarize_index_jobs(&job_list, &daemon_jobs);
         let watched = if include_watcher {
             WatchSession::new(&self.config).list()
         } else {
             Vec::new()
         };
-        let has_running_job = job_list.iter().any(|j| j.state == JobState::Running);
-        let graph_label = if has_running_job {
-            "warming".to_string()
-        } else if let Some(record) = latest {
-            record.graph_freshness.as_str().to_string()
-        } else {
-            "unknown".to_string()
-        };
+        let daemon_paths = cortex_watcher::DaemonPaths::default_paths();
+        let daemon_status = cortex_watcher::daemon_status(&daemon_paths).ok();
+        let graph_label = crate::intelligence::apply_warming_graph_label(
+            &if let Some(record) = latest {
+                record.graph_freshness.as_str().to_string()
+            } else {
+                "unknown".to_string()
+            },
+            job_summary.has_active_work(),
+        );
         let vector_label = self.resolve_vector_freshness_label(&path, latest).await;
         let snapshot =
             crate::intelligence::modality_freshness_snapshot(&graph_label, &vector_label, &path);
@@ -2969,7 +3003,7 @@ impl CortexHandler {
                         "fresh": "full or incremental graph update completed and promoted branch metadata",
                         "partial": "graph fresh but vector missing/stale, or graph update incomplete before promotion",
                         "stale": "metadata exists but is known out of date",
-                        "warming": "an index job is running",
+                        "warming": "an index job is queued or running",
                         "unknown": "repository not registered or backend unavailable"
                     }
                 },
@@ -2977,17 +3011,15 @@ impl CortexHandler {
                     "repositories": stats.len()
                 },
                 "indexing": {
-                    "progress_pct": if has_running_job { 50 } else { 100 }
+                    "progress_pct": crate::intelligence::indexing_progress_pct(&job_summary),
+                    "active": job_summary.has_active_work(),
                 },
                 "watcher": {
                     "running": !watched.is_empty(),
-                    "watched_paths": watched
+                    "watched_paths": watched,
+                    "daemon": daemon_status,
                 },
-                "jobs": {
-                    "running": job_list.iter().filter(|j| j.state == JobState::Running).count(),
-                    "completed": job_list.iter().filter(|j| j.state == JobState::Completed).count(),
-                    "failed": job_list.iter().filter(|j| j.state == JobState::Failed).count()
-                }
+                "jobs": crate::intelligence::index_jobs_payload(&job_list, &daemon_jobs, include_jobs),
             })))
     }
 
