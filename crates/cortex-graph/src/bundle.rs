@@ -109,11 +109,12 @@ fn decode_node_from_json(node: &serde_json::Value) -> CodeNode {
     let src = node;
     for key in &["branch", "repository_path"] {
         if let Some(val) = src.get(*key).and_then(|v| v.as_str())
-            && !val.is_empty() {
-                properties
-                    .entry(key.to_string())
-                    .or_insert_with(|| val.to_string());
-            }
+            && !val.is_empty()
+        {
+            properties
+                .entry(key.to_string())
+                .or_insert_with(|| val.to_string());
+        }
     }
 
     CodeNode {

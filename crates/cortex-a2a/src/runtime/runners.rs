@@ -286,36 +286,37 @@ impl RoleRunner for AnalyzerRunner {
                 ..
             } => {
                 if let Some(bb) = ctx.blackboard.as_deref()
-                    && let Ok(insights) = bb.list_insights(&ctx.session_id).await {
-                        let cached = insights.iter().find(|i| {
-                            i.target_qualified_name == *target_qualified_name
-                                && i.role == "analyzer"
-                                && (i.suggested_action == "proceed"
-                                    || i.suggested_action == "reject_cycle")
-                        });
-                        if let Some(hit) = cached {
-                            if hit.suggested_action == "proceed" {
-                                let accept = A2aEnvelope::new(
-                                    ctx.conversation_id,
-                                    AgentRole::Analyzer,
-                                    AgentRole::PatchPlanner,
-                                    A2aPayload::Accept,
-                                )
-                                .with_task_id(ctx.task_id);
-                                return Ok(vec![accept]);
-                            }
-                            let reject = A2aEnvelope::new(
+                    && let Ok(insights) = bb.list_insights(&ctx.session_id).await
+                {
+                    let cached = insights.iter().find(|i| {
+                        i.target_qualified_name == *target_qualified_name
+                            && i.role == "analyzer"
+                            && (i.suggested_action == "proceed"
+                                || i.suggested_action == "reject_cycle")
+                    });
+                    if let Some(hit) = cached {
+                        if hit.suggested_action == "proceed" {
+                            let accept = A2aEnvelope::new(
                                 ctx.conversation_id,
                                 AgentRole::Analyzer,
                                 AgentRole::PatchPlanner,
-                                A2aPayload::Reject {
-                                    reason: hit.summary.clone(),
-                                },
+                                A2aPayload::Accept,
                             )
                             .with_task_id(ctx.task_id);
-                            return Ok(vec![reject]);
+                            return Ok(vec![accept]);
                         }
+                        let reject = A2aEnvelope::new(
+                            ctx.conversation_id,
+                            AgentRole::Analyzer,
+                            AgentRole::PatchPlanner,
+                            A2aPayload::Reject {
+                                reason: hit.summary.clone(),
+                            },
+                        )
+                        .with_task_id(ctx.task_id);
+                        return Ok(vec![reject]);
                     }
+                }
 
                 let mut intel =
                     IntelligenceRequest::from_role_context(ctx).with_workflow("impact_review");

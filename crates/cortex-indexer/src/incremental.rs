@@ -23,7 +23,6 @@ pub enum IndexRunMode {
     Skipped,
 }
 
-
 impl IndexRunMode {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -43,7 +42,6 @@ pub enum FileIndexStatus {
     Indexed,
     Deleted,
 }
-
 
 /// Unified file-level index state. This is the canonical data model for
 /// incremental decisions; legacy JSON APIs wrap this shape for compatibility.

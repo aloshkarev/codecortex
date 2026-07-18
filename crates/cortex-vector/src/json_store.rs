@@ -19,8 +19,8 @@
 //! - Persistence: Full file rewrite on each change
 
 use crate::{
-    mark_documents_fresh, evict_stale_chunks_for_documents, MetadataValue, SearchResult,
-    VectorDocument, VectorError, VectorMetadata, VectorStore,
+    MetadataValue, SearchResult, VectorDocument, VectorError, VectorMetadata, VectorStore,
+    evict_stale_chunks_for_documents, mark_documents_fresh,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;

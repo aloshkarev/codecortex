@@ -61,7 +61,10 @@ async fn live_session(wipe: bool) -> LiveSession {
             std::fs::create_dir_all(parent).ok();
         }
     }
-    LiveSession { client, _guard: guard }
+    LiveSession {
+        client,
+        _guard: guard,
+    }
 }
 
 async fn connect() -> LiveSession {
@@ -111,7 +114,10 @@ impl std::ops::Deref for LiveSession {
 #[tokio::test]
 async fn live_connect_and_ping() {
     let session = connect().await;
-    let rows = session.raw_query("RETURN 42 AS n").await.expect("RETURN 42");
+    let rows = session
+        .raw_query("RETURN 42 AS n")
+        .await
+        .expect("RETURN 42");
     assert_eq!(rows.len(), 1, "expected one row");
     let val = rows[0].get("n").and_then(|v| v.as_i64());
     assert_eq!(val, Some(42), "expected 42, got {:?}", val);

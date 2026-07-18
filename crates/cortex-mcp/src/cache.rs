@@ -656,8 +656,7 @@ mod tests {
     #[test]
     fn cache_revision_uses_watermark_when_present() {
         use cortex_core::IndexFreshness;
-        let mut record =
-            BranchIndexRecord::new("/repo", "main", "abc123", 1, 1, 1);
+        let mut record = BranchIndexRecord::new("/repo", "main", "abc123", 1, 1, 1);
         record.file_hash_watermark = Some("wm-deadbeef".to_string());
         record.graph_freshness = IndexFreshness::Fresh;
         record.vector_freshness = IndexFreshness::Unknown;
@@ -670,8 +669,7 @@ mod tests {
     #[test]
     fn cache_revision_falls_back_to_commit_when_watermark_missing() {
         use cortex_core::IndexFreshness;
-        let mut record =
-            BranchIndexRecord::new("/repo", "main", "commit9", 1, 1, 1);
+        let mut record = BranchIndexRecord::new("/repo", "main", "commit9", 1, 1, 1);
         record.graph_freshness = IndexFreshness::Stale;
         record.vector_freshness = IndexFreshness::Fresh;
         assert_eq!(
@@ -687,7 +685,7 @@ mod tests {
 
     #[test]
     fn cache_invalidates_when_watermark_includes_deletion() {
-        use cortex_indexer::{path_hash_watermark_with_deletions, TOMBSTONE_WATERMARK_HASH};
+        use cortex_indexer::{TOMBSTONE_WATERMARK_HASH, path_hash_watermark_with_deletions};
 
         let cache = L1Cache::new();
         let indexed = [("src/keep.rs", "hash1")];
@@ -709,7 +707,11 @@ mod tests {
     #[test]
     fn cache_invalidates_on_revision_change() {
         let cache = L1Cache::new();
-        cache.put("key1".to_string(), "v1".to_string(), "wm1:fresh:unknown".to_string());
+        cache.put(
+            "key1".to_string(),
+            "v1".to_string(),
+            "wm1:fresh:unknown".to_string(),
+        );
         assert_eq!(
             cache.get::<String>("key1", "wm1:fresh:unknown"),
             Some("v1".to_string())

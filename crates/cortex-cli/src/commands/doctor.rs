@@ -71,9 +71,10 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
 
         if let Some((host, port_str)) = authority.rsplit_once(':')
             && !host.contains(':')
-                && let Ok(port) = port_str.parse::<u16>() {
-                    return Some((host, port));
-                }
+            && let Ok(port) = port_str.parse::<u16>()
+        {
+            return Some((host, port));
+        }
 
         Some((authority, default_port))
     }
@@ -189,9 +190,10 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
                 {
                     Ok(rows) => {
                         if let Some(row) = rows.first()
-                            && let Some(count) = row.get("count") {
-                                println!("   {} Total code nodes: {}", "✓".green(), count);
-                            }
+                            && let Some(count) = row.get("count")
+                        {
+                            println!("   {} Total code nodes: {}", "✓".green(), count);
+                        }
                     }
                     Err(e) => {
                         println!("   {} Schema query failed: {}", "⚠".yellow(), e);
@@ -201,7 +203,10 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
 
                 // Phase 0: surface index-driven project profile (for auto agent/skill config)
                 if let Some(repo_scope) = crate::scope::resolved_graph_scope_for_default_project() {
-                    match Analyzer::new(client.clone()).project_profile(&repo_scope).await {
+                    match Analyzer::new(client.clone())
+                        .project_profile(&repo_scope)
+                        .await
+                    {
                         Ok(p) => {
                             let langs: Vec<_> = p
                                 .languages
@@ -291,13 +296,13 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
 
                 if let Some(parent) = config.vector.store_path.parent()
                     && parent.exists()
-                        && parent
-                            .metadata()
-                            .map(|m| !m.permissions().readonly())
-                            .unwrap_or(false)
-                    {
-                        println!("   {} Parent directory is writable", "✓".green());
-                    }
+                    && parent
+                        .metadata()
+                        .map(|m| !m.permissions().readonly())
+                        .unwrap_or(false)
+                {
+                    println!("   {} Parent directory is writable", "✓".green());
+                }
             }
         }
         "json" => {
@@ -337,13 +342,13 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
 
                 if let Some(parent) = config.vector.store_path.parent()
                     && parent.exists()
-                        && parent
-                            .metadata()
-                            .map(|m| !m.permissions().readonly())
-                            .unwrap_or(false)
-                    {
-                        println!("   {} Parent directory is writable", "✓".green());
-                    }
+                    && parent
+                        .metadata()
+                        .map(|m| !m.permissions().readonly())
+                        .unwrap_or(false)
+                {
+                    println!("   {} Parent directory is writable", "✓".green());
+                }
             }
         }
         "qdrant" => {
@@ -556,12 +561,11 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
             }
         }
         for (name, role) in &config.a2a.roles {
-            if role.mode == cortex_core::A2aRoleMode::External
-                && role.agent_card_url.is_none() {
-                    warnings.push(format!(
-                        "A2A role {name}: external mode without agent_card_url"
-                    ));
-                }
+            if role.mode == cortex_core::A2aRoleMode::External && role.agent_card_url.is_none() {
+                warnings.push(format!(
+                    "A2A role {name}: external mode without agent_card_url"
+                ));
+            }
         }
     } else {
         println!("   {} disabled ([a2a].enabled = false)", "○".yellow());

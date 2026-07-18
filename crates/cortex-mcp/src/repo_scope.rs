@@ -36,7 +36,10 @@ mod tests {
         let cwd = env::current_dir().expect("cwd");
         let want = expected_canonical(&cwd);
         assert_eq!(got, want);
-        assert!(Path::new(&got).is_absolute(), "expected absolute path, got {got}");
+        assert!(
+            Path::new(&got).is_absolute(),
+            "expected absolute path, got {got}"
+        );
     }
 
     #[test]

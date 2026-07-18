@@ -131,7 +131,6 @@ pub enum IndexFreshness {
     Unknown,
 }
 
-
 impl IndexFreshness {
     pub fn is_trustworthy_for_impact(self) -> bool {
         matches!(self, Self::Fresh)

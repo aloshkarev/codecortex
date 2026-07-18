@@ -78,10 +78,12 @@ fn collect_paths(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
             for (k, v) in map {
-                if (k == "path" || k.ends_with(".path")) && v.is_string()
-                    && let Some(path) = v.as_str() {
-                        out.push(path.to_string());
-                    }
+                if (k == "path" || k.ends_with(".path"))
+                    && v.is_string()
+                    && let Some(path) = v.as_str()
+                {
+                    out.push(path.to_string());
+                }
                 collect_paths(v, out);
             }
         }
@@ -712,12 +714,9 @@ impl Analyzer {
             )
             .await?;
 
-        let has_counts = primary.iter().any(|row| {
-            row.get("node_count")
-                .and_then(|c| c.as_i64())
-                .unwrap_or(0)
-                > 0
-        });
+        let has_counts = primary
+            .iter()
+            .any(|row| row.get("node_count").and_then(|c| c.as_i64()).unwrap_or(0) > 0);
 
         let mut rows = if has_counts {
             primary
@@ -816,64 +815,65 @@ impl Analyzer {
         // 3. Framework / ecosystem signals + tech stack from Cargo.toml (deps, features for better autoconfig)
         let cargo_toml = root.join("Cargo.toml");
         if cargo_toml.exists()
-            && let Ok(s) = std::fs::read_to_string(&cargo_toml) {
-                for (needle, sig) in [
-                    ("tokio", "tokio"),
-                    ("axum", "axum"),
-                    ("actix", "actix-web"),
-                    ("falkordb", "falkordb"),
-                    ("tree-sitter", "tree-sitter"),
-                    ("serde", "serde"),
-                    ("clap", "cli"),
-                    ("mcp", "mcp"),
-                    ("a2a", "a2a"),
-                    ("diesel", "database"),
-                    ("sqlx", "database"),
-                    ("reqwest", "http-client"),
-                    ("hyper", "http-server"),
-                    ("tracing", "observability"),
-                    ("tower", "tower"),
-                    ("tonic", "grpc"),
-                    ("redis", "cache"),
-                    ("surrealdb", "database"),
-                    ("opentelemetry", "observability"),
-                    ("criterion", "bench"),
-                    ("anyhow", "error-handling"),
-                    ("thiserror", "error-handling"),
-                ] {
-                    if s.contains(needle) {
-                        profile.frameworks.push(sig.to_string());
-                        if !profile.signals.contains(&sig.to_string()) {
-                            profile.signals.push(sig.to_string());
-                        }
+            && let Ok(s) = std::fs::read_to_string(&cargo_toml)
+        {
+            for (needle, sig) in [
+                ("tokio", "tokio"),
+                ("axum", "axum"),
+                ("actix", "actix-web"),
+                ("falkordb", "falkordb"),
+                ("tree-sitter", "tree-sitter"),
+                ("serde", "serde"),
+                ("clap", "cli"),
+                ("mcp", "mcp"),
+                ("a2a", "a2a"),
+                ("diesel", "database"),
+                ("sqlx", "database"),
+                ("reqwest", "http-client"),
+                ("hyper", "http-server"),
+                ("tracing", "observability"),
+                ("tower", "tower"),
+                ("tonic", "grpc"),
+                ("redis", "cache"),
+                ("surrealdb", "database"),
+                ("opentelemetry", "observability"),
+                ("criterion", "bench"),
+                ("anyhow", "error-handling"),
+                ("thiserror", "error-handling"),
+            ] {
+                if s.contains(needle) {
+                    profile.frameworks.push(sig.to_string());
+                    if !profile.signals.contains(&sig.to_string()) {
+                        profile.signals.push(sig.to_string());
                     }
                 }
-                // Tech stack: extract top dependencies (deps + dev-deps) for richer skill/agent recs from profile
-                for section in ["[dependencies]", "[dev-dependencies]"] {
-                    if let Some(deps) = s.split(section).nth(1) {
-                        let dep_lines: Vec<_> = deps
-                            .lines()
-                            .take(30)
-                            .filter(|l| l.contains('=') && !l.trim_start().starts_with('#'))
-                            .map(|l| {
-                                // handle key = ".." and key = { .. }
-                                let t = l.split('=').next().unwrap_or("").trim().to_string();
-                                if t.contains('{') {
-                                    t.split('{').next().unwrap_or(&t).trim().to_string()
-                                } else {
-                                    t
-                                }
-                            })
-                            .filter(|d| !d.is_empty() && d.len() > 1 && !d.starts_with('['))
-                            .collect();
-                        for d in dep_lines.iter().take(12) {
-                            if !profile.signals.iter().any(|sig| sig.contains(d)) {
-                                profile.signals.push(format!("dep-{}", d));
+            }
+            // Tech stack: extract top dependencies (deps + dev-deps) for richer skill/agent recs from profile
+            for section in ["[dependencies]", "[dev-dependencies]"] {
+                if let Some(deps) = s.split(section).nth(1) {
+                    let dep_lines: Vec<_> = deps
+                        .lines()
+                        .take(30)
+                        .filter(|l| l.contains('=') && !l.trim_start().starts_with('#'))
+                        .map(|l| {
+                            // handle key = ".." and key = { .. }
+                            let t = l.split('=').next().unwrap_or("").trim().to_string();
+                            if t.contains('{') {
+                                t.split('{').next().unwrap_or(&t).trim().to_string()
+                            } else {
+                                t
                             }
+                        })
+                        .filter(|d| !d.is_empty() && d.len() > 1 && !d.starts_with('['))
+                        .collect();
+                    for d in dep_lines.iter().take(12) {
+                        if !profile.signals.iter().any(|sig| sig.contains(d)) {
+                            profile.signals.push(format!("dep-{}", d));
                         }
                     }
                 }
             }
+        }
 
         // Extra workspace / resolver signals for richer profile (drives agents/skills selection)
         // (re-parse is cheap)
@@ -895,16 +895,17 @@ impl Analyzer {
         for base in ["crates", "src"] {
             let p = root.join(base);
             if p.is_dir()
-                && let Ok(rd) = std::fs::read_dir(&p) {
-                    for e in rd.flatten() {
-                        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                            tops.push(e.file_name().to_string_lossy().to_string());
-                            if tops.len() >= 6 {
-                                break;
-                            }
+                && let Ok(rd) = std::fs::read_dir(&p)
+            {
+                for e in rd.flatten() {
+                    if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        tops.push(e.file_name().to_string_lossy().to_string());
+                        if tops.len() >= 6 {
+                            break;
                         }
                     }
                 }
+            }
         }
         profile.top_modules = tops;
 

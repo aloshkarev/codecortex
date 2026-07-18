@@ -1,6 +1,8 @@
 use crate::registry::ProjectRegistry;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use cortex_core::{canonical_display_path, canonicalize_lossy, CortexConfig, CortexError, GitOperations, Result};
+use cortex_core::{
+    CortexConfig, CortexError, GitOperations, Result, canonical_display_path, canonicalize_lossy,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -987,7 +989,9 @@ async fn process_pending_jobs_async(
     }
     let mut started = 0usize;
     while let Some(res) = join.join_next().await {
-        if let Some(_) = res.map_err(|e| CortexError::Io(format!("daemon worker task: {e}")))?? { started += 1 }
+        if let Some(_) = res.map_err(|e| CortexError::Io(format!("daemon worker task: {e}")))?? {
+            started += 1
+        }
     }
     Ok(started)
 }

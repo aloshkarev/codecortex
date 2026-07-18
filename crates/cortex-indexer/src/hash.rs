@@ -45,11 +45,10 @@ mod tests {
     #[test]
     fn watermark_changes_when_paths_deleted() {
         let indexed = [("/repo/src/keep.rs", "hash-keep")];
-        let without = path_hash_watermark_with_deletions(indexed.iter().copied(), std::iter::empty());
-        let with_delete = path_hash_watermark_with_deletions(
-            indexed.iter().copied(),
-            ["/repo/src/removed.rs"],
-        );
+        let without =
+            path_hash_watermark_with_deletions(indexed.iter().copied(), std::iter::empty());
+        let with_delete =
+            path_hash_watermark_with_deletions(indexed.iter().copied(), ["/repo/src/removed.rs"]);
         assert_ne!(without, with_delete);
     }
 

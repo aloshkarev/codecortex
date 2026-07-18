@@ -25,11 +25,8 @@ pub fn local_jobs_have_active_work(jobs: &[JobInfo]) -> bool {
 /// Filter daemon jobs to those for `repo_path` (canonical graph key).
 pub fn daemon_jobs_for_repo(jobs: &[IndexJob], repo_path: &str) -> Vec<IndexJob> {
     let scope = cortex_core::canonical_display_path(Path::new(repo_path));
-    jobs
-        .iter()
-        .filter(|j| {
-            cortex_core::canonical_display_path(Path::new(&j.repository_path)) == scope
-        })
+    jobs.iter()
+        .filter(|j| cortex_core::canonical_display_path(Path::new(&j.repository_path)) == scope)
         .cloned()
         .collect()
 }
@@ -201,16 +198,10 @@ mod tests {
 
     #[test]
     fn progress_pct_reflects_queue_vs_running() {
-        let queued = summarize_index_jobs(
-            &[],
-            &[sample_daemon_job("p", "/repo", "pending")],
-        );
+        let queued = summarize_index_jobs(&[], &[sample_daemon_job("p", "/repo", "pending")]);
         assert_eq!(indexing_progress_pct(&queued), 25);
 
-        let running = summarize_index_jobs(
-            &[],
-            &[sample_daemon_job("r", "/repo", "running")],
-        );
+        let running = summarize_index_jobs(&[], &[sample_daemon_job("r", "/repo", "running")]);
         assert_eq!(indexing_progress_pct(&running), 50);
 
         let idle = summarize_index_jobs(&[], &[]);

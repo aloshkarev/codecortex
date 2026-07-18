@@ -1,7 +1,7 @@
 use crate::debounce::{DebounceConfig, FileEventKind, SmartDebouncer};
 use crate::filter::{EventFilter, EventFilterBuilder, WatchEventKind};
 use crate::perf::{PerfConfig, PerformanceManager};
-use cortex_core::{canonicalize_lossy, CortexConfig, CortexError, GitOperations, Result};
+use cortex_core::{CortexConfig, CortexError, GitOperations, Result, canonicalize_lossy};
 use cortex_indexer::{IndexChangePlan, Indexer};
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
@@ -357,15 +357,16 @@ impl SmartWatchSession {
 
         let mut filter = filter_builder.build();
         if config.use_cortexignore
-            && let Some(ref repo) = config.repo_root {
-                let cortex_config = CortexConfig::load().unwrap_or_default();
-                filter = filter.with_cortex_ignore_scoped(
-                    repo,
-                    config.scan_root.as_deref(),
-                    &cortex_config,
-                    &config.policy_excludes,
-                );
-            }
+            && let Some(ref repo) = config.repo_root
+        {
+            let cortex_config = CortexConfig::load().unwrap_or_default();
+            filter = filter.with_cortex_ignore_scoped(
+                repo,
+                config.scan_root.as_deref(),
+                &cortex_config,
+                &config.policy_excludes,
+            );
+        }
 
         Self {
             inner,
@@ -564,10 +565,7 @@ impl SmartWatchSession {
             if last_stats_time.elapsed().as_secs() >= 10 {
                 let stats = self.perf_stats();
                 let debouncer_dropped = self.debouncer.lock().unwrap().dropped_count();
-                if stats.events_processed > 0
-                    || stats.events_dropped > 0
-                    || debouncer_dropped > 0
-                {
+                if stats.events_processed > 0 || stats.events_dropped > 0 || debouncer_dropped > 0 {
                     info!(
                         processed = stats.events_processed,
                         dropped = stats.events_dropped,
@@ -875,9 +873,7 @@ mod smart_tests {
 
         let changed = canonicalize_lossy(&deleted);
         assert!(
-            watched_roots
-                .iter()
-                .any(|root| changed.starts_with(root)),
+            watched_roots.iter().any(|root| changed.starts_with(root)),
             "deleted path {:?} should remain under watch root {:?}",
             changed,
             watched_roots

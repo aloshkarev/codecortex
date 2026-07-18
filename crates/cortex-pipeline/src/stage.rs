@@ -174,7 +174,10 @@ impl Stage for ExtractStage {
 }
 
 impl ExtractStage {
-    fn extract_file(&self, path: &std::path::Path) -> Result<(Vec<ExtractedEntity>, usize, Vec<String>)> {
+    fn extract_file(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<(Vec<ExtractedEntity>, usize, Vec<String>)> {
         let metadata = std::fs::metadata(path)?;
         if metadata.len() > self.max_file_size as u64 {
             return Ok((
@@ -230,17 +233,16 @@ impl ExtractStage {
                         }
                         Err(err) => {
                             skipped += 1;
-                            warnings.push(format!(
-                                "skipped {}: {}",
-                                entry.path().display(),
-                                err
-                            ));
+                            warnings.push(format!("skipped {}: {}", entry.path().display(), err));
                         }
                     }
                 }
                 Err(err) => {
                     skipped += 1;
-                    warnings.push(format!("directory walk error under {}: {err}", path.display()));
+                    warnings.push(format!(
+                        "directory walk error under {}: {err}",
+                        path.display()
+                    ));
                 }
             }
         }
@@ -1270,7 +1272,11 @@ mod tests {
 
         assert!(entities.is_empty());
         assert_eq!(skipped, 1);
-        assert!(warnings.iter().any(|warning| warning.contains("exceeds max")));
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("exceeds max"))
+        );
     }
 
     #[test]
@@ -1286,11 +1292,7 @@ mod tests {
 
         assert!(entities.is_empty());
         assert_eq!(skipped, 1);
-        assert!(
-            warnings
-                .iter()
-                .any(|warning| warning.contains("extension"))
-        );
+        assert!(warnings.iter().any(|warning| warning.contains("extension")));
     }
 
     #[test]

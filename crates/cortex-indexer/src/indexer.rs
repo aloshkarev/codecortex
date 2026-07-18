@@ -488,24 +488,26 @@ impl ParseBatchContext {
 
     fn parse_one_file_inner(&self, path: &Path) -> Result<Option<IndexedFile>> {
         if let Some(limit) = self.timeout
-            && self.index_start.elapsed() > limit {
-                self.timed_out.store(true, Ordering::Relaxed);
-                return Err(CortexError::Timeout("Indexing timed out".to_string()));
-            }
+            && self.index_start.elapsed() > limit
+        {
+            self.timed_out.store(true, Ordering::Relaxed);
+            return Err(CortexError::Timeout("Indexing timed out".to_string()));
+        }
 
         let rev = self.commit_hash.as_deref().unwrap_or_default();
         let cache_key = cache_key_for_path(path, &self.repository_path, &self.branch);
 
         if !self.force
-            && let Ok(Some(entry)) = self.cache.get(cache_key.as_bytes()) {
-                let er = entry.as_ref();
-                if let Ok(state) = serde_json::from_slice::<crate::incremental::FileIndexState>(er)
-                    && state.unchanged_from_disk_metadata(path, rev)
-                {
-                    self.metadata_hits.fetch_add(1, Ordering::Relaxed);
-                    return Ok(None);
-                }
+            && let Ok(Some(entry)) = self.cache.get(cache_key.as_bytes())
+        {
+            let er = entry.as_ref();
+            if let Ok(state) = serde_json::from_slice::<crate::incremental::FileIndexState>(er)
+                && state.unchanged_from_disk_metadata(path, rev)
+            {
+                self.metadata_hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(None);
             }
+        }
 
         let source = std::fs::read_to_string(path).map_err(|e| CortexError::Io(e.to_string()))?;
         let hash = file_hash(&source);
@@ -975,9 +977,8 @@ impl Indexer {
             && branch.is_some()
             && !config.wipe_branch_first
             && files.len() > INLINE_NODE_WRITE_FILE_THRESHOLD;
-        let delete_branch_before_parse = force
-            && branch.is_some()
-            && (config.wipe_branch_first || !defer_node_writes);
+        let delete_branch_before_parse =
+            force && branch.is_some() && (config.wipe_branch_first || !defer_node_writes);
         if defer_node_writes {
             info!(
                 target: "cortex_indexer::metrics",
@@ -1045,9 +1046,7 @@ impl Indexer {
         let mut phase_branch_delete_secs = 0.0;
         let mut branch_deleted_before_parse = false;
 
-        if delete_branch_before_parse
-            && let Some(br) = branch.as_deref()
-        {
+        if delete_branch_before_parse && let Some(br) = branch.as_deref() {
             let branch_del = Instant::now();
             let deleted = delete_branch_index(&self.client, &repository_path, br).await?;
             clear_branch_file_tombstones(&self.client, &repository_path, Some(br)).await?;
@@ -1743,13 +1742,14 @@ fn apply_source_cap(nodes: &mut [CodeNode], max_bytes: Option<usize>) {
     };
     for node in nodes.iter_mut() {
         if let Some(ref mut src) = node.source
-            && src.len() > max {
-                let mut end = max;
-                while end > 0 && !src.is_char_boundary(end) {
-                    end -= 1;
-                }
-                src.truncate(end);
+            && src.len() > max
+        {
+            let mut end = max;
+            while end > 0 && !src.is_char_boundary(end) {
+                end -= 1;
             }
+            src.truncate(end);
+        }
     }
 }
 
@@ -2175,10 +2175,7 @@ pub fn collect_discoverable_source_files(
     .0
 }
 
-fn file_hash_watermark_for_run(
-    indexed: &[(String, String)],
-    deleted: &[PathBuf],
-) -> String {
+fn file_hash_watermark_for_run(indexed: &[(String, String)], deleted: &[PathBuf]) -> String {
     let deleted_owned: Vec<String> = deleted
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
@@ -2266,10 +2263,7 @@ mod tests {
     fn file_hash_watermark_for_run_includes_deletions() {
         let indexed = vec![("src/keep.rs".to_string(), "abc".to_string())];
         let baseline = file_hash_watermark_for_run(&indexed, &[]);
-        let with_delete = file_hash_watermark_for_run(
-            &indexed,
-            &[PathBuf::from("src/removed.rs")],
-        );
+        let with_delete = file_hash_watermark_for_run(&indexed, &[PathBuf::from("src/removed.rs")]);
         assert_ne!(baseline, with_delete);
     }
 
@@ -2573,8 +2567,7 @@ mod tests {
             .unwrap();
 
         let discovered: HashSet<String> = HashSet::from([keep.display().to_string()]);
-        let deleted =
-            detect_hash_cache_deletions(&cache, repo, &branch, &discovered).unwrap();
+        let deleted = detect_hash_cache_deletions(&cache, repo, &branch, &discovered).unwrap();
         assert_eq!(deleted, vec![removed]);
     }
 
@@ -2584,12 +2577,8 @@ mod tests {
         let repo = "/repo";
         let branch = Some("main".to_string());
         let removed = PathBuf::from("/repo/src/removed.rs");
-        let tombstone = crate::incremental::FileIndexState::tombstone(
-            &removed,
-            repo,
-            Some("main"),
-            "rev1",
-        );
+        let tombstone =
+            crate::incremental::FileIndexState::tombstone(&removed, repo, Some("main"), "rev1");
         cache
             .insert(
                 cache_key_for_path(&removed, repo, &branch).as_bytes(),
@@ -2597,8 +2586,7 @@ mod tests {
             )
             .unwrap();
 
-        let deleted =
-            detect_hash_cache_deletions(&cache, repo, &branch, &HashSet::new()).unwrap();
+        let deleted = detect_hash_cache_deletions(&cache, repo, &branch, &HashSet::new()).unwrap();
         assert!(deleted.is_empty());
     }
 

@@ -1,9 +1,8 @@
 //! Contract tests for index_status / explain_index_freshness modality split.
 
 use cortex_mcp::intelligence::{
-    FreshnessModality, flattened_repair_commands, freshness_meaning,
-    modality_freshness_snapshot, modality_freshness_snapshot_with_jobs, overall_meaning,
-    repair_commands_for_modalities,
+    FreshnessModality, flattened_repair_commands, freshness_meaning, modality_freshness_snapshot,
+    modality_freshness_snapshot_with_jobs, overall_meaning, repair_commands_for_modalities,
 };
 
 #[test]
@@ -41,10 +40,12 @@ fn stale_graph_stays_stale_when_jobs_active() {
     let snapshot = modality_freshness_snapshot_with_jobs("stale", "fresh", "/repo", true);
     assert_eq!(snapshot.graph, "stale");
     assert_eq!(snapshot.overall, "partial");
-    assert!(snapshot
-        .warnings
-        .iter()
-        .any(|w| w.contains("queued or processing")));
+    assert!(
+        snapshot
+            .warnings
+            .iter()
+            .any(|w| w.contains("queued or processing"))
+    );
 }
 
 #[test]
@@ -52,10 +53,12 @@ fn partial_overall_preserved_when_vector_missing_and_jobs_active() {
     let snapshot = modality_freshness_snapshot_with_jobs("fresh", "unknown", "/repo", true);
     assert_eq!(snapshot.graph, "warming");
     assert_eq!(snapshot.overall, "partial");
-    assert!(snapshot
-        .warnings
-        .iter()
-        .any(|w| w.contains("cortex vector-index")));
+    assert!(
+        snapshot
+            .warnings
+            .iter()
+            .any(|w| w.contains("cortex vector-index"))
+    );
 }
 
 #[test]
@@ -87,16 +90,20 @@ fn daemon_pending_jobs_trigger_warming_graph_label() {
 fn repair_commands_split_graph_and_vector_modalities() {
     let repairs = repair_commands_for_modalities("/repo", "fresh", "unknown");
     assert!(repairs.graph.is_empty());
-    assert!(repairs
-        .vector
-        .iter()
-        .any(|c| c.contains("cortex vector-index")));
+    assert!(
+        repairs
+            .vector
+            .iter()
+            .any(|c| c.contains("cortex vector-index"))
+    );
 
     let stale = repair_commands_for_modalities("/repo", "stale", "fresh");
-    assert!(stale
-        .graph
-        .iter()
-        .any(|c| c.contains("cortex index") && c.contains("--force")));
+    assert!(
+        stale
+            .graph
+            .iter()
+            .any(|c| c.contains("cortex index") && c.contains("--force"))
+    );
     assert!(stale.vector.is_empty());
 
     let flat = flattened_repair_commands(&repairs);

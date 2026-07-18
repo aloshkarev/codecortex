@@ -541,9 +541,9 @@ impl CortexHandler {
                 let client = GraphClient::connect(&cfg).await?;
                 let mut indexer = Indexer::from_cortex_config(client, &cfg)?;
                 if let Ok(service) = VectorService::from_config(&cfg).await {
-                    indexer = indexer.with_deleted_paths_hook(Arc::new(VectorDeletedPathsHook::new(
-                        Arc::new(service),
-                    )));
+                    indexer = indexer.with_deleted_paths_hook(Arc::new(
+                        VectorDeletedPathsHook::new(Arc::new(service)),
+                    ));
                 }
                 let watcher = WatchSession::new(&cfg);
                 watcher.watch(watch_path.as_ref())?;
@@ -571,11 +571,10 @@ impl CortexHandler {
             "unknown".to_string()
         };
         let local_jobs = self.jobs.list();
-        let daemon_jobs =
-            crate::intelligence::active_daemon_jobs_for_repo(
-                &crate::intelligence::list_daemon_index_jobs(250),
-                repo_path,
-            );
+        let daemon_jobs = crate::intelligence::active_daemon_jobs_for_repo(
+            &crate::intelligence::list_daemon_index_jobs(250),
+            repo_path,
+        );
         let warming = crate::intelligence::local_jobs_have_active_work(&local_jobs)
             || !daemon_jobs.is_empty();
         crate::intelligence::apply_warming_graph_label(&base, warming)
@@ -737,11 +736,7 @@ impl CortexHandler {
     }
 
     fn graph_scope_from_filters(include_paths: Option<&[String]>) -> Option<String> {
-        include_paths.and_then(|paths| {
-            paths
-                .first()
-                .map(|p| resolve_repo_scope(Some(p.as_str())))
-        })
+        include_paths.and_then(|paths| paths.first().map(|p| resolve_repo_scope(Some(p.as_str()))))
     }
 
     pub(crate) async fn scoped_analyzer_for_filters(
@@ -801,9 +796,8 @@ impl CortexHandler {
                 let client = GraphClient::connect(&cfg).await?;
                 let mut indexer = Indexer::from_cortex_config(client, &cfg)?;
                 if let Ok(service) = McpServices::init_vector_service(&vector_svc, &cfg).await {
-                    indexer = indexer.with_deleted_paths_hook(Arc::new(VectorDeletedPathsHook::new(
-                        service,
-                    )));
+                    indexer = indexer
+                        .with_deleted_paths_hook(Arc::new(VectorDeletedPathsHook::new(service)));
                 }
                 let scan = Path::new(&path);
                 let graph_scope = cortex_core::graph_repository_path_for_index(scan, None);
@@ -2006,9 +2000,8 @@ impl CortexHandler {
         let run_commands = synthesize_test_run_commands(&limited, &langs);
         let estimated_tokens = limited.len() * 96 + 128;
         let repo_path = resolve_repo_scope(req.repo_path.as_deref());
-        let (freshness, freshness_warnings) = self
-            .agent_envelope_freshness(&repo_path, &test_paths)
-            .await;
+        let (freshness, freshness_warnings) =
+            self.agent_envelope_freshness(&repo_path, &test_paths).await;
         let payload = json!({
             "symbol": req.symbol,
             "tests": limited,
@@ -2161,9 +2154,7 @@ impl CortexHandler {
             }));
         }
         let estimated_tokens = contracts.len() * 128 + 128;
-        let (freshness, freshness_warnings) = self
-            .agent_envelope_freshness(&repo_path, &[])
-            .await;
+        let (freshness, freshness_warnings) = self.agent_envelope_freshness(&repo_path, &[]).await;
         let payload = json!({
             "symbol": req.symbol,
             "include_related": include_related,
@@ -2638,8 +2629,7 @@ impl CortexHandler {
             &crate::intelligence::list_daemon_index_jobs(250),
             &repo_path,
         );
-        let job_summary =
-            crate::intelligence::summarize_index_jobs(&local_jobs, &daemon_jobs);
+        let job_summary = crate::intelligence::summarize_index_jobs(&local_jobs, &daemon_jobs);
         let base_graph_label = latest
             .map(|record| record.graph_freshness.as_str())
             .unwrap_or("unknown");
@@ -2982,8 +2972,7 @@ impl CortexHandler {
         } else {
             Vec::new()
         };
-        let job_summary =
-            crate::intelligence::summarize_index_jobs(&job_list, &daemon_jobs);
+        let job_summary = crate::intelligence::summarize_index_jobs(&job_list, &daemon_jobs);
         let watched = if include_watcher {
             WatchSession::new(&self.config).list()
         } else {

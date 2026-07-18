@@ -17,7 +17,6 @@ pub enum A2aRoleMode {
     Disabled,
 }
 
-
 /// Per-role A2A endpoint, execution mode, and executable manifest fields.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -140,7 +139,6 @@ pub struct A2aValidateConfig {
     /// Working directory relative to the repo root, or an absolute path.
     pub working_directory: Option<PathBuf>,
 }
-
 
 /// Resolved build-validation invocation for a repository root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,7 +315,6 @@ pub struct A2aWorkflowsConfig {
     pub pr_review: A2aPrReviewConfig,
 }
 
-
 impl A2aWorkflowsConfig {
     pub fn is_enabled(&self, name: &str) -> bool {
         match name {
@@ -348,7 +345,6 @@ pub enum A2aTaskStoreKind {
     Memory,
     Sled,
 }
-
 
 /// Top-level `[a2a]` configuration block.
 #[derive(Debug, Clone, Serialize, Deserialize)]

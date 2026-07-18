@@ -124,7 +124,7 @@ pub use clones::{
     CloneAccumulator, clear_similar_to_edges, compute_clone_pairs, write_clone_edges_to_graph,
 };
 pub use deleted_paths::{DeletedPathsHook, DeletedPathsHookHandle, NoopDeletedPathsHook};
-pub use hash::{file_hash, path_hash_watermark_with_deletions, TOMBSTONE_WATERMARK_HASH};
+pub use hash::{TOMBSTONE_WATERMARK_HASH, file_hash, path_hash_watermark_with_deletions};
 pub use incremental::{
     ChangeStatus, FileIndexState, FileIndexStatus, GitAwareIncremental, HashEntry,
     IncrementalIndexer, IncrementalStats, IndexChangePlan, IndexRunMode, PlannedFileChange,
@@ -134,9 +134,6 @@ pub use indexer::{
     collect_discoverable_source_files, default_indexer_parse_batch_size,
     default_indexer_parse_threads, hash_cache_held_in_process,
 };
-pub use scoped_freshness::{
-    ScopedPathFreshness, check_scoped_path_freshness, open_hash_cache,
-};
 pub use parallel::{AdaptiveBatcher, ParallelConfig, ParallelStats};
 pub use reach::{
     REACH_D1_COUNT, REACH_D3_IDS, REACH_TRUNCATED, ReachAccumulator, ReachEntry, ReachIndex,
@@ -145,4 +142,5 @@ pub use reach::{
 pub use report_analysis::{
     IndexDerivedKpis, IndexHeuristics, IndexReportAnalysis, PhaseRow, analyze_report, derived_kpis,
 };
+pub use scoped_freshness::{ScopedPathFreshness, check_scoped_path_freshness, open_hash_cache};
 pub use skeleton::{PrecomputedSkeleton, SkeletonBuilder, SkeletonCache, build_skeleton};

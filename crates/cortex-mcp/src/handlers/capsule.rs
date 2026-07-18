@@ -8,8 +8,8 @@ use crate::contracts::{
     WARNING_FALLBACK_TO_LEXICAL, WARNING_VECTOR_STORE_UNAVAILABLE,
 };
 use crate::handler::{
-    capsule_cache_hash, detect_intent, label_from_freshness_state, mcp_scaled_budget, redact_secrets,
-    resolve_repo_scope, simple_lexical_score, warning_with_reason,
+    capsule_cache_hash, detect_intent, label_from_freshness_state, mcp_scaled_budget,
+    redact_secrets, resolve_repo_scope, simple_lexical_score, warning_with_reason,
 };
 use crate::metrics::global_metrics;
 use crate::requests::ContextCapsuleReq;
@@ -363,9 +363,8 @@ pub(crate) async fn get_context_capsule(
     } else {
         Vec::new()
     };
-    let (freshness, mut freshness_warnings) = h
-        .agent_envelope_freshness(&repo_scope, &filters)
-        .await;
+    let (freshness, mut freshness_warnings) =
+        h.agent_envelope_freshness(&repo_scope, &filters).await;
     warnings.append(&mut freshness_warnings);
     let freshness_label = label_from_freshness_state(&freshness);
     let payload = json!({
@@ -499,7 +498,8 @@ pub(crate) async fn get_patch_context(
         budget_tokens: budget,
         scope,
     };
-    let pack = crate::intelligence::build_patch_pack(&client, &analyzer, &repo_scope, &params, None).await;
+    let pack =
+        crate::intelligence::build_patch_pack(&client, &analyzer, &repo_scope, &params, None).await;
     Ok(pack.to_envelope(
         "get_patch_context",
         started,
@@ -525,8 +525,14 @@ pub(crate) async fn get_delta_context(
         }
     };
     let repo = resolve_repo_scope(req.repo_path.as_deref());
-    let source = req.source_branch.clone().unwrap_or_else(|| "HEAD".to_string());
-    let target = req.target_branch.clone().unwrap_or_else(|| "main".to_string());
+    let source = req
+        .source_branch
+        .clone()
+        .unwrap_or_else(|| "HEAD".to_string());
+    let target = req
+        .target_branch
+        .clone()
+        .unwrap_or_else(|| "main".to_string());
     let delta = crate::intelligence::compute_delta_context(
         &client,
         &repo,

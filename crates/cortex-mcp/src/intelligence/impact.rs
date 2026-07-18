@@ -2,8 +2,8 @@
 
 use super::pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
 use super::{
-    annotate_impact_payload, apply_high_confidence_freshness_guard, freshness::repo_envelope_freshness,
-    tool_router,
+    annotate_impact_payload, apply_high_confidence_freshness_guard,
+    freshness::repo_envelope_freshness, tool_router,
 };
 use cortex_a2a::payload::RiskLevel;
 use cortex_a2a::services::ImpactSummary;
@@ -309,7 +309,8 @@ pub async fn build_impact_pack(
     params: &ImpactGraphParams,
     workflow: Option<&str>,
 ) -> IntelligencePack {
-    let (mut payload, mut warnings, mut partial) = compute_impact_graph(client, analyzer, params).await;
+    let (mut payload, mut warnings, mut partial) =
+        compute_impact_graph(client, analyzer, params).await;
     if partial {
         warnings.push("partial_response".to_string());
     }

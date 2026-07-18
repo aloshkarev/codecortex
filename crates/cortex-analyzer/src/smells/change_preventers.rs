@@ -140,8 +140,9 @@ pub fn detect_shotgun_surgery(
     // Functions called from many places may indicate shotgun surgery
     for (called_func, callers) in &call_counts {
         if *callers >= config.min_shotgun_callers
-            && let Some(func_info) = functions.get(called_func) {
-                smells.push(CodeSmell {
+            && let Some(func_info) = functions.get(called_func)
+        {
+            smells.push(CodeSmell {
                     smell_type: SmellType::ShotgunSurgery,
                     severity: if *callers >= config.min_shotgun_callers * 2 {
                         Severity::Error
@@ -162,7 +163,7 @@ pub fn detect_shotgun_surgery(
                             .to_string(),
                     ),
                 });
-            }
+        }
     }
 
     smells

@@ -471,7 +471,8 @@ impl GraphClient {
                  r.kind = 'Repository',
                  r.name = $name,
                  r.path = $path,
-                 r.watched = toBoolean($watched)".to_string();
+                 r.watched = toBoolean($watched)"
+            .to_string();
         let params = vec![
             ("id", repo_id.clone()),
             ("path", repository.path.clone()),
@@ -485,7 +486,8 @@ impl GraphClient {
     /// Upsert a call target node.
     pub async fn upsert_call_target(&self, id: &str, name: &str) -> Result<()> {
         let cypher = "MERGE (n:CallTarget {id: $id})
-             SET n:CodeNode, n.kind = 'CallTarget', n.name = $name".to_string();
+             SET n:CodeNode, n.kind = 'CallTarget', n.name = $name"
+            .to_string();
         let params = vec![("id", id.to_string()), ("name", name.to_string())];
         self.query_with_params(&cypher, params).await?;
         Ok(())

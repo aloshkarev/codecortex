@@ -45,9 +45,10 @@ pub fn decode_task_replies(task: &TaskWire) -> Vec<A2aEnvelope> {
     for artifact in &task.artifacts {
         for part in &artifact.parts {
             if let Some(data) = &part.data
-                && let Some(env) = decode_part_data(data, &task.id, task.context_id.as_deref()) {
-                    replies.push(env);
-                }
+                && let Some(env) = decode_part_data(data, &task.id, task.context_id.as_deref())
+            {
+                replies.push(env);
+            }
         }
     }
 
