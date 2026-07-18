@@ -8,6 +8,12 @@
 //! - Long parameter lists
 //! - Duplicate code detection
 
+/// Maximum source bytes analyzed per file for smell heuristics (512 KiB).
+pub const MAX_SMELL_SOURCE_BYTES: usize = 512 * 1024;
+
+/// Maximum graph `find_usages` lookups during review impact enrichment.
+pub const MAX_REVIEW_GRAPH_IMPACT_SYMBOLS: usize = 20;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

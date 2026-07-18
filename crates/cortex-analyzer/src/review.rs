@@ -1,6 +1,7 @@
 use crate::{
-    AnalyzePathFilters, CodeSmell, RefactoringEngine, RefactoringRecommendation, Severity,
-    SmellDetector, navigation::NavigationEngine,
+    AnalyzePathFilters, CodeSmell, MAX_REVIEW_GRAPH_IMPACT_SYMBOLS, MAX_SMELL_SOURCE_BYTES,
+    RefactoringEngine, RefactoringRecommendation, Severity, SmellDetector,
+    navigation::NavigationEngine,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -98,6 +99,9 @@ impl ReviewAnalyzer {
             if !input.filters.matches_path(&file.path) {
                 continue;
             }
+            if file.source.len() > MAX_SMELL_SOURCE_BYTES {
+                continue;
+            }
 
             files_analyzed += 1;
             let detected = self.smell_detector.detect(&file.source, &file.path);
@@ -191,11 +195,16 @@ impl ReviewAnalyzer {
         let mut report = self.analyze(input);
         let mut impact_findings: Vec<ReviewSmellFinding> = Vec::new();
         let added_functions = Self::added_functions_from_branch_diff(input, nav).await;
+        let mut graph_lookups = 0usize;
 
-        for file in &input.files {
+        'graph_impact: for file in &input.files {
             let changed_functions =
                 extract_changed_function_names(&file.source, &file.changed_ranges);
             for func_name in changed_functions {
+                if graph_lookups >= MAX_REVIEW_GRAPH_IMPACT_SYMBOLS {
+                    break 'graph_impact;
+                }
+                graph_lookups += 1;
                 if let Ok(affected) = nav.find_usages(&func_name, None).await
                     && !affected.is_empty() {
                         let caller_count = affected.len();
@@ -226,6 +235,10 @@ impl ReviewAnalyzer {
                 added_functions.get(&file.path),
             );
             for func_name in new_functions {
+                if graph_lookups >= MAX_REVIEW_GRAPH_IMPACT_SYMBOLS {
+                    break;
+                }
+                graph_lookups += 1;
                 if let Ok(usages) = nav.find_usages(&func_name, None).await
                     && usages.is_empty() {
                         impact_findings.push(ReviewSmellFinding {

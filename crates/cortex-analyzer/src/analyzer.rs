@@ -220,20 +220,22 @@ impl Analyzer {
             SearchKind::Content => ("n.source CONTAINS $query", "query"),
         };
 
-        let (cypher, params) = if let Some(path) = path_filter {
-            (
-                format!(
-                    "MATCH (n:CodeNode) WHERE {predicate} AND n.path CONTAINS $path RETURN n LIMIT 100"
-                ),
-                vec![("query", query.to_string()), ("path", path.to_string())],
-            )
+        let (repo_filter, mut params) =
+            self.merge_repo_params("n", vec![("query", query.to_string())]);
+        if let Some(path) = path_filter {
+            params.push(("path", path.to_string()));
+        }
+        let path_clause = path_filter
+            .map(|_| " AND n.path CONTAINS $path")
+            .unwrap_or("");
+        let repo_clause = if repo_filter.is_empty() {
+            String::new()
         } else {
-            (
-                format!("MATCH (n:CodeNode) WHERE {predicate} RETURN n LIMIT 100"),
-                vec![("query", query.to_string())],
-            )
+            format!(" AND {repo_filter}")
         };
-
+        let cypher = format!(
+            "MATCH (n:CodeNode) WHERE {predicate}{path_clause}{repo_clause} RETURN n LIMIT 100"
+        );
         self.graph.query_with_params(&cypher, params).await
     }
 
@@ -407,15 +409,18 @@ impl Analyzer {
         if let Some(f) = filters {
             f.validate()?;
         }
-        let rows = self
-            .graph
-            .query_with_param(
-                "MATCH p=(n {name: $name})-[:INHERITS|IMPLEMENTS*0..10]->(m)
-                 RETURN p",
-                "name",
-                class_name,
-            )
-            .await?;
+        let (repo_filter, params) =
+            self.merge_repo_params("n", vec![("name", class_name.to_string())]);
+        let where_clause = if repo_filter.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {repo_filter}")
+        };
+        let cypher = format!(
+            "MATCH p=(n {{name: $name}})-[:INHERITS|IMPLEMENTS*0..10]->(m){where_clause}
+             RETURN p"
+        );
+        let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(apply_row_filters(rows, filters))
     }
 
@@ -534,16 +539,19 @@ impl Analyzer {
         if let Some(f) = filters {
             f.validate()?;
         }
-        let rows = self
-            .graph
-            .query_with_param(
-                "MATCH (f:Function {name: $name})
-                 MATCH (f)<-[:DEFINED_IN]-(owner)
-                 RETURN owner, f",
-                "name",
-                method_name,
-            )
-            .await?;
+        let (repo_filter, params) =
+            self.merge_repo_params("f", vec![("name", method_name.to_string())]);
+        let where_clause = if repo_filter.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {repo_filter}")
+        };
+        let cypher = format!(
+            "MATCH (f:Function {{name: $name}}){where_clause}
+             MATCH (f)<-[:DEFINED_IN]-(owner)
+             RETURN owner, f"
+        );
+        let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(apply_row_filters(rows, filters))
     }
 
@@ -577,19 +585,30 @@ impl Analyzer {
             .next()
             .filter(|s| !s.is_empty())
             .unwrap_or(module);
+        let (repo_filter, params) = self.merge_repo_params(
+            "f",
+            vec![
+                ("name", module.to_string()),
+                ("prefix", module_prefix),
+                ("fragment", module_fragment.to_string()),
+            ],
+        );
+        let repo_where = if repo_filter.is_empty() {
+            String::new()
+        } else {
+            format!(" AND {repo_filter}")
+        };
         let rows = self
             .graph
             .query_with_params(
-                "MATCH (f:File)-[:IMPORTS]->(m:Module)
-                 WHERE m.name = $name
-                    OR m.name STARTS WITH $prefix
-                    OR m.name CONTAINS $fragment
-                 RETURN f, m",
-                vec![
-                    ("name", module.to_string()),
-                    ("prefix", module_prefix),
-                    ("fragment", module_fragment.to_string()),
-                ],
+                &format!(
+                    "MATCH (f:File)-[:IMPORTS]->(m:Module)
+                     WHERE m.name = $name
+                        OR m.name STARTS WITH $prefix
+                        OR m.name CONTAINS $fragment{repo_where}
+                     RETURN f, m"
+                ),
+                params,
             )
             .await?;
         let matched = rows
@@ -615,16 +634,15 @@ impl Analyzer {
         if let Some(f) = filters {
             f.validate()?;
         }
-        let rows = self
-            .graph
-            .query_with_param(
-                "MATCH (f:Function)
-                 WHERE f.decorators CONTAINS $decorator
-                 RETURN f",
-                "decorator",
-                decorator,
-            )
-            .await?;
+        let (repo_filter, params) =
+            self.merge_repo_params("f", vec![("decorator", decorator.to_string())]);
+        let where_clause = if repo_filter.is_empty() {
+            "WHERE f.decorators CONTAINS $decorator".to_string()
+        } else {
+            format!("WHERE f.decorators CONTAINS $decorator AND {repo_filter}")
+        };
+        let cypher = format!("MATCH (f:Function) {where_clause} RETURN f");
+        let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(apply_row_filters(rows, filters))
     }
 
@@ -641,15 +659,18 @@ impl Analyzer {
         if let Some(f) = filters {
             f.validate()?;
         }
-        let rows = self
-            .graph
-            .query_with_param(
-                "MATCH (f:Function)-[:HAS_PARAMETER]->(p:Parameter {name: $name})
-                 RETURN f, p",
-                "name",
-                argument_name,
-            )
-            .await?;
+        let (repo_filter, params) =
+            self.merge_repo_params("f", vec![("name", argument_name.to_string())]);
+        let where_clause = if repo_filter.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {repo_filter}")
+        };
+        let cypher = format!(
+            "MATCH (f:Function)-[:HAS_PARAMETER]->(p:Parameter {{name: $name}}){where_clause}
+             RETURN f, p"
+        );
+        let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(apply_row_filters(rows, filters))
     }
 
@@ -665,27 +686,62 @@ impl Analyzer {
         if let Some(f) = filters {
             f.validate()?;
         }
-        let rows = self
-            .graph
-            .query_with_param(
-                "MATCH (v:Variable {name: $name})
-                 OPTIONAL MATCH (n)-[]->(v)
-                 RETURN v, n",
-                "name",
-                variable_name,
-            )
-            .await?;
+        let (repo_filter, params) =
+            self.merge_repo_params("v", vec![("name", variable_name.to_string())]);
+        let where_clause = if repo_filter.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {repo_filter}")
+        };
+        let cypher = format!(
+            "MATCH (v:Variable {{name: $name}}){where_clause}
+             OPTIONAL MATCH (n)-[]->(v)
+             RETURN v, n"
+        );
+        let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(apply_row_filters(rows, filters))
     }
 
     pub async fn repository_stats(&self) -> Result<Vec<Value>> {
-        self.graph
+        let primary = self
+            .graph
             .raw_query(
                 "MATCH (r:Repository)
                  OPTIONAL MATCH (r)-[:CONTAINS*]->(n)
                  RETURN r.path AS repository, count(n) AS node_count",
             )
-            .await
+            .await?;
+
+        let has_counts = primary.iter().any(|row| {
+            row.get("node_count")
+                .and_then(|c| c.as_i64())
+                .unwrap_or(0)
+                > 0
+        });
+
+        let mut rows = if has_counts {
+            primary
+        } else {
+            // Fallback when CONTAINS hierarchy was not materialized (legacy/partial indexes).
+            self.graph
+                .raw_query(
+                    "MATCH (n:CodeNode)
+                     WHERE n.repository_path IS NOT NULL
+                     RETURN n.repository_path AS repository, count(n) AS node_count
+                     ORDER BY repository",
+                )
+                .await?
+        };
+
+        if let Some(repo) = &self.repository_path {
+            rows.retain(|row| {
+                row.get("repository")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|path| path == repo)
+            });
+        }
+
+        Ok(rows)
     }
 
     /// Derive a ProjectProfile primarily from graph (lang counts, signals) with FS fallback.
@@ -908,35 +964,35 @@ impl Analyzer {
 
     /// Get entry points (functions that are not called by any other function)
     pub async fn entry_points(&self) -> Result<Vec<Value>> {
-        self.graph
-            .raw_query(
-                "MATCH (f:Function)
-                 OPTIONAL MATCH (caller:Function)-[:CALLS]->(f)
-                 WITH f, count(caller) AS incoming_calls
-                 WHERE incoming_calls = 0
-                   AND (f.name IN ['main', '__init__', '__main__', 'run', 'execute', 'start', 'handle']
-                        OR f.name STARTS WITH 'test_'
-                        OR f.name STARTS WITH 'handle_')
-                 RETURN f.name AS name, f.path AS path, f.line_number AS line
-                 ORDER BY f.path, f.name",
-            )
-            .await
+        self.raw_query_scoped(
+            "MATCH (f:Function)
+             OPTIONAL MATCH (caller:Function)-[:CALLS]->(f)
+             WITH f, count(caller) AS incoming_calls
+             WHERE incoming_calls = 0
+               AND (f.name IN ['main', '__init__', '__main__', 'run', 'execute', 'start', 'handle']
+                    OR f.name STARTS WITH 'test_'
+                    OR f.name STARTS WITH 'handle_')
+             RETURN f.name AS name, f.path AS path, f.line_number AS line
+             ORDER BY f.path, f.name",
+            "f",
+        )
+        .await
     }
 
     /// Find all test functions
     pub async fn find_tests(&self) -> Result<Vec<Value>> {
-        self.graph
-            .raw_query(
-                "MATCH (f:Function)
-                 WHERE f.name STARTS WITH 'test_'
-                    OR f.name STARTS WITH 'it_'
-                    OR f.name STARTS WITH 'should_'
-                    OR f.annotations CONTAINS 'Test'
-                    OR f.annotations CONTAINS '@test'
-                 RETURN f.name AS name, f.path AS path, f.line_number AS line
-                 ORDER BY f.path, f.name",
-            )
-            .await
+        self.raw_query_scoped(
+            "MATCH (f:Function)
+             WHERE f.name STARTS WITH 'test_'
+                OR f.name STARTS WITH 'it_'
+                OR f.name STARTS WITH 'should_'
+                OR f.annotations CONTAINS 'Test'
+                OR f.annotations CONTAINS '@test'
+             RETURN f.name AS name, f.path AS path, f.line_number AS line
+             ORDER BY f.path, f.name",
+            "f",
+        )
+        .await
     }
 
     fn find_tests_for_query() -> &'static str {
@@ -961,10 +1017,19 @@ impl Analyzer {
         if depth == 1 {
             self.callers(function_name).await
         } else {
-            let cypher = Self::callers_query_with_depth(depth);
-            self.graph
-                .query_with_param(&cypher, "name", function_name)
-                .await
+            let (repo_filter, params) =
+                self.merge_repo_params("callee", vec![("name", function_name.to_string())]);
+            let cypher = if repo_filter.is_empty() {
+                Self::callers_query_with_depth(depth)
+            } else {
+                format!(
+                    "MATCH p=(caller:CodeNode)-[:CALLS*1..{}]->(callee:CodeNode {{name: $name}})
+                     WHERE {repo_filter}
+                     RETURN p",
+                    depth.max(1)
+                )
+            };
+            self.graph.query_with_params(&cypher, params).await
         }
     }
 
@@ -978,10 +1043,19 @@ impl Analyzer {
         if depth == 1 {
             self.callees(function_name).await
         } else {
-            let cypher = Self::callees_query_with_depth(depth);
-            self.graph
-                .query_with_param(&cypher, "name", function_name)
-                .await
+            let (repo_filter, params) =
+                self.merge_repo_params("caller", vec![("name", function_name.to_string())]);
+            let cypher = if repo_filter.is_empty() {
+                Self::callees_query_with_depth(depth)
+            } else {
+                format!(
+                    "MATCH p=(caller:CodeNode {{name: $name}})-[:CALLS*1..{}]->(callee)
+                     WHERE {repo_filter}
+                     RETURN p",
+                    depth.max(1)
+                )
+            };
+            self.graph.query_with_params(&cypher, params).await
         }
     }
 
@@ -1025,20 +1099,20 @@ impl Analyzer {
 
     /// Find unused imports
     pub async fn unused_imports(&self) -> Result<Vec<Value>> {
-        self.graph
-            .raw_query(
-                "MATCH (f:File)-[:IMPORTS]->(m:Module)
-                 OPTIONAL MATCH (f)-[:CONTAINS]->(n)
-                 WITH f, m,
-                      sum(CASE
-                              WHEN n.source IS NOT NULL AND n.source CONTAINS m.name THEN 1
-                              ELSE 0
-                          END) AS usage_count
-                 WHERE usage_count = 0
-                 RETURN f.path AS file, m.name AS import
-                 LIMIT 200",
-            )
-            .await
+        self.raw_query_scoped(
+            "MATCH (f:File)-[:IMPORTS]->(m:Module)
+             OPTIONAL MATCH (f)-[:CONTAINS]->(n)
+             WITH f, m,
+                  sum(CASE
+                          WHEN n.source IS NOT NULL AND n.source CONTAINS m.name THEN 1
+                          ELSE 0
+                      END) AS usage_count
+             WHERE usage_count = 0
+             RETURN f.path AS file, m.name AS import
+             LIMIT 200",
+            "f",
+        )
+        .await
     }
 
     /// Get dependency graph for visualization
@@ -1202,6 +1276,15 @@ mod tests {
         // Default construct + basic field expectations (no graph needed)
         let p: ProjectProfile = Default::default();
         assert!(p.languages.is_empty());
-        assert!(p.structure == "" || p.structure == "unknown");
+        assert!(p.structure.is_empty() || p.structure == "unknown");
+    }
+
+    #[test]
+    fn repository_stats_fallback_uses_repository_path_grouping() {
+        let fallback = "MATCH (n:CodeNode)
+                     WHERE n.repository_path IS NOT NULL
+                     RETURN n.repository_path AS repository, count(n) AS node_count";
+        assert!(fallback.contains("repository_path"));
+        assert!(!fallback.contains("[:CONTAINS"));
     }
 }

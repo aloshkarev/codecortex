@@ -217,6 +217,10 @@ impl NavigationEngine {
 
     pub async fn quick_info(&self, symbol: &str) -> Result<Vec<QuickInfo>> {
         let branch_clause = self.branch_where("n");
+        let caller_scope = self.repo_scope_where("caller");
+        let callee_scope = self.repo_scope_where("callee");
+        let user_scope = self.repo_scope_where("user");
+        let parent_scope = self.repo_scope_where("parent");
 
         // Single aggregated Cypher (FalkorDB and other backends) — avoids N+1 count queries.
         let cypher = format!(
@@ -225,12 +229,16 @@ impl NavigationEngine {
                {branch_clause}
              WITH n
              OPTIONAL MATCH (caller)-[:CALLS]->(n)
+             WHERE {caller_scope}
              WITH n, count(DISTINCT caller) AS caller_count
              OPTIONAL MATCH (n)-[:CALLS]->(callee)
+             WHERE {callee_scope}
              WITH n, caller_count, count(DISTINCT callee) AS callee_count
              OPTIONAL MATCH (user)-[:TYPE_REFERENCE|REFERENCES|USES|IMPORTS]->(n)
+             WHERE {user_scope}
              WITH n, caller_count, callee_count, count(DISTINCT user) AS usage_count
              OPTIONAL MATCH (n)-[:MEMBER_OF]->(parent)
+             WHERE {parent_scope}
              RETURN n.name AS name,
                     n.qualified_name AS qualified_name,
                     n.kind AS kind,
@@ -668,6 +676,14 @@ impl NavigationEngine {
             Some(_) => format!("AND {node_var}.branch = $branch"),
             None => String::new(),
         }
+    }
+
+    fn repo_scope_where(&self, node_var: &str) -> String {
+        let mut parts = vec![format!("{node_var}.repository_path = $repo")];
+        if self.branch.is_some() {
+            parts.push(format!("{node_var}.branch = $branch"));
+        }
+        parts.join(" AND ")
     }
 
     async fn query_symbol(&self, cypher: &str, symbol: &str) -> Result<Vec<Value>> {

@@ -18,24 +18,24 @@ use super::language::{
 };
 use crate::{CodeSmell, Severity, SmellConfig, SmellType};
 
-/// True when a braced/python/ruby function body ends at line `i`.
-fn function_body_closed(
-    lines: &[&str],
-    i: usize,
+struct FunctionBodyState {
     function_start: usize,
     brace_count: i32,
     function_is_python_style: bool,
     function_is_ruby_style: bool,
     saw_open_brace: bool,
     ruby_block_depth: i32,
-) -> bool {
-    if function_is_python_style {
-        return is_python_function_end(lines, i, function_start);
+}
+
+/// True when a braced/python/ruby function body ends at line `i`.
+fn function_body_closed(lines: &[&str], i: usize, state: &FunctionBodyState) -> bool {
+    if state.function_is_python_style {
+        return is_python_function_end(lines, i, state.function_start);
     }
-    if function_is_ruby_style {
-        return ruby_block_depth <= 0 && i >= function_start;
+    if state.function_is_ruby_style {
+        return state.ruby_block_depth <= 0 && i >= state.function_start;
     }
-    brace_count == 0 && i > function_start && saw_open_brace
+    state.brace_count == 0 && i > state.function_start && state.saw_open_brace
 }
 
 /// Detect functions that are too long
@@ -81,16 +81,15 @@ pub fn detect_long_functions(
                 saw_open_brace = true;
             }
 
-            if function_body_closed(
-                &lines,
-                i,
+            let body_state = FunctionBodyState {
                 function_start,
                 brace_count,
                 function_is_python_style,
                 function_is_ruby_style,
                 saw_open_brace,
                 ruby_block_depth,
-            ) {
+            };
+            if function_body_closed(&lines, i, &body_state) {
                 let function_lines = i - function_start + 1;
 
                 if function_lines > config.max_function_lines
@@ -606,8 +605,7 @@ fn extract_switch_variable(line: &str) -> String {
     }
 
     // Other languages: switch (variable) { or switch variable {
-    if line.starts_with("switch ") {
-        let rest = &line[7..];
+    if let Some(rest) = line.strip_prefix("switch ") {
         let rest = rest.trim_start_matches('(');
         return rest
             .split([')', '{'])
