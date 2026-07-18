@@ -1,38 +1,36 @@
 //! # Cortex Pipeline
 //!
-//! ECL (Extract → Cognify → Load) Pipeline for structured code processing.
+//! ECL (Extract → Cognify → Embed → Load) pipeline skeleton for structured code processing.
 //!
-//! This crate provides a flexible pipeline architecture inspired by [cognee](https://github.com/topoteretes/cognee)
-//! for processing code through multiple enrichment stages.
+//! This crate provides a composable stage runner inspired by [cognee](https://github.com/topoteretes/cognee).
+//! **Production indexing does not run through this crate today** — `cortex-indexer` owns graph/vector
+//! persistence. Built-in stages are reference implementations with explicit stub boundaries.
 //!
-//! ## Architecture
+//! ## Production status
 //!
-//! ```text
-//! ┌──────────────────────────────────────────────────────────────────┐
-//! │                        Pipeline                                    │
-//! ├────────────────┬────────────────┬────────────────┬───────────────┤
-//! │    Extract     │    Cognify     │     Embed      │     Load      │
-//! │                │                │                │               │
-//! │ • Parse files  │ • Extract rel. │ • Generate     │ • Store in    │
-//! │ • Detect lang  │ • Calc metrics │   embeddings   │   graph +     │
-//! │ • Build AST    │ • Identify sm. │ • Summarize    │   vector DB   │
-//! └────────────────┴────────────────┴────────────────┴───────────────┘
-//! ```
+//! | Stage | Status | Notes |
+//! |-------|--------|-------|
+//! | Extract | Partial | File-level entities; no tree-sitter AST extraction yet |
+//! | Cognify | Partial | Heuristic metrics; relationships and LLM summaries are stubs |
+//! | Embed | **Stub** | Deterministic `hash-v1-stub` vectors — not semantic embeddings |
+//! | Load | **Stub** | Counts entities only — does not write to graph or vector stores |
+//!
+//! [`EmbedStage`] and [`LoadStage`] emit [`StageResult::warnings`] on every run so callers can
+//! detect non-persistent behavior. Wire `cortex-vector` / `cortex-graph` (or custom [`Stage`]
+//! implementations) for production persistence.
 //!
 //! ## Usage
 //!
 //! ```rust,ignore
-//! use cortex_pipeline::{Pipeline, PipelineContext, stages::*};
+//! use cortex_pipeline::{Pipeline, PipelineContext, ExtractStage, CognifyStage, EmbedStage, LoadStage};
 //!
-//! // Create pipeline with default stages
-//! let mut pipeline = Pipeline::new()
-//!     .add_stage(ExtractStage::new(parser_registry))
+//! let pipeline = Pipeline::new()
+//!     .add_stage(ExtractStage::new())
 //!     .add_stage(CognifyStage::new())
-//!     .add_stage(EmbedStage::new(embedder))
-//!     .add_stage(LoadStage::new(graph_client, vector_store));
+//!     .add_stage(EmbedStage::new())
+//!     .add_stage(LoadStage::new());
 //!
-//! // Process input
-//! let context = PipelineContext::from_path("/path/to/code");
+//! let context = PipelineContext::from_directory("/path/to/code");
 //! let result = pipeline.run(context).await?;
 //! ```
 
@@ -42,4 +40,7 @@ pub mod stage;
 
 pub use context::PipelineContext;
 pub use pipeline::Pipeline;
-pub use stage::{CognifyStage, EmbedStage, ExtractStage, LoadStage, Stage, StageResult};
+pub use stage::{
+    CognifyStage, EmbedStage, ExtractStage, LoadStage, Stage, StageResult,
+    EMBED_STAGE_STUB_MODEL,
+};

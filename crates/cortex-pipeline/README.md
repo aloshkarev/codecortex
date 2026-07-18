@@ -1,10 +1,19 @@
 # cortex-pipeline
 
-ECL (Extract → Cognify → Load) Pipeline for structured code processing.
+Composable ECL (Extract → Cognify → Embed → Load) stage runner for structured code processing experiments.
 
-## Overview
+**Production indexing does not run through this crate.** `cortex-indexer` owns graph and vector persistence today. Built-in stages are reference implementations with explicit stub boundaries.
 
-This crate provides a flexible pipeline architecture inspired by [cognee](https://github.com/topoteretes/cognee) for processing code through multiple enrichment stages.
+## Production status
+
+| Stage | Status | What it does today |
+|-------|--------|--------------------|
+| Extract | Partial | One module-level entity per supported file; no tree-sitter AST |
+| Cognify | Partial | Heuristic complexity/nesting metrics; relationships empty |
+| Embed | **Stub** | Deterministic `hash-v1-stub` vectors — not semantic embeddings |
+| Load | **Stub** | In-memory counters only — no FalkorDB / vector writes |
+
+[`EmbedStage`](src/stage.rs) and [`LoadStage`](src/stage.rs) emit `StageResult::warnings` on every run so callers can detect non-persistent behavior.
 
 ## Architecture
 
@@ -13,34 +22,31 @@ This crate provides a flexible pipeline architecture inspired by [cognee](https:
 │                        Pipeline                                    │
 ├────────────────┬────────────────┬────────────────┬───────────────┤
 │    Extract     │    Cognify     │     Embed      │     Load      │
-│                │                │                │               │
-│ • Parse files  │ • Extract rel. │ • Generate     │ • Store in    │
-│ • Detect lang  │ • Calc metrics │   embeddings   │   graph +     │
-│ • Build AST    │ • Identify sm. │ • Summarize    │   vector DB   │
+│   (partial)    │   (partial)    │     (stub)     │    (stub)     │
+│ • Read files   │ • Heuristic    │ • hash-v1-stub │ • Count only  │
+│ • Ext filter   │   metrics      │   vectors      │ • No DB I/O   │
+│ • Size limits  │ • Template sum │ • Warns always │ • Warns always│
 └────────────────┴────────────────┴────────────────┴───────────────┘
 ```
 
 ## Usage
 
-### Basic Pipeline
+### Basic pipeline
 
 ```rust
 use cortex_pipeline::{Pipeline, PipelineContext};
 
-// Create pipeline with default ECL stages
 let pipeline = Pipeline::with_default_stages();
-
-// Create context from a directory
 let context = PipelineContext::from_directory("/path/to/code");
-
-// Run the pipeline
 let result = pipeline.run(context).await?;
 ```
 
-### Custom Pipeline
+Inspect `pipeline.state().await` after a run for stage warnings (stub stages always warn).
+
+### Custom pipeline
 
 ```rust
-use cortex_pipeline::{Pipeline, stage::{ExtractStage, CognifyStage, EmbedStage, LoadStage}};
+use cortex_pipeline::{Pipeline, ExtractStage, CognifyStage, EmbedStage, LoadStage};
 
 let pipeline = Pipeline::new()
     .add_stage(ExtractStage::new()
@@ -54,7 +60,7 @@ let pipeline = Pipeline::new()
         .with_batch_size(50));
 ```
 
-### Input Types
+### Input types
 
 ```rust
 // From a single file
@@ -67,7 +73,7 @@ let ctx = PipelineContext::from_directory("src/");
 let ctx = PipelineContext::from_content(
     "test.rs".to_string(),
     "fn main() {}".to_string(),
-    Some("rust".to_string()),
+    Some("rs".to_string()),
 );
 ```
 
@@ -75,55 +81,39 @@ let ctx = PipelineContext::from_content(
 
 ### ExtractStage
 
-Parses source files and extracts code entities:
+- Detects language from file extension metadata
+- Enforces configurable max file size
+- Skipped files increment `skipped_count` and produce warnings (oversized, unsupported extension, walk errors)
 
-- Detects file language from extension
-- Supports runtime language extensions, including Kotlin/Swift/JSON/Shell in addition to the baseline set
-- Configurable max file size
+Does **not** call `cortex-parser` or emit function/class entities yet.
 
 ### CognifyStage
 
-Analyzes code and enriches entities:
+- Rough cyclomatic complexity and brace nesting from source text
+- Optional template summarization (`"Summary of {name}"`) — not an LLM call
 
-- Extracts relationships between entities
-- Calculates complexity metrics
-- Assigns importance scores
-- Optional LLM summarization
+### EmbedStage (stub)
 
-### EmbedStage
+- `EMBED_STAGE_STUB_MODEL` (`hash-v1-stub`): deterministic hash spread across `dimension`
+- Emits a non-production warning every run
+- Wire `cortex-vector` or a custom `Stage` for real embeddings
 
-Generates vector embeddings:
+### LoadStage (stub)
 
-- Creates embeddings from entity summaries
-- Configurable embedding dimension
-- Supports multiple embedding providers
+- Batches embedded entities and updates in-memory `LoadResult` counters
+- Emits a non-production warning every run
+- Wire `cortex-graph` / `cortex-indexer` for production persistence
 
-### LoadStage
-
-Stores entities in databases:
-
-- Persists to FalkorDB graph store
-- Stores embeddings in vector store
-- Creates relationships between entities
-- Batch processing support
-
-## Context Types
+## Context types
 
 | Type | Description |
-| ------ | ----------- |
-| `ExtractedEntity` | Parsed code entity with source |
-| `CognifiedEntity` | Entity with relationships and metrics |
-| `EmbeddedEntity` | Entity with vector embedding |
-| `LoadResult` | Result of storage operations |
+|------|-------------|
+| `ExtractedEntity` | File-level entity with optional source |
+| `CognifiedEntity` | Entity with heuristic metrics |
+| `EmbeddedEntity` | Entity with stub vector |
+| `LoadResult` | In-memory tally (not durable storage) |
 
-## Features
-
-- **Async Processing**: All stages are async for non-blocking operation
-- **Progress Tracking**: Real-time pipeline state updates
-- **Error Handling**: Graceful error recovery between stages
-- **Extensibility**: Implement `Stage` trait for custom stages
-
-## Custom Stages
+## Custom stages
 
 ```rust
 use cortex_pipeline::{Stage, PipelineContext, StageResult};
@@ -138,16 +128,16 @@ impl Stage for MyCustomStage {
     }
 
     async fn process(&self, context: &mut PipelineContext) -> anyhow::Result<StageResult> {
-        // Custom processing logic
+        let _ = context;
         Ok(StageResult::success(1, 0))
     }
 }
 ```
 
-## Supported Languages
+## Supported languages (extension filter)
 
 | Language | Extensions |
-| -------- | ---------- |
+|----------|------------|
 | Rust | `.rs` |
 | Python | `.py` |
 | Go | `.go` |
@@ -166,21 +156,16 @@ impl Stage for MyCustomStage {
 ## Tests
 
 ```bash
-# Run tests
 cargo test --package cortex-pipeline
-
-# Run with output
-cargo test --package cortex-pipeline -- --nocapture
 ```
-
-Current test count: **33 tests**
 
 ## Dependencies
 
-- `cortex-core` - Core types and error handling
-- `cortex-graph` - Graph database client
-- `cortex-parser` - Tree-sitter parsing
-- `cortex-vector` - Vector store and embeddings
-- `async-trait` - Async trait support
-- `tracing` - Logging and instrumentation
-- `walkdir` - Directory traversal
+- `anyhow` — error handling
+- `async-trait` — async `Stage` trait
+- `serde` / `serde_json` — context serialization
+- `tokio` — async runtime
+- `tracing` — instrumentation
+- `walkdir` — directory traversal
+
+`cortex-parser`, `cortex-graph`, and `cortex-vector` are **not** wired into the default stages yet. Integrate them via custom stages or future work in this crate.
