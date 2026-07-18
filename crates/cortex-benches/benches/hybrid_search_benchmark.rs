@@ -89,6 +89,13 @@ impl VectorStore for BenchVectorStore {
         Ok(self.results.lock().expect("lock").len())
     }
 
+    async fn count_by_filter(
+        &self,
+        _filter: HashMap<String, MetadataValue>,
+    ) -> Result<usize, VectorError> {
+        Ok(self.results.lock().expect("lock").len())
+    }
+
     async fn health_check(&self) -> Result<bool, VectorError> {
         Ok(true)
     }
