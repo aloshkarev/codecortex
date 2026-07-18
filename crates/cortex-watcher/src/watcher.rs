@@ -1,7 +1,7 @@
 use crate::debounce::{DebounceConfig, FileEventKind, SmartDebouncer};
 use crate::filter::{EventFilter, EventFilterBuilder, WatchEventKind};
 use crate::perf::{PerfConfig, PerformanceManager};
-use cortex_core::{CortexConfig, CortexError, GitOperations, Result};
+use cortex_core::{canonicalize_lossy, CortexConfig, CortexError, GitOperations, Result};
 use cortex_indexer::{IndexChangePlan, Indexer};
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
@@ -39,7 +39,7 @@ impl WatchSession {
             warn!(error = %e, "Failed to acquire lock on watched_paths");
             CortexError::Io(e.to_string())
         })?;
-        guard.insert(path.to_path_buf());
+        guard.insert(cortex_core::canonicalize_lossy(path));
         info!(path = %path.display(), "Path added to watch list");
         Ok(())
     }
@@ -50,7 +50,7 @@ impl WatchSession {
             warn!(error = %e, "Failed to acquire lock on watched_paths");
             CortexError::Io(e.to_string())
         })?;
-        let removed = guard.remove(path);
+        let removed = guard.remove(&cortex_core::canonicalize_lossy(path));
         if removed {
             info!(path = %path.display(), "Path removed from watch list");
         } else {
@@ -68,7 +68,11 @@ impl WatchSession {
     pub async fn run(self, indexer: Indexer) -> Result<()> {
         info!("Starting file watcher");
         let (tx, mut rx) = mpsc::channel::<PathBuf>(128);
-        let watched_roots: Vec<PathBuf> = self.list().into_iter().map(canonicalize_lossy).collect();
+        let watched_roots: Vec<PathBuf> = self
+            .list()
+            .into_iter()
+            .map(|p| canonicalize_lossy(&p))
+            .collect();
         let mut branch_state: HashMap<PathBuf, (String, String)> = HashMap::new();
 
         let mut debouncer = new_debouncer(
@@ -76,7 +80,12 @@ impl WatchSession {
             move |result: DebounceEventResult| {
                 if let Ok(events) = result {
                     for event in events {
-                        let _ = tx.blocking_send(event.path);
+                        if let Err(err) = tx.blocking_send(event.path) {
+                            warn!(
+                                path = %err.0.display(),
+                                "Watch channel full; dropping debounced file event"
+                            );
+                        }
                     }
                 }
             },
@@ -294,7 +303,7 @@ impl Default for SmartWatchConfig {
 impl SmartWatchConfig {
     /// Build watch config with git-aware ignore roots for a project folder.
     pub fn for_project_path(path: &Path) -> Self {
-        let scan_root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let scan_root = canonicalize_lossy(path);
         let repo_root =
             cortex_core::find_git_repository_root(&scan_root).unwrap_or_else(|| scan_root.clone());
         Self {
@@ -388,7 +397,7 @@ impl SmartWatchSession {
     }
 
     /// Record a file event for debouncing
-    pub fn record_event(&self, path: &Path, kind: FileEventKind) {
+    pub fn record_event(&self, path: &Path, kind: FileEventKind) -> bool {
         // Apply filtering first
         if self.config.use_filter {
             let filter = self.filter.lock().unwrap();
@@ -399,19 +408,22 @@ impl SmartWatchSession {
             };
 
             if !filter.should_process(path, watch_kind) {
-                return;
+                debug!(path = %path.display(), ?watch_kind, "Filtered watch event");
+                return false;
             }
         }
 
         // Check performance/backpressure
         if !self.perf_manager.should_accept() {
-            return;
+            debug!(path = %path.display(), "Dropped watch event due to backpressure");
+            return false;
         }
 
         // Record in debouncer
         self.perf_manager.record_enqueue();
         let mut debouncer = self.debouncer.lock().unwrap();
         debouncer.add_event(path.to_path_buf(), kind);
+        true
     }
 
     /// Get debounced events ready for processing
@@ -488,7 +500,11 @@ impl SmartWatchSession {
     pub async fn run(self, indexer: Indexer) -> Result<()> {
         info!("Starting smart file watcher");
         let (tx, mut rx) = mpsc::channel::<PathBuf>(128);
-        let watched_roots: Vec<PathBuf> = self.list().into_iter().map(canonicalize_lossy).collect();
+        let watched_roots: Vec<PathBuf> = self
+            .list()
+            .into_iter()
+            .map(|p| canonicalize_lossy(&p))
+            .collect();
         let mut branch_state: HashMap<PathBuf, (String, String)> = HashMap::new();
 
         let mut debouncer = new_debouncer(
@@ -496,7 +512,12 @@ impl SmartWatchSession {
             move |result: DebounceEventResult| {
                 if let Ok(events) = result {
                     for event in events {
-                        let _ = tx.blocking_send(event.path);
+                        if let Err(err) = tx.blocking_send(event.path) {
+                            warn!(
+                                path = %err.0.display(),
+                                "Watch channel full; dropping debounced file event"
+                            );
+                        }
                     }
                 }
             },
@@ -519,31 +540,38 @@ impl SmartWatchSession {
 
         let mut _event_count = 0u64;
         let mut last_stats_time = std::time::Instant::now();
+        let mut flush_ticker = tokio::time::interval(self.poll_interval());
+        flush_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-        while let Some(changed_path) = rx.recv().await {
-            // Record the event for smart processing
-            self.record_event(&changed_path, FileEventKind::Modified);
-
-            // Process ready events
-            let ready_events = self.get_ready_events();
-            for event in ready_events {
-                debug!(
-                    path = %event.path.display(),
-                    coalesced = event.coalesced_count,
-                    "Processing debounced event"
-                );
-
-                index_changed_path(&indexer, &event.path, &watched_roots, &mut branch_state).await;
-                _event_count += 1;
+        loop {
+            tokio::select! {
+                changed = rx.recv() => {
+                    let Some(changed_path) = changed else {
+                        break;
+                    };
+                    self.record_event(&changed_path, FileEventKind::Modified);
+                    _event_count += self
+                        .process_ready_events(&indexer, &watched_roots, &mut branch_state)
+                        .await;
+                }
+                _ = flush_ticker.tick() => {
+                    _event_count += self
+                        .process_ready_events(&indexer, &watched_roots, &mut branch_state)
+                        .await;
+                }
             }
 
-            // Periodically record rate and log stats
             if last_stats_time.elapsed().as_secs() >= 10 {
                 let stats = self.perf_stats();
-                if stats.events_processed > 0 || stats.events_dropped > 0 {
+                let debouncer_dropped = self.debouncer.lock().unwrap().dropped_count();
+                if stats.events_processed > 0
+                    || stats.events_dropped > 0
+                    || debouncer_dropped > 0
+                {
                     info!(
                         processed = stats.events_processed,
                         dropped = stats.events_dropped,
+                        debouncer_dropped,
                         queue = stats.queue_size,
                         in_backpressure = stats.in_backpressure,
                         "Smart watcher stats"
@@ -555,27 +583,31 @@ impl SmartWatchSession {
 
         Ok(())
     }
-}
 
-fn canonicalize_lossy(path: PathBuf) -> PathBuf {
-    path.canonicalize().unwrap_or(path)
-}
+    async fn process_ready_events(
+        &self,
+        indexer: &Indexer,
+        watched_roots: &[PathBuf],
+        branch_state: &mut HashMap<PathBuf, (String, String)>,
+    ) -> u64 {
+        let ready_events = self.get_ready_events();
+        let mut processed = 0u64;
+        for event in ready_events {
+            debug!(
+                path = %event.path.display(),
+                coalesced = event.coalesced_count,
+                "Processing debounced event"
+            );
 
-fn resolve_git_root(path: &Path) -> Option<PathBuf> {
-    let mut current = Some(path);
-    while let Some(dir) = current {
-        if dir.join(".git").exists() {
-            return Some(dir.to_path_buf());
+            index_changed_path(&indexer, &event.path, watched_roots, branch_state).await;
+            processed += 1;
         }
-        current = dir.parent();
+        processed
     }
-    None
 }
 
 fn resolve_repository_root(changed_path: &Path, watched_roots: &[PathBuf]) -> Option<PathBuf> {
-    let changed = changed_path
-        .canonicalize()
-        .unwrap_or_else(|_| changed_path.to_path_buf());
+    let changed = canonicalize_lossy(changed_path);
 
     let watched_root = watched_roots
         .iter()
@@ -585,8 +617,8 @@ fn resolve_repository_root(changed_path: &Path, watched_roots: &[PathBuf]) -> Op
 
     watched_root
         .as_deref()
-        .and_then(resolve_git_root)
-        .or_else(|| resolve_git_root(&changed))
+        .and_then(cortex_core::find_git_repository_root)
+        .or_else(|| cortex_core::find_git_repository_root(&changed))
 }
 
 async fn index_changed_path(
@@ -829,5 +861,26 @@ mod smart_tests {
 
         let paths = session.list();
         assert_eq!(paths.len(), 2);
+    }
+
+    #[test]
+    fn deleted_file_stays_under_canonicalized_watch_root() {
+        let dir = std::env::temp_dir().join("cortex_watch_resolve_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let watched_roots = vec![canonicalize_lossy(&dir)];
+        let deleted = dir.join("src").join("gone.rs");
+        std::fs::write(&deleted, "fn main() {}").unwrap();
+        std::fs::remove_file(&deleted).unwrap();
+
+        let changed = canonicalize_lossy(&deleted);
+        assert!(
+            watched_roots
+                .iter()
+                .any(|root| changed.starts_with(root)),
+            "deleted path {:?} should remain under watch root {:?}",
+            changed,
+            watched_roots
+        );
     }
 }

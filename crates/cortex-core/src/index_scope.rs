@@ -32,7 +32,7 @@ pub fn graph_repository_path_for_index(scan_path: &Path, override_path: Option<&
 /// When `path` does not exist, canonicalizes the longest existing ancestor and re-appends
 /// the missing suffix so comparisons stay consistent with [`normalize_root`] (e.g. `/var` vs
 /// `/private/var` on macOS).
-pub(crate) fn canonicalize_lossy(path: &Path) -> PathBuf {
+pub fn canonicalize_lossy(path: &Path) -> PathBuf {
     if let Ok(canon) = path.canonicalize() {
         return canon;
     }
