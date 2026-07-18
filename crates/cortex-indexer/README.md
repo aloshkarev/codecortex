@@ -7,8 +7,11 @@
 - File discovery and language routing
 - Symbol/relationship extraction via parser crate
 - Graph persistence through `cortex-graph`
+- **Scoped path freshness** — hash watermark checks for `include_paths` (may be `stale` when repo-wide graph is `fresh`)
 - Build-system detection for repository metadata
 - Indexing reports with counts and timing
+
+Repository paths are canonicalized via `graph_repository_path_for_index` before BranchIndex writes (MCP `resolve_repo_scope`).
 
 ## Recent updates
 

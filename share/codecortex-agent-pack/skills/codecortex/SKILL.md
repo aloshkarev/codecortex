@@ -32,7 +32,21 @@ Execution model:
 
 1. **Discover** — `resources/read` on `codecortex://guide/agent-workflows` (and `codecortex://guide/tool-routing` when routing is unclear). Use `recommend_tools` instead of loading the full catalog every turn. Use `get_tool_guidance` before an unfamiliar expensive tool.
 2. **Act** — call scoped tools with filters and `budget_tokens`; prefer context packs over ad-hoc full-file reads.
-3. **Verify** — `check_health` (`data.graph` connectivity), `index_status`, and response `freshness` / `source_policy` before high-confidence impact or safety claims.
+3. **Verify** — `check_health` → `index_status` (inspect `graph`, `vector`, `overall`) → tool use. Read response `freshness` / `source_policy` before high-confidence impact or safety claims.
+
+## Freshness semantics
+
+| Label | Meaning | Agent behavior |
+| --- | --- | --- |
+| `fresh` | Modality matches current hashes / branch | Normal answers |
+| `warming` | Jobs queued or processing | Warn; retry or poll `list_jobs` |
+| `stale` | Modality older than worktree / branch | No high-confidence impact claims |
+| `partial` | One modality fresh, other missing/stale/unknown | Use fresh modality; disclose limit (e.g. graph fresh + vector stale → `cortex vector-index`) |
+| `unknown` | Repo not registered or backend unavailable | Run health/index guidance — **not** “unverified because tool skipped check” |
+
+- `index_status` and `explain_index_freshness` expose graph / vector / overall.
+- Scoped `include_paths` use hash watermarks — scope may be `stale` while repo-wide graph is `fresh`.
+- `get_impact_graph` and similar tools refuse blast-radius narrative when not trustworthy.
 
 ## Index tier gate
 
@@ -111,7 +125,7 @@ For patch planning, branch review, and freshness repair, prefer [codecortex-work
 
 Read these on every context or analysis response before claiming impact:
 
-- `freshness` — if `stale`, `partial`, or `unknown`, avoid high-confidence impact claims; repair index first.
+- `freshness` — inspect modality when present. If `stale`, `partial`, `warming`, or `unknown`, avoid high-confidence impact claims; use `explain_index_freshness` for repair commands. `unknown` means repo not registered or backend unavailable.
 - `source_policy` — respect snippet exposure limits.
 - `budget_tokens` / estimated tokens — stay within budget; widen scope only deliberately.
 - `warnings` — surface to the user.

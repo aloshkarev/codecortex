@@ -10,12 +10,24 @@ Use **user-codecortex** MCP for repository intelligence (not backend/DB MCPs).
 ## Discover → Act → Verify
 
 1. **Discover** — `resources/read` → `codecortex://guide/agent-workflows`; `recommend_tools` when unsure.
-2. **Act** — scoped tools with `include_paths` / `budget_tokens`; `get_patch_context` before broad reads.
-3. **Verify** — `check_health`, `index_status`, response `freshness`.
+2. **Act** — scoped tools with `include_paths` / `budget_tokens`; `get_patch_context` before broad reads. Graph and vector indexes are separate modalities.
+3. **Verify** — `check_health` → `index_status` (`graph`, `vector`, `overall`) → tool use; read response `freshness`.
+
+## Freshness semantics
+
+| Label | Meaning |
+| --- | --- |
+| `fresh` | Modality matches current hashes / branch |
+| `warming` | Jobs queued or processing |
+| `stale` | Modality older than worktree / branch |
+| `partial` | One modality fresh, other missing/stale/unknown |
+| `unknown` | Repo not registered or backend unavailable — **not** “tool forgot to query” |
+
+Graph fresh + vector unknown/stale → overall `partial` + `cortex vector-index` repair. Scoped `include_paths` use hash watermarks (scope may be `stale` when repo-wide graph is `fresh`).
 
 ## MUST
 
-- Treat `freshness: stale`, `partial`, or `unknown` as a warning before high-confidence impact claims.
+- Treat `freshness: stale`, `partial`, `warming`, or `unknown` as a warning before high-confidence impact claims; impact tools refuse when not trustworthy.
 - Prefer metadata, signatures, skeletons, and bounded snippets over full files.
 - Use `recommend_tools` / `get_tool_guidance` instead of loading the full catalog every turn.
 

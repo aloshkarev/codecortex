@@ -18,8 +18,9 @@ alwaysApply: false
 
 ## MUST
 
-- Preflight: `check_health`, `index_status`.
-- Set `include_paths` / `exclude_paths` before expensive calls.
+- Preflight: `check_health` → `index_status` (`graph`, `vector`, `overall`).
+- Set `include_paths` / `exclude_paths` before expensive calls; scoped paths use hash watermarks.
+- Do not claim blast radius when `freshness` is `stale`, `partial`, `warming`, or `unknown` — `get_impact_graph` refuses when not trustworthy.
 - Cross-check once for high-impact conclusions.
 
 ## Delegate
