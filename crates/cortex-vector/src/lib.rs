@@ -199,6 +199,22 @@ pub async fn evict_stale_chunks_for_documents(
     Ok(evicted)
 }
 
+/// Remove all vector chunks for `paths` under `repository` (any revision).
+pub async fn evict_paths_from_store(
+    store: &dyn VectorStore,
+    repository: &str,
+    paths: &[String],
+    branch: Option<&str>,
+) -> Result<usize, VectorError> {
+    let mut evicted = 0usize;
+    for path in paths {
+        evicted += store
+            .evict_stale_chunks_for_path(repository, path, branch)
+            .await?;
+    }
+    Ok(evicted)
+}
+
 /// Metadata value types
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]

@@ -686,6 +686,27 @@ mod tests {
     }
 
     #[test]
+    fn cache_invalidates_when_watermark_includes_deletion() {
+        use cortex_indexer::{path_hash_watermark_with_deletions, TOMBSTONE_WATERMARK_HASH};
+
+        let cache = L1Cache::new();
+        let indexed = [("src/keep.rs", "hash1")];
+        let rev_before = format!(
+            "{}:fresh:unknown",
+            path_hash_watermark_with_deletions(indexed.iter().copied(), std::iter::empty())
+        );
+        let rev_after = format!(
+            "{}:fresh:unknown",
+            path_hash_watermark_with_deletions(
+                indexed.iter().copied(),
+                [("src/removed.rs", TOMBSTONE_WATERMARK_HASH)].map(|(p, _)| p),
+            )
+        );
+        cache.put("key1".to_string(), "v1".to_string(), rev_before);
+        assert!(cache.get::<String>("key1", &rev_after).is_none());
+    }
+
+    #[test]
     fn cache_invalidates_on_revision_change() {
         let cache = L1Cache::new();
         cache.put("key1".to_string(), "v1".to_string(), "wm1:fresh:unknown".to_string());

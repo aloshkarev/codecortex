@@ -5,7 +5,7 @@ use cortex_core::{
 use cortex_vector::{
     Embedder, FallbackEmbedder, HashEmbedder, HybridResult, HybridSearch, LanceStore,
     MetadataValue, OllamaEmbedder, OpenAIEmbedder, SearchType, StaticEmbedder, VectorDocument,
-    VectorMetadata, VectorStore,
+    VectorMetadata, VectorStore, evict_paths_from_store,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -222,6 +222,18 @@ impl VectorService {
             .delete_by_filter(filter)
             .await
             .map_err(|e| format!("vector delete repository failed: {e}"))
+    }
+
+    /// Evict all indexed chunks for the given file paths (delete/rename tombstone path).
+    pub async fn evict_paths(
+        &self,
+        repository: &str,
+        paths: &[String],
+        branch: Option<&str>,
+    ) -> Result<usize, String> {
+        evict_paths_from_store(self.store.as_ref(), repository, paths, branch)
+            .await
+            .map_err(|e| format!("vector evict paths failed: {e}"))
     }
 
     pub async fn index_file(
