@@ -1,5 +1,7 @@
 use crate::languages;
 use crate::parse_pool;
+#[cfg(not(feature = "full"))]
+use cortex_core::CortexError;
 use cortex_core::{CodeEdge, CodeNode, Language, Result};
 use std::path::Path;
 

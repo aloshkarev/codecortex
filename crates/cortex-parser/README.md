@@ -30,8 +30,8 @@ Depending on language grammar, extraction includes functions, methods, classes/s
 - Parsers now emit `qualified_name` for extracted entities to improve symbol disambiguation.
 - Language handlers for Rust, Python, TypeScript, Go, and Java augment edges with:
   - `MEMBER_OF`
-  - `TYPE_REFERENCE`
-  - `FIELD_ACCESS`
+  - `TYPE_REFERENCE` (same-file types resolve directly; cross-file uses `call_target:` placeholders)
+  - `FIELD_ACCESS` (same-file fields resolve directly; method-call sites are excluded)
 - These edges feed `goto`, `usages`, `quick_info`, and structural diff features in analyzer/CLI/MCP.
 
 ## Example
@@ -41,8 +41,9 @@ use cortex_parser::ParserRegistry;
 use std::path::Path;
 
 let registry = ParserRegistry::new();
-let parser = registry.parser_for_path(Path::new("src/main.rs"))?;
-let result = parser.parse("fn main() {}");
+let path = Path::new("src/main.rs");
+let parser = registry.parser_for_path(path)?;
+let result = parser.parse("fn main() {}", path);
 ```
 
 ## Test
