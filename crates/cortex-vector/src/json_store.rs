@@ -19,7 +19,8 @@
 //! - Persistence: Full file rewrite on each change
 
 use crate::{
-    MetadataValue, SearchResult, VectorDocument, VectorError, VectorMetadata, VectorStore,
+    mark_documents_fresh, evict_stale_chunks_for_documents, MetadataValue, SearchResult,
+    VectorDocument, VectorError, VectorMetadata, VectorStore,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -202,7 +203,7 @@ impl VectorStore for JsonStore {
         Ok(())
     }
 
-    async fn upsert_batch(&self, documents: Vec<VectorDocument>) -> Result<usize, VectorError> {
+    async fn upsert_batch(&self, mut documents: Vec<VectorDocument>) -> Result<usize, VectorError> {
         if documents.is_empty() {
             return Ok(0);
         }
@@ -219,6 +220,9 @@ impl VectorStore for JsonStore {
                 }
             })?;
         }
+
+        evict_stale_chunks_for_documents(self, &documents).await?;
+        mark_documents_fresh(&mut documents);
 
         let mut data = self.data.write().await;
 
@@ -623,6 +627,48 @@ mod tests {
             Some(&MetadataValue::String("search".to_string()))
         );
         assert_eq!(map.get("priority"), Some(&MetadataValue::Integer(3)));
+    }
+
+    #[tokio::test]
+    async fn test_store_evicts_stale_revision_chunks() {
+        let dir = TempDir::new().expect("Failed to create temp dir");
+        let store = JsonStore::open(dir.path())
+            .await
+            .expect("Failed to open store");
+
+        let embedding = vec![0.1; EMBEDDING_DIMENSION];
+        let mut metadata = HashMap::new();
+        metadata.insert(
+            "path".to_string(),
+            MetadataValue::String("src/main.rs".to_string()),
+        );
+        metadata.insert(
+            "repository".to_string(),
+            MetadataValue::String("/repo".to_string()),
+        );
+        metadata.insert(
+            "branch".to_string(),
+            MetadataValue::String("main".to_string()),
+        );
+
+        store
+            .upsert("rev-a", embedding.clone(), metadata.clone())
+            .await
+            .expect("Upsert failed");
+        assert_eq!(store.count().await.expect("Count failed"), 1);
+
+        store
+            .upsert("rev-b", embedding, metadata)
+            .await
+            .expect("Re-upsert failed");
+        assert_eq!(store.count().await.expect("Count failed"), 1);
+
+        let doc = store
+            .get("rev-b")
+            .await
+            .expect("Get failed")
+            .expect("Document should exist");
+        assert_eq!(doc.metadata.freshness_label(), Some("fresh"));
     }
 
     #[tokio::test]

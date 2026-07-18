@@ -4,6 +4,9 @@ use crate::{EMBEDDING_DIMENSION, MetadataValue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Metadata key for per-chunk freshness (`fresh`, `stale`, `partial`, `warming`, `unknown`).
+pub const FRESHNESS_METADATA_KEY: &str = "freshness";
+
 /// A document with its embedding and metadata
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VectorDocument {
@@ -44,6 +47,12 @@ impl VectorDocument {
             content,
             metadata,
         }
+    }
+
+    /// Mark this document as freshly indexed.
+    pub fn mark_fresh(mut self) -> Self {
+        self.metadata.mark_fresh();
+        self
     }
 
     /// Validate the document
@@ -225,6 +234,21 @@ impl VectorMetadata {
         self.extra.insert(key.into(), value);
         self
     }
+
+    /// Mark chunk freshness for hybrid ranking (`fresh` after successful index).
+    pub fn mark_fresh(&mut self) {
+        self.extra.insert(
+            FRESHNESS_METADATA_KEY.to_string(),
+            serde_json::Value::String("fresh".to_string()),
+        );
+    }
+
+    /// Freshness label stored in `extra`, if any.
+    pub fn freshness_label(&self) -> Option<&str> {
+        self.extra
+            .get(FRESHNESS_METADATA_KEY)
+            .and_then(|v| v.as_str())
+    }
 }
 
 #[cfg(test)]
@@ -268,6 +292,14 @@ mod tests {
         assert_eq!(metadata.branch, Some("main".to_string()));
         assert_eq!(metadata.line_number, Some(10));
         assert_eq!(metadata.doc_type, Some("code".to_string()));
+    }
+
+    #[test]
+    fn test_metadata_mark_fresh() {
+        let mut metadata = VectorMetadata::code_symbol("src/main.rs", "main", "function", "rust");
+        assert!(metadata.freshness_label().is_none());
+        metadata.mark_fresh();
+        assert_eq!(metadata.freshness_label(), Some("fresh"));
     }
 
     #[test]
