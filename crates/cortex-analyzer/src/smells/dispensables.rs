@@ -862,8 +862,8 @@ fn extract_function_calls(line: &str, lang: SourceLanguage) -> Vec<String> {
     let chars: Vec<char> = cleaned.chars().collect();
     let mut current_ident = String::new();
 
-    for i in 0..chars.len() {
-        let c = chars[i];
+    for c in &chars {
+        let c = *c;
 
         if c.is_alphanumeric() || c == '_' {
             current_ident.push(c);
