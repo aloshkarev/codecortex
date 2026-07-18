@@ -611,12 +611,11 @@ impl CortexHandler {
         branch: Option<String>,
     ) -> Result<(String, Option<String>), McpError> {
         if let Some(p) = repo_path.filter(|s| !s.is_empty()) {
-            let scope = cortex_core::graph_repository_path_for_index(Path::new(p), None);
+            let scope = resolve_repo_scope(Some(p));
             return Ok((scope, branch));
         }
         if let Ok((project_path, b)) = self.resolve_project_context() {
-            let scope =
-                cortex_core::graph_repository_path_for_index(Path::new(&project_path), None);
+            let scope = resolve_repo_scope(Some(&project_path));
             return Ok((scope, b.or(branch)));
         }
         if let Some(file) = from_file.filter(|f| !f.is_empty()) {
@@ -625,12 +624,11 @@ impl CortexHandler {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(file_path);
-            let scope = cortex_core::graph_repository_path_for_index(base, None);
+            let base_str = base.to_string_lossy().into_owned();
+            let scope = resolve_repo_scope(Some(&base_str));
             return Ok((scope, branch));
         }
-        let cwd = default_repo_path();
-        let scope = cortex_core::graph_repository_path_for_index(Path::new(&cwd), None);
-        Ok((scope, branch))
+        Ok((resolve_repo_scope(None), branch))
     }
 
     pub(crate) async fn build_symbol_resolver(
@@ -641,7 +639,7 @@ impl CortexHandler {
         let graph = self.graph_client().await?;
         let scan = repo_path
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(default_repo_path()));
+            .unwrap_or_else(|| PathBuf::from(resolve_repo_scope(None)));
         let scope = normalize_repo_scope(scan.as_path());
         Ok(SymbolResolver::new(graph, scope, branch))
     }
@@ -667,9 +665,9 @@ impl CortexHandler {
 
     fn graph_scope_from_filters(include_paths: Option<&[String]>) -> Option<String> {
         include_paths.and_then(|paths| {
-            paths.first().map(|p| {
-                cortex_core::graph_repository_path_for_index(std::path::Path::new(p), None)
-            })
+            paths
+                .first()
+                .map(|p| resolve_repo_scope(Some(p.as_str())))
         })
     }
 
@@ -1049,7 +1047,7 @@ impl CortexHandler {
         Parameters(req): Parameters<FindClonesReq>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let limit = req.limit.unwrap_or(100).clamp(1, 1000);
         let min_jaccard = req.min_jaccard.unwrap_or(0.85).clamp(0.5, 1.0);
         let client = self.graph_client().await?;
@@ -1495,7 +1493,7 @@ impl CortexHandler {
                 ));
             }
         };
-        let repository = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repository = resolve_repo_scope(req.repo_path.as_deref());
         let (branch, revision) =
             resolve_vector_index_git_context(&file, req.branch.clone(), req.revision.clone());
         let result = service
@@ -1969,7 +1967,7 @@ impl CortexHandler {
                 None,
             ));
         }
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let client = self.graph_client().await?;
         let query = format!(
             "MATCH (n) WHERE n.name CONTAINS '{}' AND n.path STARTS WITH '{}' \
@@ -2496,7 +2494,7 @@ impl CortexHandler {
         Parameters(req): Parameters<IndexStatusReq>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        let repo_path = req.repo_path.unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let client = self.graph_client().await?;
         let branch_records = get_branch_indexes(&client, &repo_path)
             .await
@@ -2575,7 +2573,7 @@ impl CortexHandler {
         } else {
             req.max_depth.unwrap_or(12).clamp(1, 20)
         };
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let resolver = self.build_symbol_resolver(Some(&repo_path), None).await?;
         let graph_scope = resolver.repo_scope().to_string();
         let from_hits = resolver
@@ -2803,7 +2801,7 @@ impl CortexHandler {
         };
         let include_jobs = req.include_jobs.unwrap_or(true);
         let include_watcher = req.include_watcher.unwrap_or(true);
-        let path = req.repo_path.unwrap_or_else(default_repo_path);
+        let path = resolve_repo_scope(req.repo_path.as_deref());
         let client = self.graph_client().await?;
         let health = true;
         let stats = Analyzer::new(client.clone())
@@ -2885,7 +2883,7 @@ impl CortexHandler {
                 None,
             ));
         }
-        let repo = req.repo_path.unwrap_or_else(default_repo_path);
+        let repo = resolve_repo_scope(req.repo_path.as_deref());
         let repo_path = PathBuf::from(&repo);
         let detect_agents = req.detect_agents.unwrap_or(true);
         let generate_configs = req.generate_configs.unwrap_or(true);
@@ -3784,7 +3782,7 @@ Impact: get_impact_graph on {tops}.
             return self.cortex_a2a_spawn_session(Parameters(spawn_req)).await;
         }
 
-        let repo = req
+        let repo_raw = req
             .repo_path
             .clone()
             .or_else(|| {
@@ -3792,7 +3790,8 @@ Impact: get_impact_graph on {tops}.
                     .get_current_project()
                     .map(|p| p.path.display().to_string())
             })
-            .unwrap_or_else(default_repo_path);
+            .unwrap_or_else(|| ".".to_string());
+        let repo = resolve_repo_scope(Some(&repo_raw));
         let repo_path = PathBuf::from(&repo);
         let task = req
             .task
@@ -4368,7 +4367,7 @@ agents = [{}]
         Parameters(req): Parameters<ProjectProfileReq>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        let repo = req.repo_path.unwrap_or_else(default_repo_path);
+        let repo = resolve_repo_scope(req.repo_path.as_deref());
         // Freshness pre-gate (metadata only)
         let freshness = self.repo_freshness_label(&repo).await;
         let profile = Analyzer::new(self.graph_client().await?)
@@ -4450,7 +4449,7 @@ agents = [{}]
             ));
         }
 
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let resolver = self.build_symbol_resolver(Some(&repo_path), None).await?;
         let include_related = req.include_related.unwrap_or(false);
 
@@ -4677,7 +4676,7 @@ agents = [{}]
         }
 
         let client = self.graph_client().await?;
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let max_results = req.max_results.unwrap_or(20).min(100);
         let include_integration = req.include_integration.unwrap_or(true);
 
@@ -4863,7 +4862,7 @@ agents = [{}]
             ));
         }
 
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let _tool = req.tool.as_deref().unwrap_or("find");
 
         let intent = detect_intent(query);
@@ -5002,8 +5001,8 @@ agents = [{}]
         }
 
         let client = self.graph_client().await?;
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
-        let graph_scope = cortex_core::graph_repository_path_for_index(Path::new(&repo_path), None);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
+        let graph_scope = repo_path.clone();
         let detailed = req.detailed.unwrap_or(false);
         let filters = build_analyze_filters(
             req.include_paths.clone(),
@@ -5340,7 +5339,7 @@ agents = [{}]
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         let check_type = req.check.clone().unwrap_or_else(|| "all".to_string());
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
 
         let mut issues = Vec::new();
         let mut suggested_actions = Vec::new();
@@ -5529,7 +5528,7 @@ agents = [{}]
         }
 
         let client = self.graph_client().await?;
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let min_confidence = req.min_confidence.unwrap_or(0.5);
         let max_results = req.max_results.unwrap_or(50).min(200);
         let filters = build_analyze_filters(
@@ -7135,11 +7134,7 @@ fn escape_cypher(input: &str) -> String {
     input.replace('\'', "\\'")
 }
 
-pub(crate) fn default_repo_path() -> String {
-    std::env::current_dir()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| ".".to_string())
-}
+pub(crate) use crate::repo_scope::{default_repo_path, resolve_repo_scope};
 
 fn shell_quote(value: &str) -> String {
     if value
@@ -7741,9 +7736,17 @@ mod tests {
     }
 
     #[test]
-    fn default_repo_path_returns_current_dir() {
+    fn default_repo_path_returns_canonical_absolute() {
         let path = super::default_repo_path();
         assert!(!path.is_empty());
+        assert!(std::path::Path::new(&path).is_absolute());
+        assert_eq!(
+            path,
+            cortex_core::graph_repository_path_for_index(
+                &std::env::current_dir().expect("cwd"),
+                None
+            )
+        );
     }
 
     #[test]

@@ -113,6 +113,7 @@ mod metrics;
 mod network_server;
 mod project_tools;
 pub mod quality;
+mod repo_scope;
 mod requests;
 mod rerank;
 mod response_buffer;

@@ -7,7 +7,7 @@ use crate::contracts::{
     EnvelopeBuilder, WARNING_EMBEDDER_TIMEOUT, WARNING_FALLBACK_TO_LEXICAL,
     WARNING_VECTOR_STORE_UNAVAILABLE,
 };
-use crate::handler::{cosine_similarity, default_repo_path, now_millis, simple_lexical_score};
+use crate::handler::{cosine_similarity, now_millis, resolve_repo_scope, simple_lexical_score};
 use crate::memory::{Classification, MemoryStore, Observation, Severity as MemorySeverity};
 use crate::requests::{SaveObservationReq, SearchMemoryReq, SessionContextReq};
 use rmcp::ErrorData as McpError;
@@ -127,7 +127,7 @@ pub(crate) async fn save_observation(
             None,
         ));
     }
-    let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+    let repo_path = resolve_repo_scope(req.repo_path.as_deref());
     if req.text.trim().is_empty() {
         return Ok(EnvelopeBuilder::new(started).error(
             "INVALID_ARGUMENT",
@@ -236,7 +236,7 @@ pub(crate) async fn get_session_context(
             None,
         ));
     }
-    let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+    let repo_path = resolve_repo_scope(req.repo_path.as_deref());
     let store = h.memory_store().await?;
     let include_previous = req.include_previous.unwrap_or(3);
     let max_items = req.max_items.unwrap_or(100).min(200);
@@ -275,7 +275,7 @@ pub(crate) async fn search_memory(
             None,
         ));
     }
-    let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+    let repo_path = resolve_repo_scope(req.repo_path.as_deref());
     if req.query.trim().is_empty() {
         return Ok(EnvelopeBuilder::new(started).error(
             "INVALID_ARGUMENT",
