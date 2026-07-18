@@ -1,5 +1,6 @@
 //! Path-scoped index freshness from branch metadata and per-file hash watermarks.
 
+use super::index_jobs::apply_warming_graph_label;
 use cortex_core::IndexFreshness;
 use cortex_graph::{GraphClient, get_branch_indexes, schema::BranchIndexRecord};
 use cortex_indexer::{ScopedPathFreshness, check_scoped_path_freshness, open_hash_cache};
@@ -206,6 +207,32 @@ pub fn modality_freshness_snapshot(
         overall,
         warnings,
     }
+}
+
+/// Warning appended when jobs are active but overall freshness is worse than `warming`.
+pub const INDEX_JOBS_WARMING_WARNING: &str =
+    "Index jobs are queued or processing; freshness may change when jobs complete.";
+
+/// Build modality snapshot with job-aware warming that never masks `stale` or `partial`.
+///
+/// Graph modality may show `warming` when the base graph is `fresh` and jobs are active.
+/// Overall uses the combine rule on base labels, then elevates only `fresh` → `warming`.
+pub fn modality_freshness_snapshot_with_jobs(
+    base_graph_label: &str,
+    vector_label: &str,
+    repo_path: &str,
+    jobs_active: bool,
+) -> ModalityFreshnessSnapshot {
+    let mut snapshot = modality_freshness_snapshot(base_graph_label, vector_label, repo_path);
+    snapshot.graph = apply_warming_graph_label(base_graph_label, jobs_active);
+    if jobs_active {
+        if snapshot.overall == "fresh" {
+            snapshot.overall = "warming".to_string();
+        } else {
+            snapshot.warnings.push(INDEX_JOBS_WARMING_WARNING.to_string());
+        }
+    }
+    snapshot
 }
 
 /// Human-readable meaning for a freshness label (DEVPLAN-aligned).
@@ -473,6 +500,40 @@ mod tests {
         assert_eq!(snapshot.graph, "warming");
         assert_eq!(snapshot.overall, "warming");
         assert!(snapshot.warnings.is_empty());
+    }
+
+    #[test]
+    fn jobs_elevate_fresh_graph_and_overall_to_warming() {
+        let snapshot = modality_freshness_snapshot_with_jobs("fresh", "fresh", "/repo", true);
+        assert_eq!(snapshot.graph, "warming");
+        assert_eq!(snapshot.overall, "warming");
+        assert!(snapshot.warnings.is_empty());
+    }
+
+    #[test]
+    fn jobs_do_not_mask_stale_graph_or_overall() {
+        let snapshot = modality_freshness_snapshot_with_jobs("stale", "fresh", "/repo", true);
+        assert_eq!(snapshot.graph, "stale");
+        assert_eq!(snapshot.overall, "partial");
+        assert!(snapshot
+            .warnings
+            .iter()
+            .any(|w| w.contains("queued or processing")));
+    }
+
+    #[test]
+    fn jobs_do_not_mask_partial_overall_when_vector_missing() {
+        let snapshot = modality_freshness_snapshot_with_jobs("fresh", "unknown", "/repo", true);
+        assert_eq!(snapshot.graph, "warming");
+        assert_eq!(snapshot.overall, "partial");
+        assert!(snapshot
+            .warnings
+            .iter()
+            .any(|w| w.contains("cortex vector-index")));
+        assert!(snapshot
+            .warnings
+            .iter()
+            .any(|w| w.contains("queued or processing")));
     }
 
     #[test]

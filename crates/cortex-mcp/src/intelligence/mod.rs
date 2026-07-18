@@ -17,8 +17,9 @@ pub use filters::{ScopeFilters, path_matches_scope};
 pub use freshness::{
     FreshnessModality, ModalityFreshnessSnapshot, ModalityRepairCommands,
     combine_graph_vector_labels, envelope_freshness_from_record, flattened_repair_commands,
-    freshness_meaning, modality_freshness_snapshot, overall_meaning, path_freshness,
-    repair_commands_for_modalities, repo_envelope_freshness,
+    freshness_meaning, modality_freshness_snapshot, modality_freshness_snapshot_with_jobs,
+    overall_meaning, path_freshness, repair_commands_for_modalities, repo_envelope_freshness,
+    INDEX_JOBS_WARMING_WARNING,
 };
 pub use index_jobs::{
     IndexJobSummary, active_daemon_jobs_for_repo, apply_warming_graph_label,

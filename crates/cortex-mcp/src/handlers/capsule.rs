@@ -4,12 +4,12 @@
 use crate::cache::L1Cache;
 use crate::capsule::{ContextCapsuleBuilder, GraphSearchResult};
 use crate::contracts::{
-    EnvelopeBuilder, FreshnessState, OmittedItem, ResponseScope, SourcePolicy, TokenBudget,
+    EnvelopeBuilder, OmittedItem, ResponseScope, SourcePolicy, TokenBudget,
     WARNING_FALLBACK_TO_LEXICAL, WARNING_VECTOR_STORE_UNAVAILABLE,
 };
 use crate::handler::{
-    capsule_cache_hash, detect_intent, mcp_scaled_budget, redact_secrets, resolve_repo_scope,
-    simple_lexical_score, warning_with_reason,
+    capsule_cache_hash, detect_intent, label_from_freshness_state, mcp_scaled_budget, redact_secrets,
+    resolve_repo_scope, simple_lexical_score, warning_with_reason,
 };
 use crate::metrics::global_metrics;
 use crate::requests::ContextCapsuleReq;
@@ -74,7 +74,11 @@ pub(crate) async fn get_context_capsule(
                 &filters,
             ),
         );
-        if let (Some(cached), _) = cache.get::<Value>(&key, &cache_revision) {
+        if let (Some(mut cached), _) = cache.get::<Value>(&key, &cache_revision) {
+            let (freshness, mut freshness_warnings) = h
+                .refresh_cached_envelope_freshness(&repo_scope, &filters, &mut cached)
+                .await;
+            warnings.append(&mut freshness_warnings);
             let baseline_sample: String = cached
                 .get("capsule_items")
                 .and_then(Value::as_array)
@@ -92,7 +96,10 @@ pub(crate) async fn get_context_capsule(
             if req.if_none_match.as_deref() == Some(etag.as_str()) {
                 return Ok(crate::savings::finish_not_modified_response(
                     h.savings_enabled(),
-                    EnvelopeBuilder::new(started).audit_tool("get_context_capsule"),
+                    EnvelopeBuilder::new(started)
+                        .audit_tool("get_context_capsule")
+                        .freshness(freshness)
+                        .warnings(warnings.clone()),
                     &etag,
                     "get_context_capsule",
                     Some(&repo_scope),
@@ -103,7 +110,9 @@ pub(crate) async fn get_context_capsule(
             return Ok(h.finish_counted_tool(
                 EnvelopeBuilder::new(started)
                     .audit_tool("get_context_capsule")
-                    .etag(&etag),
+                    .etag(&etag)
+                    .freshness(freshness)
+                    .warnings(warnings.clone()),
                 cached,
                 "get_context_capsule",
                 Some(&repo_scope),
@@ -358,13 +367,7 @@ pub(crate) async fn get_context_capsule(
         .agent_envelope_freshness(&repo_scope, &filters)
         .await;
     warnings.append(&mut freshness_warnings);
-    let freshness_label = match freshness {
-        FreshnessState::Fresh => "fresh",
-        FreshnessState::Warming => "warming",
-        FreshnessState::Stale => "stale",
-        FreshnessState::Partial => "partial",
-        FreshnessState::Unknown => "unknown",
-    };
+    let freshness_label = label_from_freshness_state(&freshness);
     let payload = json!({
         "intent_detected": capsule_result.intent_detected,
         "capsule_items": capsule_items,
