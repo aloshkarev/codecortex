@@ -54,7 +54,7 @@ pub(crate) async fn get_context_capsule(
         .unwrap_or_else(|| detect_intent(req.query.as_str()).to_string());
     let filters = req.path_filter.clone().unwrap_or_default();
     let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
-    let cache_revision = repo_scope.clone();
+    let cache_revision = h.repo_cache_revision(&repo_scope).await;
 
     let mut items = Vec::<Value>::new();
     let mut token_estimate = 0usize;

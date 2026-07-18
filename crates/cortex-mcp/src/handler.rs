@@ -584,6 +584,19 @@ impl CortexHandler {
         }
     }
 
+    /// Branch-index cache revision (watermark + graph/vector freshness labels).
+    pub(crate) async fn repo_cache_revision(&self, repo_path: &str) -> String {
+        match self.graph_client().await {
+            Ok(client) => {
+                let records = get_branch_indexes(&client, repo_path)
+                    .await
+                    .unwrap_or_default();
+                crate::cache::cache_revision_from_record(records.first())
+            }
+            Err(_) => "unknown".to_string(),
+        }
+    }
+
     async fn diagnose_issues_summary(&self, repo_path: &str) -> Vec<Value> {
         let mut issues = Vec::new();
         match self.graph_client().await {
@@ -942,11 +955,12 @@ impl CortexHandler {
         Parameters(req): Parameters<FindCodeReq>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        let (repo_path, _) = self.resolve_project_context()?;
-        let cache_revision = repo_path.clone();
+        let (project_path, _) = self.resolve_project_context()?;
+        let repo_scope = resolve_repo_scope(Some(&project_path));
+        let cache_revision = self.repo_cache_revision(&repo_scope).await;
         if self.tool_enabled("cache", true) {
             let cache = self.tool_cache().await;
-            let key = L1Cache::make_key("find_code", &repo_path, &tool_params_hash(&req));
+            let key = L1Cache::make_key("find_code", &repo_scope, &tool_params_hash(&req));
             if let (Some(cached), _) = cache.get::<String>(&key, &cache_revision) {
                 return Ok(CallToolResult::success(vec![Content::text(cached)]));
             }
@@ -963,7 +977,7 @@ impl CortexHandler {
                 return Ok(EnvelopeBuilder::new(started).error(
                     "GRAPH_UNREACHABLE",
                     "Graph database unreachable. Run check_health / index_status and ensure FalkorDB is running, then add_code_to_graph.",
-                    Some(json!({"suggestion": "check_health", "repo_path": repo_path})),
+                    Some(json!({"suggestion": "check_health", "repo_path": repo_scope})),
                 ));
             }
         };
@@ -978,7 +992,7 @@ impl CortexHandler {
             .unwrap_or_default();
         if self.tool_enabled("cache", true) {
             let cache = self.tool_cache().await;
-            let key = L1Cache::make_key("find_code", &repo_path, &tool_params_hash(&req));
+            let key = L1Cache::make_key("find_code", &repo_scope, &tool_params_hash(&req));
             cache.put(&key, body.clone(), cache_revision);
         }
         Ok(result)
@@ -1009,19 +1023,27 @@ impl CortexHandler {
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let mut warnings = Vec::new();
-        if self.config.a2a.enabled {
-            let max_rows = self.config.a2a.host_guard.max_cypher_rows;
-            let (trimmed, truncated) = crate::host_guard::truncate_cypher_rows(rows, max_rows);
-            rows = trimmed;
-            if truncated {
-                warnings.push(format!(
-                    "cypher results truncated to {max_rows} rows ([a2a.host_guard].max_cypher_rows); prefer typed graph tools for large traversals"
-                ));
-            }
+        let max_rows = if self.config.a2a.enabled {
+            self.config.a2a.host_guard.max_cypher_rows
+        } else {
+            crate::host_guard::DEFAULT_EXPENSIVE_ROW_LIMIT
+        };
+        let max_rows = max_rows.max(1);
+        let (trimmed, truncated) = crate::host_guard::truncate_cypher_rows(rows, max_rows);
+        rows = trimmed;
+        if truncated {
+            warnings.push(format!(
+                "cypher results truncated to {max_rows} rows; prefer typed graph tools for large traversals"
+            ));
         }
-        let mut b = EnvelopeBuilder::new(started);
+        let mut b = EnvelopeBuilder::new(started)
+            .audit_tool("execute_cypher_query")
+            .cost_class("expensive");
         for w in warnings {
             b = b.warning(w);
+        }
+        if truncated {
+            b = b.partial(true);
         }
         Ok(b.success(serde_json::to_value(rows).unwrap_or_default()))
     }
@@ -1051,7 +1073,9 @@ impl CortexHandler {
         if truncated {
             warnings.push(format!("truncated_to_{limit}"));
         }
-        let mut b = EnvelopeBuilder::new(started);
+        let mut b = EnvelopeBuilder::new(started)
+            .audit_tool("find_dead_code")
+            .cost_class("expensive");
         if truncated {
             b = b.partial(true);
         }
@@ -1131,7 +1155,9 @@ impl CortexHandler {
                 "no_similar_to_edges: enable clone_detection_enabled and re-index".to_string(),
             );
         }
-        let mut b = EnvelopeBuilder::new(started);
+        let mut b = EnvelopeBuilder::new(started)
+            .audit_tool("find_clones")
+            .cost_class("expensive");
         for w in warnings {
             b = b.warning(w);
         }
@@ -1153,11 +1179,20 @@ impl CortexHandler {
         let started = Instant::now();
         let graph = self.graph_client().await?;
         let analyzer = CrossProjectAnalyzer::new(graph);
-        let results = analyzer
+        let mut results = analyzer
             .find_similar_symbols(None, req.min_repos.unwrap_or(2))
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(EnvelopeBuilder::new(started).success(json!({ "results": results })))
+        let limit = crate::host_guard::expensive_row_limit(req.limit, 1000);
+        let truncated = results.len() > limit;
+        results.truncate(limit);
+        let mut b = EnvelopeBuilder::new(started)
+            .audit_tool("find_similar_across_projects")
+            .cost_class("expensive");
+        if truncated {
+            b = b.partial(true).warning(format!("truncated_to_{limit}"));
+        }
+        Ok(b.success(json!({ "results": results, "limit": limit })))
     }
 
     #[tool(
@@ -1179,7 +1214,10 @@ impl CortexHandler {
             .find_shared_dependencies(repos)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(EnvelopeBuilder::new(started).success(json!({ "results": results })))
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("find_shared_dependencies")
+            .cost_class("expensive")
+            .success(json!({ "results": results })))
     }
 
     #[tool(
@@ -1196,7 +1234,10 @@ impl CortexHandler {
             .compare_api_surface(&req.repo_a, &req.repo_b)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(EnvelopeBuilder::new(started).success(json!(result)))
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("compare_api_surface")
+            .cost_class("expensive")
+            .success(json!(result)))
     }
 
     #[tool(
@@ -1334,7 +1375,10 @@ impl CortexHandler {
             .branch_structural_diff(&req.source_branch, &req.target_branch)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(EnvelopeBuilder::new(started).success(json!(result)))
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("branch_structural_diff")
+            .cost_class("expensive")
+            .success(json!(result)))
     }
 
     #[tool(
@@ -1407,7 +1451,10 @@ impl CortexHandler {
             .complexity_with_filters(req.top_n.unwrap_or(20) as usize, Some(&filters))
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(EnvelopeBuilder::new(started).success(json!({ "results": rows })))
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("calculate_cyclomatic_complexity")
+            .cost_class("expensive")
+            .success(json!({ "results": rows })))
     }
 
     #[tool(
