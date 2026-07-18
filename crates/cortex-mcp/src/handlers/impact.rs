@@ -38,11 +38,26 @@ pub(crate) async fn get_impact_graph(
     }
     let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
     let cache_revision = h.repo_cache_revision(&repo_scope).await;
+    let include_paths = vec![repo_scope.clone()];
     if h.tool_enabled("cache", true) {
         let cache = h.tool_cache().await;
         let key = L1Cache::make_key("get_impact_graph", &repo_scope, &tool_params_hash(&req));
-        if let (Some(cached), _) = cache.get::<Value>(&key, &cache_revision) {
-            return Ok(EnvelopeBuilder::new(started).success(cached));
+        if let (Some(mut cached), _) = cache.get::<Value>(&key, &cache_revision) {
+            // Re-apply stale guard on cache hits (revision may lag worktree edits).
+            let client = h.graph_client().await?;
+            let (freshness_label, mut warnings) =
+                repo_envelope_freshness(&client, &repo_scope, &include_paths)
+                    .await
+                    .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+            let guard =
+                apply_high_confidence_freshness_guard(&freshness_label, "get_impact_graph");
+            intelligence::annotate_impact_payload(&mut cached, &guard);
+            warnings.extend(guard.warnings.iter().cloned());
+            let builder = EnvelopeBuilder::new(started)
+                .freshness(parse_freshness_label(&freshness_label))
+                .partial(guard.partial)
+                .warnings(warnings);
+            return Ok(builder.success(cached));
         }
     }
     let depth = req.depth.unwrap_or(4).clamp(1, 8) as usize;
@@ -59,7 +74,6 @@ pub(crate) async fn get_impact_graph(
             .clone()
             .unwrap_or_else(|| "auto".to_string()),
     };
-    let include_paths = vec![repo_scope.clone()];
     let pack = intelligence::build_impact_pack(
         &client,
         &analyzer,
