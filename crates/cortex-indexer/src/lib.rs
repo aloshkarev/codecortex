@@ -113,6 +113,7 @@ mod indexer;
 pub mod parallel;
 pub mod reach;
 pub mod report_analysis;
+pub mod scoped_freshness;
 pub mod skeleton;
 
 pub use build_detector::{
@@ -130,6 +131,9 @@ pub use indexer::{
     EdgeSpillRelTypeTiming, IndexConfig, IndexPhase, IndexProgress, IndexReport, Indexer,
     collect_discoverable_source_files, default_indexer_parse_batch_size,
     default_indexer_parse_threads, hash_cache_held_in_process,
+};
+pub use scoped_freshness::{
+    ScopedPathFreshness, check_scoped_path_freshness, open_hash_cache,
 };
 pub use parallel::{AdaptiveBatcher, ParallelConfig, ParallelStats};
 pub use reach::{

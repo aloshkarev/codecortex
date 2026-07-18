@@ -127,7 +127,7 @@ fn open_hash_cache_with_retry(path: &Path) -> std::result::Result<sled::Db, sled
     Err(last_err.expect("hash cache retry loop ended without capturing last error"))
 }
 
-fn acquire_shared_hash_cache(path: PathBuf) -> Result<Arc<sled::Db>> {
+pub(crate) fn acquire_shared_hash_cache(path: PathBuf) -> Result<Arc<sled::Db>> {
     let canon = canonical_hash_cache_path(&path)?;
     if let Some(parent) = canon.parent() {
         std::fs::create_dir_all(parent)
