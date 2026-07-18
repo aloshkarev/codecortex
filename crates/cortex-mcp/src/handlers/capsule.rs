@@ -8,8 +8,8 @@ use crate::contracts::{
     WARNING_FALLBACK_TO_LEXICAL, WARNING_VECTOR_STORE_UNAVAILABLE,
 };
 use crate::handler::{
-    capsule_cache_hash, detect_intent, mcp_scaled_budget, redact_secrets, simple_lexical_score,
-    warning_with_reason,
+    capsule_cache_hash, detect_intent, mcp_scaled_budget, redact_secrets, resolve_repo_scope,
+    simple_lexical_score, warning_with_reason,
 };
 use crate::metrics::global_metrics;
 use crate::requests::ContextCapsuleReq;
@@ -53,7 +53,7 @@ pub(crate) async fn get_context_capsule(
         .clone()
         .unwrap_or_else(|| detect_intent(req.query.as_str()).to_string());
     let filters = req.path_filter.clone().unwrap_or_default();
-    let repo_scope = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
+    let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
     let cache_revision = repo_scope.clone();
 
     let mut items = Vec::<Value>::new();
@@ -456,11 +456,12 @@ pub(crate) async fn get_patch_context(
             None,
         ));
     }
-    let repo_scope = req
-        .include_paths
-        .as_ref()
-        .and_then(|v| v.first().cloned())
-        .unwrap_or_else(|| ".".to_string());
+    let repo_scope = resolve_repo_scope(
+        req.include_paths
+            .as_ref()
+            .and_then(|v| v.first())
+            .map(String::as_str),
+    );
     let client = match h.graph_client().await {
         Ok(c) => c,
         Err(_) => {
@@ -509,7 +510,7 @@ pub(crate) async fn get_delta_context(
             ));
         }
     };
-    let repo = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
+    let repo = resolve_repo_scope(req.repo_path.as_deref());
     let source = req.source_branch.clone().unwrap_or_else(|| "HEAD".to_string());
     let target = req.target_branch.clone().unwrap_or_else(|| "main".to_string());
     let delta = crate::intelligence::compute_delta_context(

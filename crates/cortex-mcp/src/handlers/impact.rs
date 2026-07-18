@@ -3,7 +3,7 @@
 
 use crate::cache::L1Cache;
 use crate::contracts::EnvelopeBuilder;
-use crate::handler::tool_params_hash;
+use crate::handler::{resolve_repo_scope, tool_params_hash};
 use crate::intelligence::{self, ImpactGraphParams};
 use crate::requests::ImpactGraphReq;
 use cortex_analyzer::Analyzer;
@@ -32,7 +32,7 @@ pub(crate) async fn get_impact_graph(
             None,
         ));
     }
-    let repo_scope = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
+    let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
     let cache_revision = repo_scope.clone();
     if h.tool_enabled("cache", true) {
         let cache = h.tool_cache().await;
