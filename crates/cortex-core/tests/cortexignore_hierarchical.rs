@@ -3,7 +3,7 @@
 use cortex_core::{CortexIgnoreOptions, CortexIgnoreWalker, ensure_cortexignore_template};
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tempfile::TempDir;
 
 struct FixtureCase {
@@ -26,19 +26,19 @@ fn write_layout(root: &Path, layout: &[(&str, &str)]) {
     }
 }
 
-fn canon(root: &Path, rel: &str) -> PathBuf {
-    root.join(rel)
-        .canonicalize()
-        .unwrap_or_else(|_| root.join(rel))
-}
-
-fn assert_parity(walker: &CortexIgnoreWalker, root: &Path, rel: &str, expect_ignored: bool) {
+fn assert_parity(
+    case_name: &str,
+    walker: &CortexIgnoreWalker,
+    root: &Path,
+    rel: &str,
+    expect_ignored: bool,
+) {
     let path = root.join(rel);
     let ignored = walker.is_ignored(&path);
     assert_eq!(
         ignored,
         expect_ignored,
-        "is_ignored mismatch for {rel} in {}",
+        "is_ignored mismatch for {rel} in case {case_name} ({})",
         root.display()
     );
 
@@ -54,7 +54,7 @@ fn assert_parity(walker: &CortexIgnoreWalker, root: &Path, rel: &str, expect_ign
         assert_eq!(
             !ignored,
             set.contains(&cpath),
-            "collect/is_ignored parity for {rel}"
+            "collect/is_ignored parity for {rel} in case {case_name}"
         );
     }
 }
@@ -97,7 +97,7 @@ fn run_case(case: &FixtureCase) {
     });
 
     for (rel, expect_ignored) in case.checks {
-        assert_parity(&walker, &scan_root, rel, *expect_ignored);
+        assert_parity(case.name, &walker, &scan_root, rel, *expect_ignored);
     }
 }
 
@@ -333,8 +333,14 @@ fn hierarchical_oracle_generated_batch() {
             policy_excludes: vec![],
             count_ignored_skips: false,
         });
-        assert_parity(&walker, root, "keep.rs", false);
-        assert_parity(&walker, root, &format!("{dir}/file.rs"), true);
+        assert_parity("generated_batch", &walker, root, "keep.rs", false);
+        assert_parity(
+            "generated_batch",
+            &walker,
+            root,
+            &format!("{dir}/file.rs"),
+            true,
+        );
     }
 }
 
