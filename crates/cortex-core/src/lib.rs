@@ -119,7 +119,8 @@ pub use ignore::{
 };
 #[cfg(feature = "full")]
 pub use index_scope::{
-    canonical_display_path, find_git_repository_root, graph_repository_path_for_index,
+    canonical_display_path, canonicalize_lossy, find_git_repository_root,
+    graph_repository_path_for_index,
 };
 pub use language::Language;
 #[cfg(feature = "full")]

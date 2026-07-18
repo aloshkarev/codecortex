@@ -188,4 +188,18 @@ Run tests with:
 cargo test -p cortex-watcher -- --test-threads=1
 ```
 
-Current test count: **85 tests**
+Current test count: **104 tests**
+
+## Path keys and graph scope
+
+Daemon watches, index jobs, and branch health use `cortex_core::canonical_display_path` (same key as FalkorDB `repository_path` / `graph_repository_path_for_index`). Registry lookups normalize via `canonicalize_lossy` so `/var` vs `/private/var` aliases resolve consistently on macOS.
+
+## Drop visibility
+
+- **Backpressure / rate limit** — counted in `PerfStats.events_dropped`; filter rejects logged at `debug`.
+- **Smart debouncer** — rate-limit and queue-trim drops tracked via `SmartDebouncer::dropped_count()`.
+- **Notify channel** — full mpsc channel logs a `warn` instead of silently discarding events.
+
+## Smart watch flush
+
+`SmartWatchSession::run` polls `get_ready_events` on an adaptive interval so debounced events flush after idle periods (not only when the next FS event arrives).
