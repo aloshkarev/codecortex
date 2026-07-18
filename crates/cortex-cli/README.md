@@ -38,6 +38,7 @@ cargo build -p cortex-cli --features full
 
 - Inside a known project: defaults to single-project scope.
 - Outside known projects: `find`/`search` default to all-project scope.
+- Graph `repository_path` keys use `graph_repository_path_for_index` / `canonical_display_path` (aligned with indexer, daemon, and MCP) — not raw cwd strings or `"."`.
 - Overrides:
   - `--all-projects` to force multi-project mode
   - `--project <path>` to force explicit single-project mode

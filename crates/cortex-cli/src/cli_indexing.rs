@@ -6,15 +6,7 @@ use cortex_indexer::{IndexChangePlan, Indexer};
 use std::path::{Path, PathBuf};
 
 pub fn find_git_repository_root(path: &Path) -> Option<PathBuf> {
-    let start = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mut current = Some(start.as_path());
-    while let Some(dir) = current {
-        if dir.join(".git").exists() {
-            return Some(dir.to_path_buf());
-        }
-        current = dir.parent();
-    }
-    None
+    cortex_core::find_git_repository_root(path)
 }
 
 pub fn resolve_git_context(path: &Path) -> Option<(PathBuf, String, String)> {
@@ -242,6 +234,16 @@ mod tests {
         assert_eq!(
             graph_repository_scope(&dir),
             cortex_core::graph_repository_path_for_index(&dir, None),
+        );
+    }
+
+    #[test]
+    fn find_git_repository_root_delegates_to_core() {
+        let dir = std::env::temp_dir().join("cortex_cli_git_root_test");
+        let _ = std::fs::create_dir_all(&dir);
+        assert_eq!(
+            find_git_repository_root(&dir),
+            cortex_core::find_git_repository_root(&dir)
         );
     }
 
