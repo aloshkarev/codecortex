@@ -12,7 +12,11 @@
 
 ## Recent updates
 
-- Indexing now resolves additional placeholder targets for navigation edges (`TYPE_REFERENCE`, `FIELD_ACCESS`) in addition to calls.
+- Hash-cache incremental runs detect files removed since the last index (sled cache vs discovery) and emit graph deletes plus `FileTombstone` records.
+- Forced branch rebuilds on small repos (`≤96` files) delete the previous branch graph **before** parse so inline node writes are not wiped by a post-parse branch delete.
+- Deferred force+branch rebuilds (large repos) still delete the branch graph after parse so timeouts do not erase a healthy index.
+- Index timeouts mark the existing `BranchIndex` stale via `mark_branch_index_stale` instead of promoting a partial snapshot.
+- Indexing resolves additional placeholder targets for navigation edges (`TYPE_REFERENCE`, `FIELD_ACCESS`) in addition to calls.
 - Added type-reference reconciliation pass so parser-emitted type references are linked to concrete graph nodes.
 - This improves downstream navigation precision for `go_to_definition`, `find_usages`, and branch structural analysis.
 
