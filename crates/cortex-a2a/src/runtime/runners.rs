@@ -59,8 +59,33 @@ impl RoleRunner for PatchPlannerRunner {
             return Ok(vec![]);
         }
 
+        if let Some(reason) = freshness_gate_reject_reason(ctx).await? {
+            let reject = A2aEnvelope::new(
+                ctx.conversation_id,
+                AgentRole::PatchPlanner,
+                AgentRole::Gateway,
+                A2aPayload::Reject { reason },
+            )
+            .with_task_id(ctx.task_id);
+            record_bb(ctx, &reject).await;
+            return Ok(vec![reject]);
+        }
+
         let intel = IntelligenceRequest::from_role_context(ctx).with_workflow("consensus_review");
         let capsule = ctx.services.get_patch_context(&intel).await?;
+        if ctx.config.require_fresh_index
+            && let Some(reason) = freshness_label_reject_reason(&capsule.freshness)
+        {
+            let reject = A2aEnvelope::new(
+                ctx.conversation_id,
+                AgentRole::PatchPlanner,
+                AgentRole::Gateway,
+                A2aPayload::Reject { reason },
+            )
+            .with_task_id(ctx.task_id);
+            record_bb(ctx, &reject).await;
+            return Ok(vec![reject]);
+        }
 
         let demo_deadlock = ctx.config.workflows.consensus_review.demo_fixture
             || ctx.task.contains("transport_deadlock")
@@ -223,6 +248,19 @@ impl RoleRunner for AnalyzerRunner {
                     intel.target_path = Some(path.clone());
                 }
                 let impact = ctx.services.analyze_impact(&intel).await?;
+                if ctx.config.require_fresh_index
+                    && let Some(reason) = freshness_label_reject_reason(&impact.freshness)
+                {
+                    let reject = A2aEnvelope::new(
+                        ctx.conversation_id,
+                        AgentRole::Analyzer,
+                        AgentRole::PatchPlanner,
+                        A2aPayload::Reject { reason },
+                    )
+                    .with_task_id(ctx.task_id);
+                    record_bb(ctx, &reject).await;
+                    return Ok(vec![reject]);
+                }
                 let out = A2aEnvelope::new(
                     ctx.conversation_id,
                     AgentRole::Analyzer,
@@ -283,6 +321,19 @@ impl RoleRunner for AnalyzerRunner {
                     IntelligenceRequest::from_role_context(ctx).with_workflow("impact_review");
                 intel.target_path = Some(target_qualified_name.clone());
                 let impact = ctx.services.analyze_impact(&intel).await?;
+                if ctx.config.require_fresh_index
+                    && let Some(reason) = freshness_label_reject_reason(&impact.freshness)
+                {
+                    let reject = A2aEnvelope::new(
+                        ctx.conversation_id,
+                        AgentRole::Analyzer,
+                        AgentRole::PatchPlanner,
+                        A2aPayload::Reject { reason },
+                    )
+                    .with_task_id(ctx.task_id);
+                    record_bb(ctx, &reject).await;
+                    return Ok(vec![reject]);
+                }
 
                 if is_impact_stub(&impact) && suggested_action.contains("spin") {
                     let reject = A2aEnvelope::new(
@@ -349,27 +400,16 @@ impl RoleRunner for ValidatorRunner {
             return Ok(vec![]);
         }
 
-        if ctx.config.require_fresh_index {
-            let fresh = ctx
-                .services
-                .index_freshness_for_paths(&ctx.include_paths)
-                .await?;
-            if fresh.label != "fresh" {
-                let insight = A2aEnvelope::new(
-                    ctx.conversation_id,
-                    AgentRole::Validator,
-                    AgentRole::PatchPlanner,
-                    A2aPayload::Reject {
-                        reason: format!(
-                            "index freshness is {} — repair index before validation",
-                            fresh.label
-                        ),
-                    },
-                )
-                .with_task_id(ctx.task_id);
-                record_bb(ctx, &insight).await;
-                return Ok(vec![insight]);
-            }
+        if let Some(reason) = freshness_gate_reject_reason(ctx).await? {
+            let insight = A2aEnvelope::new(
+                ctx.conversation_id,
+                AgentRole::Validator,
+                AgentRole::PatchPlanner,
+                A2aPayload::Reject { reason },
+            )
+            .with_task_id(ctx.task_id);
+            record_bb(ctx, &insight).await;
+            return Ok(vec![insight]);
         }
 
         let _tests = ctx
@@ -441,8 +481,33 @@ impl RoleRunner for PrReviewerRunner {
             task_description.clone()
         };
 
+        if let Some(reason) = freshness_gate_reject_reason(ctx).await? {
+            let reject = A2aEnvelope::new(
+                ctx.conversation_id,
+                AgentRole::PrReviewer,
+                AgentRole::Gateway,
+                A2aPayload::Reject { reason },
+            )
+            .with_task_id(ctx.task_id);
+            record_bb(ctx, &reject).await;
+            return Ok(vec![reject]);
+        }
+
         let intel = IntelligenceRequest::from_role_context(ctx).with_workflow("pr_review");
         let impact = ctx.services.analyze_impact(&intel).await?;
+        if ctx.config.require_fresh_index
+            && let Some(reason) = freshness_label_reject_reason(&impact.freshness)
+        {
+            let reject = A2aEnvelope::new(
+                ctx.conversation_id,
+                AgentRole::PrReviewer,
+                AgentRole::Gateway,
+                A2aPayload::Reject { reason },
+            )
+            .with_task_id(ctx.task_id);
+            record_bb(ctx, &reject).await;
+            return Ok(vec![reject]);
+        }
 
         let delta_note = if ctx.source_branch.is_some() && ctx.target_branch.is_some() {
             ctx.services
@@ -549,9 +614,31 @@ impl RoleRunner for IndexerRunner {
 }
 
 /// True when graph-backed impact is unavailable (NullA2aServices or connect failure).
-fn is_impact_stub(impact: &ImpactSummary) -> bool {
+pub fn is_impact_stub(impact: &ImpactSummary) -> bool {
     impact.summary.contains("null services: no graph analysis")
         || impact.summary.starts_with("graph unavailable:")
+}
+
+/// When `[a2a].require_fresh_index` is set, block only verifiably stale/partial indexes.
+/// `unknown` (NullA2aServices / graph unavailable) is a warning, not a hard gate.
+fn freshness_label_reject_reason(label: &str) -> Option<String> {
+    match label {
+        "stale" | "partial" => Some(format!(
+            "index freshness is {label} — repair index before continuing"
+        )),
+        _ => None,
+    }
+}
+
+async fn freshness_gate_reject_reason(ctx: &RoleContext) -> Result<Option<String>> {
+    if !ctx.config.require_fresh_index {
+        return Ok(None);
+    }
+    let fresh = ctx
+        .services
+        .index_freshness_for_paths(&ctx.include_paths)
+        .await?;
+    Ok(freshness_label_reject_reason(&fresh.label))
 }
 
 fn payload_type_name(payload: &A2aPayload) -> &str {
@@ -569,5 +656,33 @@ fn payload_type_name(payload: &A2aPayload) -> &str {
 async fn record_bb(ctx: &RoleContext, envelope: &A2aEnvelope) {
     if let Some(w) = ctx.blackboard.as_deref() {
         let _ = blackboard_from_envelope(Some(w), &ctx.session_id, envelope).await;
+    }
+}
+
+#[cfg(test)]
+mod runner_tests {
+    use super::*;
+
+    #[test]
+    fn freshness_gate_blocks_stale_and_partial_only() {
+        assert!(freshness_label_reject_reason("stale").is_some());
+        assert!(freshness_label_reject_reason("partial").is_some());
+        assert!(freshness_label_reject_reason("fresh").is_none());
+        assert!(freshness_label_reject_reason("unknown").is_none());
+    }
+
+    #[test]
+    fn impact_stub_detects_null_services() {
+        let impact = ImpactSummary {
+            target: "src/lib.rs".to_string(),
+            risk_level: RiskLevel::Low,
+            summary: "null services: no graph analysis".to_string(),
+            has_cycle_risk: false,
+            freshness: "unknown".to_string(),
+            warnings: Vec::new(),
+            suggested_next_tools: Vec::new(),
+            data_json: None,
+        };
+        assert!(is_impact_stub(&impact));
     }
 }

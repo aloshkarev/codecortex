@@ -1,7 +1,7 @@
 //! Bounded context capsule (graph-backed; optional hybrid enrichment).
 
 use super::filters::{ScopeFilters, path_matches_scope};
-use super::freshness::path_freshness;
+use super::freshness::repo_envelope_freshness;
 use super::pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
 use super::types::{detect_intent, redact_secrets};
 use cortex_analyzer::Analyzer;
@@ -74,9 +74,11 @@ pub async fn compute_context_capsule(
         warnings.push("no graph matches for query".to_string());
     }
 
-    let freshness_label = path_freshness(client, &params.repo_path, &params.scope.include_paths)
-        .await
-        .unwrap_or_else(|_| "unknown".to_string());
+    let (freshness_label, mut envelope_warnings) =
+        repo_envelope_freshness(client, &params.repo_path, &params.scope.include_paths)
+            .await
+            .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+    warnings.append(&mut envelope_warnings);
 
     let data = json!({
         "query": params.query,

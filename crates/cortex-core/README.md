@@ -8,8 +8,10 @@
 - Language detection (`Language`)
 - Shared config (`CortexConfig`)
 - Shared error type (`CortexError`)
+- **`IndexFreshness`** and **`FreshnessReport`** (`graph`, `vector`, `overall` modalities shared by CLI/MCP)
 - Complexity helpers (cyclomatic and cognitive)
 - Git helpers used by project and indexing flows
+- **`graph_repository_path_for_index`** — canonical BranchIndex key for repo scope (used by `resolve_repo_scope` in MCP)
 
 ## Recent updates
 

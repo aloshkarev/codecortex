@@ -6,7 +6,7 @@
 //!
 //! This crate provides parsing capabilities for multiple programming languages:
 //!
-//! - **Language Support**: Rust, C, C++, Python, Go, TypeScript, JavaScript, Java, PHP, Ruby
+//! - **Language Support**: Rust, C, C++, Python, Go, TypeScript, JavaScript, Java, PHP, Ruby, Kotlin, Swift, JSON, Shell
 //! - **Parser Registry**: [`ParserRegistry`] for automatic language detection
 //! - **Signature Extraction**: [`SignatureExtractor`] for function/method signatures
 //! - **Parse Results**: [`ParseResult`] containing extracted code entities
@@ -25,6 +25,10 @@
 //! | Java | `.java` | tree-sitter-java |
 //! | PHP | `.php` | tree-sitter-php |
 //! | Ruby | `.rb` | tree-sitter-ruby |
+//! | Kotlin | `.kt`, `.kts` | tree-sitter-kotlin-ng |
+//! | Swift | `.swift` | tree-sitter-swift |
+//! | JSON | `.json` | tree-sitter-json |
+//! | Shell | `.sh`, `.bash` | tree-sitter-bash |
 //!
 //! ## Example
 //!

@@ -224,9 +224,9 @@ pub struct BackendStats {
     pub constraint_count: u64,
 }
 
-/// Placeholder for future health-check adapters.
-pub async fn health_check_placeholder() -> Result<bool> {
-    Ok(true)
+/// Connectivity check via [`crate::GraphClient::health_check`].
+pub async fn health_check(client: &crate::GraphClient) -> Result<bool> {
+    client.health_check().await
 }
 
 #[cfg(test)]

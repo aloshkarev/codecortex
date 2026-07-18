@@ -13,6 +13,9 @@ use crate::handler_guides::{
     metadata_safe_fallbacks, recommendation_entry, recommendation_warnings,
     recommended_tool_sequence, tool_card_for,
 };
+
+pub(crate) use crate::handler_guides::label_from_freshness_state;
+use crate::index_hooks::VectorDeletedPathsHook;
 use crate::jobs::{JobRegistry, JobState};
 use crate::lazy_tools::{self, PromotedTools, new_promoted_tools};
 use crate::memory::MemoryStore;
@@ -536,7 +539,12 @@ impl CortexHandler {
         tokio::spawn(async move {
             let watch_outcome = async {
                 let client = GraphClient::connect(&cfg).await?;
-                let indexer = Indexer::from_cortex_config(client, &cfg)?;
+                let mut indexer = Indexer::from_cortex_config(client, &cfg)?;
+                if let Ok(service) = VectorService::from_config(&cfg).await {
+                    indexer = indexer.with_deleted_paths_hook(Arc::new(VectorDeletedPathsHook::new(
+                        Arc::new(service),
+                    )));
+                }
                 let watcher = WatchSession::new(&cfg);
                 watcher.watch(watch_path.as_ref())?;
                 watcher.run(indexer).await?;
@@ -551,15 +559,80 @@ impl CortexHandler {
     }
 
     async fn repo_freshness_label(&self, repo_path: &str) -> String {
-        if let Ok(client) = self.graph_client().await {
+        let base = if let Ok(client) = self.graph_client().await {
             let branch_records = get_branch_indexes(&client, repo_path)
                 .await
                 .unwrap_or_default();
-            if let Some(record) = branch_records.first() {
-                return record.graph_freshness.as_str().to_string();
+            branch_records
+                .first()
+                .map(|record| record.graph_freshness.as_str().to_string())
+                .unwrap_or_else(|| "unknown".to_string())
+        } else {
+            "unknown".to_string()
+        };
+        let local_jobs = self.jobs.list();
+        let daemon_jobs =
+            crate::intelligence::active_daemon_jobs_for_repo(
+                &crate::intelligence::list_daemon_index_jobs(250),
+                repo_path,
+            );
+        let warming = crate::intelligence::local_jobs_have_active_work(&local_jobs)
+            || !daemon_jobs.is_empty();
+        crate::intelligence::apply_warming_graph_label(&base, warming)
+    }
+
+    pub(crate) async fn agent_envelope_freshness(
+        &self,
+        repo_path: &str,
+        include_paths: &[String],
+    ) -> (FreshnessState, Vec<String>) {
+        match self.graph_client().await {
+            Ok(client) => {
+                match crate::intelligence::repo_envelope_freshness(
+                    &client,
+                    repo_path,
+                    include_paths,
+                )
+                .await
+                {
+                    Ok((label, warnings)) => (freshness_state_from_label(&label), warnings),
+                    Err(_) => (FreshnessState::Unknown, Vec::new()),
+                }
             }
+            Err(_) => (FreshnessState::Unknown, Vec::new()),
         }
-        "unknown".to_string()
+    }
+
+    /// Re-apply envelope freshness on L1 cache hits (revision may lag worktree edits).
+    pub(crate) async fn refresh_cached_envelope_freshness(
+        &self,
+        repo_path: &str,
+        include_paths: &[String],
+        cached: &mut Value,
+    ) -> (FreshnessState, Vec<String>) {
+        let (freshness, warnings) = self
+            .agent_envelope_freshness(repo_path, include_paths)
+            .await;
+        if let Some(obj) = cached.as_object_mut() {
+            obj.insert(
+                "freshness".to_string(),
+                json!(label_from_freshness_state(&freshness)),
+            );
+        }
+        (freshness, warnings)
+    }
+
+    /// Branch-index cache revision (watermark + graph/vector freshness labels).
+    pub(crate) async fn repo_cache_revision(&self, repo_path: &str) -> String {
+        match self.graph_client().await {
+            Ok(client) => {
+                let records = get_branch_indexes(&client, repo_path)
+                    .await
+                    .unwrap_or_default();
+                crate::cache::cache_revision_from_record(records.first())
+            }
+            Err(_) => "unknown".to_string(),
+        }
     }
 
     async fn diagnose_issues_summary(&self, repo_path: &str) -> Vec<Value> {
@@ -611,12 +684,11 @@ impl CortexHandler {
         branch: Option<String>,
     ) -> Result<(String, Option<String>), McpError> {
         if let Some(p) = repo_path.filter(|s| !s.is_empty()) {
-            let scope = cortex_core::graph_repository_path_for_index(Path::new(p), None);
+            let scope = resolve_repo_scope(Some(p));
             return Ok((scope, branch));
         }
         if let Ok((project_path, b)) = self.resolve_project_context() {
-            let scope =
-                cortex_core::graph_repository_path_for_index(Path::new(&project_path), None);
+            let scope = resolve_repo_scope(Some(&project_path));
             return Ok((scope, b.or(branch)));
         }
         if let Some(file) = from_file.filter(|f| !f.is_empty()) {
@@ -625,12 +697,11 @@ impl CortexHandler {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(file_path);
-            let scope = cortex_core::graph_repository_path_for_index(base, None);
+            let base_str = base.to_string_lossy().into_owned();
+            let scope = resolve_repo_scope(Some(&base_str));
             return Ok((scope, branch));
         }
-        let cwd = default_repo_path();
-        let scope = cortex_core::graph_repository_path_for_index(Path::new(&cwd), None);
-        Ok((scope, branch))
+        Ok((resolve_repo_scope(None), branch))
     }
 
     pub(crate) async fn build_symbol_resolver(
@@ -641,7 +712,7 @@ impl CortexHandler {
         let graph = self.graph_client().await?;
         let scan = repo_path
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(default_repo_path()));
+            .unwrap_or_else(|| PathBuf::from(resolve_repo_scope(None)));
         let scope = normalize_repo_scope(scan.as_path());
         Ok(SymbolResolver::new(graph, scope, branch))
     }
@@ -667,9 +738,9 @@ impl CortexHandler {
 
     fn graph_scope_from_filters(include_paths: Option<&[String]>) -> Option<String> {
         include_paths.and_then(|paths| {
-            paths.first().map(|p| {
-                cortex_core::graph_repository_path_for_index(std::path::Path::new(p), None)
-            })
+            paths
+                .first()
+                .map(|p| resolve_repo_scope(Some(p.as_str())))
         })
     }
 
@@ -728,7 +799,12 @@ impl CortexHandler {
         tokio::spawn(async move {
             let outcome = async {
                 let client = GraphClient::connect(&cfg).await?;
-                let indexer = Indexer::from_cortex_config(client, &cfg)?;
+                let mut indexer = Indexer::from_cortex_config(client, &cfg)?;
+                if let Ok(service) = McpServices::init_vector_service(&vector_svc, &cfg).await {
+                    indexer = indexer.with_deleted_paths_hook(Arc::new(VectorDeletedPathsHook::new(
+                        service,
+                    )));
+                }
                 let scan = Path::new(&path);
                 let graph_scope = cortex_core::graph_repository_path_for_index(scan, None);
                 let graph_report = if let Some((_repo_root, branch, revision)) =
@@ -922,11 +998,12 @@ impl CortexHandler {
         Parameters(req): Parameters<FindCodeReq>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        let (repo_path, _) = self.resolve_project_context()?;
-        let cache_revision = repo_path.clone();
+        let (project_path, _) = self.resolve_project_context()?;
+        let repo_scope = resolve_repo_scope(Some(&project_path));
+        let cache_revision = self.repo_cache_revision(&repo_scope).await;
         if self.tool_enabled("cache", true) {
             let cache = self.tool_cache().await;
-            let key = L1Cache::make_key("find_code", &repo_path, &tool_params_hash(&req));
+            let key = L1Cache::make_key("find_code", &repo_scope, &tool_params_hash(&req));
             if let (Some(cached), _) = cache.get::<String>(&key, &cache_revision) {
                 return Ok(CallToolResult::success(vec![Content::text(cached)]));
             }
@@ -943,7 +1020,7 @@ impl CortexHandler {
                 return Ok(EnvelopeBuilder::new(started).error(
                     "GRAPH_UNREACHABLE",
                     "Graph database unreachable. Run check_health / index_status and ensure FalkorDB is running, then add_code_to_graph.",
-                    Some(json!({"suggestion": "check_health", "repo_path": repo_path})),
+                    Some(json!({"suggestion": "check_health", "repo_path": repo_scope})),
                 ));
             }
         };
@@ -958,7 +1035,7 @@ impl CortexHandler {
             .unwrap_or_default();
         if self.tool_enabled("cache", true) {
             let cache = self.tool_cache().await;
-            let key = L1Cache::make_key("find_code", &repo_path, &tool_params_hash(&req));
+            let key = L1Cache::make_key("find_code", &repo_scope, &tool_params_hash(&req));
             cache.put(&key, body.clone(), cache_revision);
         }
         Ok(result)
@@ -989,19 +1066,27 @@ impl CortexHandler {
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let mut warnings = Vec::new();
-        if self.config.a2a.enabled {
-            let max_rows = self.config.a2a.host_guard.max_cypher_rows;
-            let (trimmed, truncated) = crate::host_guard::truncate_cypher_rows(rows, max_rows);
-            rows = trimmed;
-            if truncated {
-                warnings.push(format!(
-                    "cypher results truncated to {max_rows} rows ([a2a.host_guard].max_cypher_rows); prefer typed graph tools for large traversals"
-                ));
-            }
+        let max_rows = if self.config.a2a.enabled {
+            self.config.a2a.host_guard.max_cypher_rows
+        } else {
+            crate::host_guard::DEFAULT_EXPENSIVE_ROW_LIMIT
+        };
+        let max_rows = max_rows.max(1);
+        let (trimmed, truncated) = crate::host_guard::truncate_cypher_rows(rows, max_rows);
+        rows = trimmed;
+        if truncated {
+            warnings.push(format!(
+                "cypher results truncated to {max_rows} rows; prefer typed graph tools for large traversals"
+            ));
         }
-        let mut b = EnvelopeBuilder::new(started);
+        let mut b = EnvelopeBuilder::new(started)
+            .audit_tool("execute_cypher_query")
+            .cost_class("expensive");
         for w in warnings {
             b = b.warning(w);
+        }
+        if truncated {
+            b = b.partial(true);
         }
         Ok(b.success(serde_json::to_value(rows).unwrap_or_default()))
     }
@@ -1031,7 +1116,9 @@ impl CortexHandler {
         if truncated {
             warnings.push(format!("truncated_to_{limit}"));
         }
-        let mut b = EnvelopeBuilder::new(started);
+        let mut b = EnvelopeBuilder::new(started)
+            .audit_tool("find_dead_code")
+            .cost_class("expensive");
         if truncated {
             b = b.partial(true);
         }
@@ -1049,7 +1136,7 @@ impl CortexHandler {
         Parameters(req): Parameters<FindClonesReq>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let limit = req.limit.unwrap_or(100).clamp(1, 1000);
         let min_jaccard = req.min_jaccard.unwrap_or(0.85).clamp(0.5, 1.0);
         let client = self.graph_client().await?;
@@ -1111,7 +1198,9 @@ impl CortexHandler {
                 "no_similar_to_edges: enable clone_detection_enabled and re-index".to_string(),
             );
         }
-        let mut b = EnvelopeBuilder::new(started);
+        let mut b = EnvelopeBuilder::new(started)
+            .audit_tool("find_clones")
+            .cost_class("expensive");
         for w in warnings {
             b = b.warning(w);
         }
@@ -1133,11 +1222,20 @@ impl CortexHandler {
         let started = Instant::now();
         let graph = self.graph_client().await?;
         let analyzer = CrossProjectAnalyzer::new(graph);
-        let results = analyzer
+        let mut results = analyzer
             .find_similar_symbols(None, req.min_repos.unwrap_or(2))
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(EnvelopeBuilder::new(started).success(json!({ "results": results })))
+        let limit = crate::host_guard::expensive_row_limit(req.limit, 1000);
+        let truncated = results.len() > limit;
+        results.truncate(limit);
+        let mut b = EnvelopeBuilder::new(started)
+            .audit_tool("find_similar_across_projects")
+            .cost_class("expensive");
+        if truncated {
+            b = b.partial(true).warning(format!("truncated_to_{limit}"));
+        }
+        Ok(b.success(json!({ "results": results, "limit": limit })))
     }
 
     #[tool(
@@ -1159,7 +1257,10 @@ impl CortexHandler {
             .find_shared_dependencies(repos)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(EnvelopeBuilder::new(started).success(json!({ "results": results })))
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("find_shared_dependencies")
+            .cost_class("expensive")
+            .success(json!({ "results": results })))
     }
 
     #[tool(
@@ -1176,7 +1277,10 @@ impl CortexHandler {
             .compare_api_surface(&req.repo_a, &req.repo_b)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(EnvelopeBuilder::new(started).success(json!(result)))
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("compare_api_surface")
+            .cost_class("expensive")
+            .success(json!(result)))
     }
 
     #[tool(
@@ -1314,7 +1418,10 @@ impl CortexHandler {
             .branch_structural_diff(&req.source_branch, &req.target_branch)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(EnvelopeBuilder::new(started).success(json!(result)))
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("branch_structural_diff")
+            .cost_class("expensive")
+            .success(json!(result)))
     }
 
     #[tool(
@@ -1387,7 +1494,10 @@ impl CortexHandler {
             .complexity_with_filters(req.top_n.unwrap_or(20) as usize, Some(&filters))
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(EnvelopeBuilder::new(started).success(json!({ "results": rows })))
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("calculate_cyclomatic_complexity")
+            .cost_class("expensive")
+            .success(json!({ "results": rows })))
     }
 
     #[tool(
@@ -1495,7 +1605,7 @@ impl CortexHandler {
                 ));
             }
         };
-        let repository = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repository = resolve_repo_scope(req.repo_path.as_deref());
         let (branch, revision) =
             resolve_vector_index_git_context(&file, req.branch.clone(), req.revision.clone());
         let result = service
@@ -1895,6 +2005,10 @@ impl CortexHandler {
             .unwrap_or_default();
         let run_commands = synthesize_test_run_commands(&limited, &langs);
         let estimated_tokens = limited.len() * 96 + 128;
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
+        let (freshness, freshness_warnings) = self
+            .agent_envelope_freshness(&repo_path, &test_paths)
+            .await;
         let payload = json!({
             "symbol": req.symbol,
             "tests": limited,
@@ -1930,7 +2044,8 @@ impl CortexHandler {
                 .audit_tool("get_test_context")
                 .etag(&etag)
                 .cost_class("bounded")
-                .freshness(FreshnessState::Unknown)
+                .freshness(freshness)
+                .warnings(freshness_warnings)
                 .token_budget(TokenBudget {
                     requested_tokens: budget,
                     estimated_tokens,
@@ -1969,7 +2084,7 @@ impl CortexHandler {
                 None,
             ));
         }
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let client = self.graph_client().await?;
         let query = format!(
             "MATCH (n) WHERE n.name CONTAINS '{}' AND n.path STARTS WITH '{}' \
@@ -2046,6 +2161,9 @@ impl CortexHandler {
             }));
         }
         let estimated_tokens = contracts.len() * 128 + 128;
+        let (freshness, freshness_warnings) = self
+            .agent_envelope_freshness(&repo_path, &[])
+            .await;
         let payload = json!({
             "symbol": req.symbol,
             "include_related": include_related,
@@ -2071,7 +2189,8 @@ impl CortexHandler {
                 .audit_tool("get_api_contract")
                 .etag(&etag)
                 .cost_class("bounded")
-                .freshness(FreshnessState::Unknown)
+                .freshness(freshness)
+                .warnings(freshness_warnings)
                 .token_budget(TokenBudget {
                     requested_tokens: 4000,
                     estimated_tokens,
@@ -2104,6 +2223,11 @@ impl CortexHandler {
         let started = Instant::now();
         let default_b = mcp_scaled_budget(3000, 512, 8000);
         let budget = req.budget_tokens.unwrap_or(default_b).clamp(512, 8000);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
+        let include_paths = vec![req.path.clone()];
+        let (freshness, freshness_warnings) = self
+            .agent_envelope_freshness(&repo_path, &include_paths)
+            .await;
         let analyzer = Analyzer::new(self.graph_client().await?);
         let rows = analyzer
             .find_code(&req.path, SearchKind::Pattern, Some(req.path.as_str()))
@@ -2136,7 +2260,8 @@ impl CortexHandler {
             EnvelopeBuilder::new(started)
                 .audit_tool("summarize_module")
                 .cost_class("bounded")
-                .freshness(FreshnessState::Unknown)
+                .freshness(freshness)
+                .warnings(freshness_warnings)
                 .token_budget(TokenBudget {
                     requested_tokens: budget,
                     estimated_tokens,
@@ -2178,11 +2303,17 @@ impl CortexHandler {
         let mode = req
             .mode
             .unwrap_or_else(|| detect_intent(&req.task).to_string());
+        let include_paths = req.include_paths.clone().unwrap_or_default();
+        let repo_path = resolve_repo_scope(None);
+        let (freshness, freshness_warnings) = self
+            .agent_envelope_freshness(&repo_path, &include_paths)
+            .await;
         let estimate = (req.task.len() / 2 + scope_factor * 350 + 750).min(requested);
         Ok(EnvelopeBuilder::new(started)
             .audit_tool("estimate_context_cost")
             .cost_class("cheap")
-            .freshness(FreshnessState::Unknown)
+            .freshness(freshness)
+            .warnings(freshness_warnings)
             .source_policy(SourcePolicy::MetadataOnly)
             .success(json!({
                 "task": req.task,
@@ -2496,15 +2627,37 @@ impl CortexHandler {
         Parameters(req): Parameters<IndexStatusReq>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        let repo_path = req.repo_path.unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let client = self.graph_client().await?;
         let branch_records = get_branch_indexes(&client, &repo_path)
             .await
             .unwrap_or_default();
         let latest = branch_records.first();
-        let freshness = latest
-            .map(|record| record.graph_freshness)
-            .unwrap_or(IndexFreshness::Unknown);
+        let local_jobs = self.jobs.list();
+        let daemon_jobs = crate::intelligence::active_daemon_jobs_for_repo(
+            &crate::intelligence::list_daemon_index_jobs(250),
+            &repo_path,
+        );
+        let job_summary =
+            crate::intelligence::summarize_index_jobs(&local_jobs, &daemon_jobs);
+        let base_graph_label = latest
+            .map(|record| record.graph_freshness.as_str())
+            .unwrap_or("unknown");
+        let vector_label = self
+            .resolve_vector_freshness_label(&repo_path, latest)
+            .await;
+        let snapshot = crate::intelligence::modality_freshness_snapshot_with_jobs(
+            base_graph_label,
+            &vector_label,
+            &repo_path,
+            job_summary.has_active_work(),
+        );
+        let graph_label = snapshot.graph.clone();
+        let repairs = crate::intelligence::repair_commands_for_modalities(
+            &repo_path,
+            &graph_label,
+            &vector_label,
+        );
         let mode_hint = latest
             .and_then(|record| record.file_hash_watermark.as_deref())
             .map(|watermark| {
@@ -2518,33 +2671,37 @@ impl CortexHandler {
         Ok(EnvelopeBuilder::new(started)
             .audit_tool("explain_index_freshness")
             .cost_class("cheap")
-            .freshness(match freshness {
-                IndexFreshness::Fresh => FreshnessState::Fresh,
-                IndexFreshness::Warming => FreshnessState::Warming,
-                IndexFreshness::Partial => FreshnessState::Partial,
-                IndexFreshness::Stale => FreshnessState::Stale,
-                IndexFreshness::Unknown => FreshnessState::Unknown,
-            })
+            .freshness(freshness_state_from_label(&snapshot.overall))
+            .warnings(snapshot.warnings.clone())
             .source_policy(SourcePolicy::MetadataOnly)
             .next_tools(vec!["index_status".to_string(), "project_sync".to_string()])
             .success(json!({
                 "repo_path": repo_path,
-                "freshness": freshness.as_str(),
+                "freshness": {
+                    "graph": snapshot.graph,
+                    "vector": snapshot.vector,
+                    "overall": snapshot.overall,
+                },
+                "meaning": {
+                    "graph": crate::intelligence::freshness_meaning(
+                        &graph_label,
+                        crate::intelligence::FreshnessModality::Graph,
+                    ),
+                    "vector": crate::intelligence::freshness_meaning(
+                        &vector_label,
+                        crate::intelligence::FreshnessModality::Vector,
+                    ),
+                    "overall": crate::intelligence::overall_meaning(&snapshot),
+                },
+                "jobs": crate::intelligence::index_jobs_payload(&local_jobs, &daemon_jobs, true),
+                "warnings": snapshot.warnings,
                 "mode_hint": mode_hint,
                 "latest_branch_index": latest,
-                "meaning": match freshness {
-                    IndexFreshness::Fresh => "Graph metadata says the latest branch index is fresh.",
-                    IndexFreshness::Partial => "The latest graph update was partial; repair with a full reindex before trusting global results.",
-                    IndexFreshness::Stale => "The latest graph index is stale; repair before relying on graph answers.",
-                    IndexFreshness::Warming => "Indexing is currently warming.",
-                    IndexFreshness::Unknown => "CodeCortex could not prove graph and vector watermarks from this lightweight check.",
-                },
-                "repair_commands": [
-                    format!("cortex index {} --force", shell_quote(&repo_path)),
-                    format!("cortex index {} --mode incremental-diff", shell_quote(&repo_path)),
-                    format!("cortex vector-index {}", shell_quote(&repo_path)),
-                    format!("cortex watch {}", shell_quote(&repo_path))
-                ]
+                "repair_commands": {
+                    "graph": repairs.graph,
+                    "vector": repairs.vector,
+                    "all": crate::intelligence::flattened_repair_commands(&repairs),
+                }
             })))
     }
 
@@ -2575,7 +2732,7 @@ impl CortexHandler {
         } else {
             req.max_depth.unwrap_or(12).clamp(1, 20)
         };
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let resolver = self.build_symbol_resolver(Some(&repo_path), None).await?;
         let graph_scope = resolver.repo_scope().to_string();
         let from_hits = resolver
@@ -2803,7 +2960,7 @@ impl CortexHandler {
         };
         let include_jobs = req.include_jobs.unwrap_or(true);
         let include_watcher = req.include_watcher.unwrap_or(true);
-        let path = req.repo_path.unwrap_or_else(default_repo_path);
+        let path = resolve_repo_scope(req.repo_path.as_deref());
         let client = self.graph_client().await?;
         let health = true;
         let stats = Analyzer::new(client.clone())
@@ -2817,56 +2974,77 @@ impl CortexHandler {
         } else {
             Vec::new()
         };
+        let daemon_jobs = if include_jobs {
+            crate::intelligence::active_daemon_jobs_for_repo(
+                &crate::intelligence::list_daemon_index_jobs(250),
+                &path,
+            )
+        } else {
+            Vec::new()
+        };
+        let job_summary =
+            crate::intelligence::summarize_index_jobs(&job_list, &daemon_jobs);
         let watched = if include_watcher {
             WatchSession::new(&self.config).list()
         } else {
             Vec::new()
         };
-        let has_running_job = job_list.iter().any(|j| j.state == JobState::Running);
-        let freshness = if has_running_job {
-            IndexFreshness::Warming
-        } else if let Some(record) = latest {
-            record.graph_freshness
+        let daemon_paths = cortex_watcher::DaemonPaths::default_paths();
+        let daemon_status = cortex_watcher::daemon_status(&daemon_paths).ok();
+        let base_graph_label = if let Some(record) = latest {
+            record.graph_freshness.as_str()
         } else {
-            IndexFreshness::Unknown
+            "unknown"
         };
-        let vector_freshness = self.resolve_vector_freshness_label(&path, latest).await;
-        let repair_commands = vec![
-            format!("cortex index {} --force", shell_quote(&path)),
-            format!("cortex vector-index {}", shell_quote(&path)),
-            format!("cortex watch {}", shell_quote(&path)),
-        ];
-        Ok(EnvelopeBuilder::new(started).success(json!({
+        let vector_label = self.resolve_vector_freshness_label(&path, latest).await;
+        let snapshot = crate::intelligence::modality_freshness_snapshot_with_jobs(
+            base_graph_label,
+            &vector_label,
+            &path,
+            job_summary.has_active_work(),
+        );
+        let graph_label = snapshot.graph.clone();
+        let repairs =
+            crate::intelligence::repair_commands_for_modalities(&path, &graph_label, &vector_label);
+        let repair_commands = crate::intelligence::flattened_repair_commands(&repairs);
+        Ok(EnvelopeBuilder::new(started)
+            .freshness(freshness_state_from_label(&snapshot.overall))
+            .warnings(snapshot.warnings.clone())
+            .success(json!({
                 "health": if health { "ok" } else { "degraded" },
                 "repo_path": path,
                 "freshness": {
-                    "overall": freshness.as_str(),
-                    "graph": freshness.as_str(),
-                    "vector": vector_freshness,
-                    "repair_commands": repair_commands,
+                    "overall": snapshot.overall,
+                    "graph": snapshot.graph,
+                    "vector": snapshot.vector,
+                    "warnings": snapshot.warnings,
+                    "repair_commands": {
+                        "graph": repairs.graph,
+                        "vector": repairs.vector,
+                        "all": repair_commands,
+                    },
                     "latest_branch_index": latest,
                     "states": {
                         "fresh": "full or incremental graph update completed and promoted branch metadata",
-                        "partial": "an update timed out or failed before promotion; run full repair",
+                        "partial": "graph fresh but vector missing/stale, or graph update incomplete before promotion",
                         "stale": "metadata exists but is known out of date",
-                        "warming": "an index job is running"
+                        "warming": "an index job is queued or running",
+                        "unknown": "repository not registered or backend unavailable"
                     }
                 },
                 "counts": {
                     "repositories": stats.len()
                 },
                 "indexing": {
-                    "progress_pct": if has_running_job { 50 } else { 100 }
+                    "progress_pct": crate::intelligence::indexing_progress_pct(&job_summary),
+                    "active": job_summary.has_active_work(),
                 },
                 "watcher": {
                     "running": !watched.is_empty(),
-                    "watched_paths": watched
+                    "watched_paths": watched,
+                    "daemon": daemon_status,
                 },
-                "jobs": {
-                    "running": job_list.iter().filter(|j| j.state == JobState::Running).count(),
-                    "completed": job_list.iter().filter(|j| j.state == JobState::Completed).count(),
-                    "failed": job_list.iter().filter(|j| j.state == JobState::Failed).count()
-                }
+                "jobs": crate::intelligence::index_jobs_payload(&job_list, &daemon_jobs, include_jobs),
             })))
     }
 
@@ -2885,7 +3063,7 @@ impl CortexHandler {
                 None,
             ));
         }
-        let repo = req.repo_path.unwrap_or_else(default_repo_path);
+        let repo = resolve_repo_scope(req.repo_path.as_deref());
         let repo_path = PathBuf::from(&repo);
         let detect_agents = req.detect_agents.unwrap_or(true);
         let generate_configs = req.generate_configs.unwrap_or(true);
@@ -3784,7 +3962,7 @@ Impact: get_impact_graph on {tops}.
             return self.cortex_a2a_spawn_session(Parameters(spawn_req)).await;
         }
 
-        let repo = req
+        let repo_raw = req
             .repo_path
             .clone()
             .or_else(|| {
@@ -3792,7 +3970,8 @@ Impact: get_impact_graph on {tops}.
                     .get_current_project()
                     .map(|p| p.path.display().to_string())
             })
-            .unwrap_or_else(default_repo_path);
+            .unwrap_or_else(|| ".".to_string());
+        let repo = resolve_repo_scope(Some(&repo_raw));
         let repo_path = PathBuf::from(&repo);
         let task = req
             .task
@@ -4368,7 +4547,7 @@ agents = [{}]
         Parameters(req): Parameters<ProjectProfileReq>,
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
-        let repo = req.repo_path.unwrap_or_else(default_repo_path);
+        let repo = resolve_repo_scope(req.repo_path.as_deref());
         // Freshness pre-gate (metadata only)
         let freshness = self.repo_freshness_label(&repo).await;
         let profile = Analyzer::new(self.graph_client().await?)
@@ -4450,7 +4629,7 @@ agents = [{}]
             ));
         }
 
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let resolver = self.build_symbol_resolver(Some(&repo_path), None).await?;
         let include_related = req.include_related.unwrap_or(false);
 
@@ -4677,7 +4856,7 @@ agents = [{}]
         }
 
         let client = self.graph_client().await?;
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let max_results = req.max_results.unwrap_or(20).min(100);
         let include_integration = req.include_integration.unwrap_or(true);
 
@@ -4863,7 +5042,7 @@ agents = [{}]
             ));
         }
 
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let _tool = req.tool.as_deref().unwrap_or("find");
 
         let intent = detect_intent(query);
@@ -5002,8 +5181,8 @@ agents = [{}]
         }
 
         let client = self.graph_client().await?;
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
-        let graph_scope = cortex_core::graph_repository_path_for_index(Path::new(&repo_path), None);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
+        let graph_scope = repo_path.clone();
         let detailed = req.detailed.unwrap_or(false);
         let filters = build_analyze_filters(
             req.include_paths.clone(),
@@ -5340,7 +5519,7 @@ agents = [{}]
     ) -> Result<CallToolResult, McpError> {
         let started = Instant::now();
         let check_type = req.check.clone().unwrap_or_else(|| "all".to_string());
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
 
         let mut issues = Vec::new();
         let mut suggested_actions = Vec::new();
@@ -5529,7 +5708,7 @@ agents = [{}]
         }
 
         let client = self.graph_client().await?;
-        let repo_path = req.repo_path.clone().unwrap_or_else(default_repo_path);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let min_confidence = req.min_confidence.unwrap_or(0.5);
         let max_results = req.max_results.unwrap_or(50).min(200);
         let filters = build_analyze_filters(
@@ -7135,22 +7314,7 @@ fn escape_cypher(input: &str) -> String {
     input.replace('\'', "\\'")
 }
 
-pub(crate) fn default_repo_path() -> String {
-    std::env::current_dir()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| ".".to_string())
-}
-
-fn shell_quote(value: &str) -> String {
-    if value
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':'))
-    {
-        value.to_string()
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
-}
+pub(crate) use crate::repo_scope::{default_repo_path, resolve_repo_scope};
 
 pub(crate) fn redact_secrets(input: &str) -> String {
     input
@@ -7741,9 +7905,17 @@ mod tests {
     }
 
     #[test]
-    fn default_repo_path_returns_current_dir() {
+    fn default_repo_path_returns_canonical_absolute() {
         let path = super::default_repo_path();
         assert!(!path.is_empty());
+        assert!(std::path::Path::new(&path).is_absolute());
+        assert_eq!(
+            path,
+            cortex_core::graph_repository_path_for_index(
+                &std::env::current_dir().expect("cwd"),
+                None
+            )
+        );
     }
 
     #[test]

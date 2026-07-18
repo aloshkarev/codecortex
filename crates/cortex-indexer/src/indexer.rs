@@ -1,5 +1,6 @@
 use crate::build_detector::{BuildDetector, ProjectConfig};
-use crate::hash::{file_hash, path_hash_watermark};
+use crate::deleted_paths::DeletedPathsHookHandle;
+use crate::hash::{file_hash, path_hash_watermark_with_deletions};
 use crate::incremental::{IndexChangePlan, IndexRunMode};
 use cortex_core::index_scope::normalize_root;
 use cortex_core::{
@@ -9,7 +10,7 @@ use cortex_core::{
 };
 use cortex_graph::{
     BranchIndexRecord, GraphClient, NodeWriter, create_branch_index, delete_branch_index,
-    is_branch_index_current, upsert_file_tombstone,
+    is_branch_index_current, mark_branch_index_stale, upsert_file_tombstone,
 };
 use cortex_parser::ParserRegistry;
 use rayon::prelude::*;
@@ -127,7 +128,7 @@ fn open_hash_cache_with_retry(path: &Path) -> std::result::Result<sled::Db, sled
     Err(last_err.expect("hash cache retry loop ended without capturing last error"))
 }
 
-fn acquire_shared_hash_cache(path: PathBuf) -> Result<Arc<sled::Db>> {
+pub(crate) fn acquire_shared_hash_cache(path: PathBuf) -> Result<Arc<sled::Db>> {
     let canon = canonical_hash_cache_path(&path)?;
     if let Some(parent) = canon.parent() {
         std::fs::create_dir_all(parent)
@@ -168,7 +169,7 @@ pub fn default_indexer_parse_threads() -> usize {
 }
 
 /// Configuration for indexing operations
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct IndexConfig {
     /// Maximum time allowed for indexing (0 = no timeout)
     pub timeout_secs: u64,
@@ -216,6 +217,9 @@ pub struct IndexConfig {
     pub index_reach_max_ids: usize,
     /// Index-time MinHash+LSH clone detection (`SIMILAR_TO` edges).
     pub clone_detection_enabled: bool,
+    /// Optional hook to evict vector chunks (or other side indexes) for deleted paths.
+    #[serde(skip)]
+    pub deleted_paths_hook: Option<DeletedPathsHookHandle>,
 }
 
 impl Default for IndexConfig {
@@ -244,7 +248,23 @@ impl Default for IndexConfig {
             index_reach_depth: 3,
             index_reach_max_ids: 64,
             clone_detection_enabled: false,
+            deleted_paths_hook: None,
         }
+    }
+}
+
+impl std::fmt::Debug for IndexConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IndexConfig")
+            .field("timeout_secs", &self.timeout_secs)
+            .field("batch_size", &self.batch_size)
+            .field("max_files", &self.max_files)
+            .field("branch", &self.branch)
+            .field("commit_hash", &self.commit_hash)
+            .field("repository_path", &self.repository_path)
+            .field("skip_if_current", &self.skip_if_current)
+            .field("deleted_paths_hook", &self.deleted_paths_hook.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -589,6 +609,12 @@ impl Indexer {
         })
     }
 
+    /// Attach a hook invoked after graph tombstones are written for deleted files.
+    pub fn with_deleted_paths_hook(mut self, hook: DeletedPathsHookHandle) -> Self {
+        self.config.deleted_paths_hook = Some(hook);
+        self
+    }
+
     /// Build an indexer using settings from [`cortex_core::CortexConfig`].
     pub fn from_cortex_config(
         client: GraphClient,
@@ -902,6 +928,35 @@ impl Indexer {
             files
         };
 
+        if change_plan.mode == IndexRunMode::Incremental
+            && change_plan.deleted_files.is_empty()
+            && !force
+        {
+            let discovered: HashSet<String> =
+                files.iter().map(|p| p.display().to_string()).collect();
+            match detect_hash_cache_deletions(
+                self.cache.as_ref(),
+                &repository_path,
+                &branch,
+                &discovered,
+            ) {
+                Ok(cache_deletions) if !cache_deletions.is_empty() => {
+                    info!(
+                        target: "cortex_indexer::metrics",
+                        deleted_from_cache = cache_deletions.len(),
+                        "hash-cache incremental: detected files removed since last index"
+                    );
+                    change_plan.deleted_files = cache_deletions;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    warn!(
+                        "hash-cache deletion scan failed ({e}); stale graph nodes may remain for removed files"
+                    );
+                }
+            }
+        }
+
         // Build compile command index for C/C++ files (owned for parse worker threads).
         let compile_cmd_index: Arc<HashMap<PathBuf, crate::build_detector::CompileCommand>> =
             Arc::new(
@@ -913,33 +968,35 @@ impl Indexer {
             );
 
         // Small repos: inline node writes beat spill + deferred replay (PERF-102).
+        // Inline force+branch must delete the previous branch graph *before* parse — post-parse
+        // delete would remove the nodes written during the loop.
         const INLINE_NODE_WRITE_FILE_THRESHOLD: usize = 96;
         let defer_node_writes = force
             && branch.is_some()
             && !config.wipe_branch_first
             && files.len() > INLINE_NODE_WRITE_FILE_THRESHOLD;
+        let delete_branch_before_parse = force
+            && branch.is_some()
+            && (config.wipe_branch_first || !defer_node_writes);
         if defer_node_writes {
             info!(
                 target: "cortex_indexer::metrics",
                 "defer_node_writes enabled (force + branch): nodes spill to disk and replay after parse; \
                  prefer incremental-diff without --force, or --wipe-branch-first for inline writes"
             );
-        } else if force
-            && branch.is_some()
-            && !config.wipe_branch_first
-            && files.len() <= INLINE_NODE_WRITE_FILE_THRESHOLD
-        {
+        } else if force && branch.is_some() && !config.wipe_branch_first {
             info!(
                 target: "cortex_indexer::metrics",
                 scanned_files = files.len(),
                 threshold = INLINE_NODE_WRITE_FILE_THRESHOLD,
-                "inline node writes (small repo; skip deferred spill)"
+                "inline node writes (small force+branch repo; branch graph deleted before parse)"
             );
         }
-        if config.wipe_branch_first && force && branch.is_some() {
+        if delete_branch_before_parse {
             info!(
                 target: "cortex_indexer::metrics",
-                "wipe_branch_first: deleting branch graph before parse (no deferred replay)"
+                wipe_branch_first = config.wipe_branch_first,
+                "deleting branch graph before parse"
             );
         }
         let processed = Arc::new(AtomicUsize::new(0));
@@ -988,12 +1045,12 @@ impl Indexer {
         let mut phase_branch_delete_secs = 0.0;
         let mut branch_deleted_before_parse = false;
 
-        if config.wipe_branch_first
-            && force
+        if delete_branch_before_parse
             && let Some(br) = branch.as_deref()
         {
             let branch_del = Instant::now();
             let deleted = delete_branch_index(&self.client, &repository_path, br).await?;
+            clear_branch_file_tombstones(&self.client, &repository_path, Some(br)).await?;
             deleted_files += deleted;
             phase_branch_delete_secs = branch_del.elapsed().as_secs_f64();
             branch_deleted_before_parse = true;
@@ -1078,7 +1135,9 @@ impl Indexer {
                 })
                 .collect();
             let t_inc = Instant::now();
-            if change_plan.mode == IndexRunMode::Incremental && !incremental_paths.is_empty() {
+            if !incremental_paths.is_empty()
+                && (change_plan.mode == IndexRunMode::Incremental || force)
+            {
                 self.client
                     .delete_file_nodes_batch(
                         &repository_path,
@@ -1192,18 +1251,31 @@ impl Indexer {
                     .await?;
                     tombstoned_files += 1;
                 }
+                if let Some(hook) = &config.deleted_paths_hook {
+                    let evicted = hook
+                        .on_deleted_paths(&repository_path, branch.as_deref(), &del_paths)
+                        .await?;
+                    if evicted > 0 {
+                        info!(
+                            target: "cortex_indexer::metrics",
+                            evicted_vector_chunks = evicted,
+                            deleted_paths = del_paths.len(),
+                            "evicted vector chunks for deleted paths"
+                        );
+                    }
+                }
             }
             phase_incremental_cleanup_secs = t_ic.elapsed().as_secs_f64();
-        } else if force
+        } else if defer_node_writes
             && !timed_out
             && !branch_deleted_before_parse
             && let Some(br) = branch.as_deref()
         {
-            // A forced branch index is a rebuild, not an append. Delete the previous
-            // branch graph only after parsing completes, so a timeout cannot erase a
-            // healthy existing index.
+            // Deferred force+branch rebuild: delete the previous branch graph only after
+            // parsing completes, so a timeout cannot erase a healthy existing index.
             let branch_del = Instant::now();
             let deleted = delete_branch_index(&self.client, &repository_path, br).await?;
+            clear_branch_file_tombstones(&self.client, &repository_path, Some(br)).await?;
             deleted_files += deleted;
             phase_branch_delete_secs = branch_del.elapsed().as_secs_f64();
             info!(
@@ -1419,7 +1491,10 @@ impl Indexer {
                     symbol_count,
                     start.elapsed().as_millis() as u64,
                 );
-                record.file_hash_watermark = Some(file_hash_watermark_pairs(&cache_pairs));
+                record.file_hash_watermark = Some(file_hash_watermark_for_run(
+                    &cache_pairs,
+                    &change_plan.deleted_files,
+                ));
                 record.worktree_hash = Some(worktree_hash_from_plan(&change_plan, ch));
                 create_branch_index(&self.client, &record).await?;
             }
@@ -1440,23 +1515,11 @@ impl Indexer {
             )?;
         } else {
             warn!(
-                "Indexing timed out — skipping branch index and cache promotion for {}",
+                "Indexing timed out — skipping cache promotion and marking branch index stale for {}",
                 repository_path
             );
-            if let (Some(br), Some(ch)) = (&branch, &commit_hash) {
-                let mut record = BranchIndexRecord::new(
-                    &repository_path,
-                    br,
-                    ch,
-                    indexed_file_count,
-                    symbol_count,
-                    start.elapsed().as_millis() as u64,
-                );
-                record.is_stale = true;
-                record.graph_freshness = cortex_core::IndexFreshness::Partial;
-                record.last_failed_update_reason =
-                    Some("index update timed out before promotion".to_string());
-                create_branch_index(&self.client, &record).await?;
+            if let Some(br) = branch.as_deref() {
+                mark_branch_index_stale(&self.client, &repository_path, br).await?;
             }
         }
         let phase_promotion_secs = promo_t0.elapsed().as_secs_f64();
@@ -1575,12 +1638,68 @@ impl Indexer {
 }
 
 fn cache_key_for_path(path: &Path, repository_path: &str, branch: &Option<String>) -> String {
-    let path_key = path.to_string_lossy();
+    let path_key = path.display();
     if let Some(branch) = branch {
         format!("{repository_path}::{branch}::{path_key}")
     } else {
         format!("{repository_path}::{path_key}")
     }
+}
+
+fn hash_cache_key_prefix(repository_path: &str, branch: &Option<String>) -> String {
+    if let Some(branch) = branch {
+        format!("{repository_path}::{branch}::")
+    } else {
+        format!("{repository_path}::")
+    }
+}
+
+/// Paths present in the sled hash cache as indexed but absent from the current discovery set.
+fn detect_hash_cache_deletions(
+    cache: &sled::Db,
+    repository_path: &str,
+    branch: &Option<String>,
+    discovered_paths: &HashSet<String>,
+) -> Result<Vec<PathBuf>> {
+    use crate::incremental::FileIndexStatus;
+
+    let prefix = hash_cache_key_prefix(repository_path, branch);
+    let mut deleted = Vec::new();
+    for item in cache.scan_prefix(prefix.as_bytes()) {
+        let (key, value) = item.map_err(|e| CortexError::Io(e.to_string()))?;
+        let key_str = String::from_utf8_lossy(&key);
+        let Some(path_str) = key_str.strip_prefix(&prefix) else {
+            continue;
+        };
+        if discovered_paths.contains(path_str) {
+            continue;
+        }
+        if let Ok(state) = serde_json::from_slice::<crate::incremental::FileIndexState>(&value)
+            && state.status == FileIndexStatus::Deleted
+        {
+            continue;
+        }
+        deleted.push(PathBuf::from(path_str));
+    }
+    Ok(deleted)
+}
+
+async fn clear_branch_file_tombstones(
+    client: &GraphClient,
+    repository_path: &str,
+    branch: Option<&str>,
+) -> Result<()> {
+    let branch_value = branch.unwrap_or("");
+    let cypher = r#"
+        MATCH (t:FileTombstone {repository_path: $repository_path, branch: $branch})
+        DELETE t
+        "#;
+    let params = vec![
+        ("repository_path", repository_path.to_string()),
+        ("branch", branch_value.to_string()),
+    ];
+    client.query_with_params(cypher, params).await?;
+    Ok(())
 }
 
 fn effective_writer_batch(config: &IndexConfig) -> usize {
@@ -1727,7 +1846,7 @@ fn append_file_and_directory_nodes(
     root: &Path,
     branch: &Option<String>,
     repository_path: &str,
-    seen_dirs: &mut HashSet<String>,
+    _seen_dirs: &mut HashSet<String>,
     nodes: &mut Vec<CodeNode>,
     record: &crate::edge_spill::DeferredFileRecord,
 ) -> Result<()> {
@@ -1753,23 +1872,25 @@ fn append_file_and_directory_nodes(
     let chain = directory_chain(root, &file_path);
     for dir in chain {
         let dir_key = dir.display().to_string();
-        if seen_dirs.insert(dir_key.clone()) {
-            nodes.push(CodeNode {
-                id: format!("dir:{dir_key}"),
-                kind: EntityKind::Directory,
-                name: dir
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_string(),
-                path: Some(dir_key),
-                line_number: Some(1),
-                lang: None,
-                source: None,
-                docstring: None,
-                properties: build_branch_properties(branch, repository_path),
-            });
+        let dir_id = format!("dir:{dir_key}");
+        if nodes.iter().any(|n| n.id == dir_id) {
+            continue;
         }
+        nodes.push(CodeNode {
+            id: dir_id,
+            kind: EntityKind::Directory,
+            name: dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string(),
+            path: Some(dir_key),
+            line_number: Some(1),
+            lang: None,
+            source: None,
+            docstring: None,
+            properties: build_branch_properties(branch, repository_path),
+        });
     }
     Ok(())
 }
@@ -2054,20 +2175,34 @@ pub fn collect_discoverable_source_files(
     .0
 }
 
-#[allow(dead_code)]
-fn file_hash_watermark(files: &[IndexedFile]) -> String {
-    path_hash_watermark(
-        files
+fn file_hash_watermark_for_run(
+    indexed: &[(String, String)],
+    deleted: &[PathBuf],
+) -> String {
+    let deleted_owned: Vec<String> = deleted
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    path_hash_watermark_with_deletions(
+        indexed
             .iter()
-            .map(|file| (file.path.as_str(), file.content_hash.as_str())),
+            .map(|(path, hash)| (path.as_str(), hash.as_str())),
+        deleted_owned.iter().map(|path| path.as_str()),
     )
 }
 
+#[allow(dead_code)]
 fn file_hash_watermark_pairs(files: &[(String, String)]) -> String {
-    path_hash_watermark(
+    file_hash_watermark_for_run(files, &[])
+}
+
+#[allow(dead_code)]
+fn file_hash_watermark(files: &[IndexedFile]) -> String {
+    path_hash_watermark_with_deletions(
         files
             .iter()
-            .map(|(path, hash)| (path.as_str(), hash.as_str())),
+            .map(|file| (file.path.as_str(), file.content_hash.as_str())),
+        std::iter::empty::<&str>(),
     )
 }
 
@@ -2126,6 +2261,17 @@ mod tests {
     use super::*;
     use cortex_core::Language;
     use tempfile::TempDir;
+
+    #[test]
+    fn file_hash_watermark_for_run_includes_deletions() {
+        let indexed = vec![("src/keep.rs".to_string(), "abc".to_string())];
+        let baseline = file_hash_watermark_for_run(&indexed, &[]);
+        let with_delete = file_hash_watermark_for_run(
+            &indexed,
+            &[PathBuf::from("src/removed.rs")],
+        );
+        assert_ne!(baseline, with_delete);
+    }
 
     #[test]
     fn test_build_branch_properties() {
@@ -2322,7 +2468,7 @@ mod tests {
             collect_source_files_with_config(temp.path(), &cfg, &[], &["b.rs".to_string()], None);
 
         assert_eq!(files.len(), 1);
-        assert_eq!(files[0], a);
+        assert_eq!(files[0], a.canonicalize().unwrap());
     }
 
     #[test]
@@ -2389,6 +2535,71 @@ mod tests {
         assert_eq!(state.content_hash, "abc123");
         assert_eq!(state.branch.as_deref(), Some("main"));
         assert_eq!(state.revision, "rev1");
+    }
+
+    #[test]
+    fn detect_hash_cache_deletions_finds_removed_paths() {
+        let cache = sled::Config::new().temporary(true).open().unwrap();
+        let repo = "/repo";
+        let branch = Some("main".to_string());
+        let keep = PathBuf::from("/repo/src/keep.rs");
+        let removed = PathBuf::from("/repo/src/removed.rs");
+
+        let keep_state = crate::incremental::FileIndexState::from_content(
+            &keep,
+            "fn keep() {}",
+            repo,
+            Some("main"),
+            "rev1",
+        );
+        let removed_state = crate::incremental::FileIndexState::from_content(
+            &removed,
+            "fn removed() {}",
+            repo,
+            Some("main"),
+            "rev1",
+        );
+        cache
+            .insert(
+                cache_key_for_path(&keep, repo, &branch).as_bytes(),
+                serde_json::to_vec(&keep_state).unwrap(),
+            )
+            .unwrap();
+        cache
+            .insert(
+                cache_key_for_path(&removed, repo, &branch).as_bytes(),
+                serde_json::to_vec(&removed_state).unwrap(),
+            )
+            .unwrap();
+
+        let discovered: HashSet<String> = HashSet::from([keep.display().to_string()]);
+        let deleted =
+            detect_hash_cache_deletions(&cache, repo, &branch, &discovered).unwrap();
+        assert_eq!(deleted, vec![removed]);
+    }
+
+    #[test]
+    fn detect_hash_cache_deletions_ignores_existing_tombstones() {
+        let cache = sled::Config::new().temporary(true).open().unwrap();
+        let repo = "/repo";
+        let branch = Some("main".to_string());
+        let removed = PathBuf::from("/repo/src/removed.rs");
+        let tombstone = crate::incremental::FileIndexState::tombstone(
+            &removed,
+            repo,
+            Some("main"),
+            "rev1",
+        );
+        cache
+            .insert(
+                cache_key_for_path(&removed, repo, &branch).as_bytes(),
+                serde_json::to_vec(&tombstone).unwrap(),
+            )
+            .unwrap();
+
+        let deleted =
+            detect_hash_cache_deletions(&cache, repo, &branch, &HashSet::new()).unwrap();
+        assert!(deleted.is_empty());
     }
 
     #[test]

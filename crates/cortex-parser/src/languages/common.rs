@@ -102,16 +102,24 @@ fn make_entity_node(
 
 fn file_path_to_module_path(path: &Path) -> String {
     let mut s = path.to_string_lossy().replace('\\', "/");
-    for suffix in [".rs", ".py", ".ts", ".tsx", ".js", ".go", ".java"] {
+    const SUFFIXES: &[&str] = &[
+        ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".java", ".kt", ".kts",
+        ".php", ".rb", ".swift", ".json", ".sh", ".bash", ".c", ".h", ".cpp", ".hpp", ".cc",
+        ".cxx",
+    ];
+    for suffix in SUFFIXES {
         if let Some(stripped) = s.strip_suffix(suffix) {
             s = stripped.to_string();
             break;
         }
     }
-    s = s
-        .replace("/mod", "")
-        .replace("/__init__", "")
-        .replace("/index", "");
+    if s.ends_with("/mod") {
+        s.truncate(s.len() - 4);
+    } else if s.ends_with("/__init__") {
+        s.truncate(s.len() - 9);
+    } else if s.ends_with("/index") {
+        s.truncate(s.len() - 6);
+    }
     s.trim_matches('/').replace('/', "::")
 }
 
@@ -521,9 +529,192 @@ pub fn extract_all(
     }
 }
 
+// ── navigation placeholder helpers ────────────────────────────────────────────
+
+/// Build a map of symbol name → node id for same-file navigation resolution.
+pub fn local_symbol_index(nodes: &[CodeNode]) -> HashMap<String, String> {
+    let mut index = HashMap::new();
+    for node in nodes {
+        let resolvable = matches!(
+            node.kind,
+            EntityKind::Class
+                | EntityKind::Struct
+                | EntityKind::Trait
+                | EntityKind::Interface
+                | EntityKind::Enum
+                | EntityKind::TypeAlias
+                | EntityKind::Variable
+                | EntityKind::Constant
+                | EntityKind::Parameter
+                | EntityKind::Property
+        );
+        if resolvable {
+            index
+                .entry(node.name.clone())
+                .or_insert_with(|| node.id.clone());
+        }
+    }
+    index
+}
+
+pub fn call_target_id(name: &str) -> String {
+    format!("call_target:{name}")
+}
+
+/// Resolve a navigation symbol to a concrete node id or a `call_target:` placeholder.
+pub fn resolve_navigation_target(name: &str, local_symbols: &HashMap<String, String>) -> String {
+    local_symbols
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| call_target_id(name))
+}
+
+pub fn push_unique_edge(edges: &mut Vec<CodeEdge>, edge: CodeEdge) {
+    let exists = edges
+        .iter()
+        .any(|e| e.from == edge.from && e.to == edge.to && e.kind == edge.kind);
+    if !exists {
+        edges.push(edge);
+    }
+}
+
+fn is_type_definition_parent(kind: &str) -> bool {
+    matches!(
+        kind,
+        "struct_item"
+            | "struct_specifier"
+            | "class_declaration"
+            | "class_definition"
+            | "interface_declaration"
+            | "enum_item"
+            | "enum_declaration"
+            | "enum_specifier"
+            | "trait_item"
+            | "trait_declaration"
+            | "type_alias_declaration"
+            | "type_item"
+            | "impl_item"
+            | "object_declaration"
+    )
+}
+
+/// True when `node` names a type (struct/class/enum/trait) rather than referencing one.
+pub fn is_type_definition_site(node: Node<'_>) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    if is_type_definition_parent(parent.kind()) {
+        return true;
+    }
+    parent.kind() == "type_spec"
+        && parent
+            .child_by_field_name("name")
+            .is_some_and(|name_node| name_node.id() == node.id())
+}
+
+/// True when `node` is the callee of a call expression (e.g. `obj.method()`).
+pub fn is_call_expression_callee(node: Node<'_>) -> bool {
+    let mut current = Some(node);
+    while let Some(n) = current {
+        let Some(parent) = n.parent() else {
+            break;
+        };
+        if parent.kind() == "call_expression" || parent.kind() == "call" {
+            let callee = parent
+                .child_by_field_name("function")
+                .or_else(|| parent.child_by_field_name("method"));
+            if callee.is_some_and(|func| {
+                node.start_byte() >= func.start_byte() && node.end_byte() <= func.end_byte()
+            }) {
+                return true;
+            }
+        }
+        current = Some(parent);
+    }
+    false
+}
+
+/// Emit `TYPE_REFERENCE` and `FIELD_ACCESS` edges, resolving same-file symbols when possible.
+#[allow(clippy::too_many_arguments)]
+pub fn augment_placeholder_edges(
+    source: &str,
+    file_node_id: &str,
+    tree: &Tree,
+    ts_lang: &tree_sitter::Language,
+    type_ref_query: &str,
+    field_access_query: &str,
+    nodes: &[CodeNode],
+    edges: &mut Vec<CodeEdge>,
+) {
+    let src = source.as_bytes();
+    let root = tree.root_node();
+    let local_symbols = local_symbol_index(nodes);
+
+    if let Ok(type_q) = Query::new(ts_lang, type_ref_query) {
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&type_q, root, src);
+        while let Some(m) = matches.next() {
+            for cap in m.captures.iter() {
+                if is_type_definition_site(cap.node) {
+                    continue;
+                }
+                let name = node_text(cap.node, src).trim().to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let mut props = HashMap::new();
+                props.insert("symbol_name".into(), name.clone());
+                push_unique_edge(
+                    edges,
+                    CodeEdge {
+                        from: file_node_id.to_string(),
+                        to: resolve_navigation_target(&name, &local_symbols),
+                        kind: EdgeKind::TypeReference,
+                        properties: props,
+                    },
+                );
+            }
+        }
+    }
+
+    if let Ok(field_q) = Query::new(ts_lang, field_access_query) {
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&field_q, root, src);
+        while let Some(m) = matches.next() {
+            for cap in m.captures.iter() {
+                if is_call_expression_callee(cap.node) {
+                    continue;
+                }
+                let name = node_text(cap.node, src).trim().to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let mut props = HashMap::new();
+                props.insert("symbol_name".into(), name.clone());
+                push_unique_edge(
+                    edges,
+                    CodeEdge {
+                        from: file_node_id.to_string(),
+                        to: resolve_navigation_target(&name, &local_symbols),
+                        kind: EdgeKind::FieldAccess,
+                        properties: props,
+                    },
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{normalize_import_text, truncate_source_snippet};
+    use super::{
+        call_target_id, file_path_to_module_path, is_call_expression_callee,
+        is_type_definition_site, local_symbol_index, normalize_import_text, resolve_navigation_target,
+        truncate_source_snippet,
+    };
+    use cortex_core::{CodeNode, EntityKind, Language};
+    use std::collections::HashMap;
+    use std::path::Path;
 
     #[test]
     fn truncate_source_snippet_preserves_utf8_boundaries() {
@@ -574,5 +765,94 @@ mod tests {
     #[test]
     fn normalize_import_noop_for_clean_module() {
         assert_eq!(normalize_import_text("os.path"), "os.path");
+    }
+
+    #[test]
+    fn file_path_to_module_path_strips_common_extensions() {
+        assert_eq!(
+            file_path_to_module_path(Path::new("src/models/user.kt")),
+            "src::models::user"
+        );
+        assert_eq!(
+            file_path_to_module_path(Path::new("lib/helper.php")),
+            "lib::helper"
+        );
+    }
+
+    #[test]
+    fn resolve_navigation_target_prefers_local_symbol() {
+        let mut locals = HashMap::new();
+        locals.insert("User".into(), "struct:src/user.rs:User:1".into());
+        assert_eq!(
+            resolve_navigation_target("User", &locals),
+            "struct:src/user.rs:User:1"
+        );
+        assert_eq!(
+            resolve_navigation_target("Remote", &locals),
+            call_target_id("Remote")
+        );
+    }
+
+    #[test]
+    fn local_symbol_index_collects_types_and_fields() {
+        let nodes = vec![
+            CodeNode {
+                id: "struct:main.rs:Point:1".into(),
+                kind: EntityKind::Struct,
+                name: "Point".into(),
+                path: None,
+                line_number: None,
+                lang: Some(Language::Rust),
+                source: None,
+                docstring: None,
+                properties: HashMap::new(),
+            },
+            CodeNode {
+                id: "var:main.rs:x:2".into(),
+                kind: EntityKind::Variable,
+                name: "x".into(),
+                path: None,
+                line_number: None,
+                lang: Some(Language::Rust),
+                source: None,
+                docstring: None,
+                properties: HashMap::new(),
+            },
+        ];
+        let index = local_symbol_index(&nodes);
+        assert_eq!(index.get("Point").unwrap(), "struct:main.rs:Point:1");
+        assert_eq!(index.get("x").unwrap(), "var:main.rs:x:2");
+    }
+
+    #[test]
+    #[cfg(feature = "lang-rust")]
+    fn rust_type_definition_site_detected() {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .unwrap();
+        let source = "struct Point { x: i32 }";
+        let tree = parser.parse(source, None).unwrap();
+        let type_node = tree
+            .root_node()
+            .descendant_for_byte_range(7, 12)
+            .expect("type identifier");
+        assert!(is_type_definition_site(type_node));
+    }
+
+    #[test]
+    #[cfg(feature = "lang-rust")]
+    fn rust_call_expression_callee_detected() {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .unwrap();
+        let source = "fn main() { obj.method(); }";
+        let tree = parser.parse(source, None).unwrap();
+        let field_node = tree
+            .root_node()
+            .descendant_for_byte_range(source.find("method").unwrap(), source.find("method").unwrap() + 6)
+            .expect("method identifier");
+        assert!(is_call_expression_callee(field_node));
     }
 }

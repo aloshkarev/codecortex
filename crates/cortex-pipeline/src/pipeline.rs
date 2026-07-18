@@ -12,7 +12,7 @@ use tracing::{Level, info, instrument, span};
 /// Pipeline for processing code through multiple stages.
 ///
 /// Stages are executed in order (Extract → Cognify → Embed → Load).
-/// Each stage transforms the context for the next stage.
+/// Built-in Embed and Load stages are non-production stubs — see crate-level docs.
 pub struct Pipeline {
     stages: Vec<Arc<dyn Stage>>,
     /// Shared state for progress tracking

@@ -4,12 +4,12 @@
 use crate::cache::L1Cache;
 use crate::capsule::{ContextCapsuleBuilder, GraphSearchResult};
 use crate::contracts::{
-    EnvelopeBuilder, FreshnessState, OmittedItem, ResponseScope, SourcePolicy, TokenBudget,
+    EnvelopeBuilder, OmittedItem, ResponseScope, SourcePolicy, TokenBudget,
     WARNING_FALLBACK_TO_LEXICAL, WARNING_VECTOR_STORE_UNAVAILABLE,
 };
 use crate::handler::{
-    capsule_cache_hash, detect_intent, mcp_scaled_budget, redact_secrets, simple_lexical_score,
-    warning_with_reason,
+    capsule_cache_hash, detect_intent, label_from_freshness_state, mcp_scaled_budget, redact_secrets,
+    resolve_repo_scope, simple_lexical_score, warning_with_reason,
 };
 use crate::metrics::global_metrics;
 use crate::requests::ContextCapsuleReq;
@@ -53,8 +53,8 @@ pub(crate) async fn get_context_capsule(
         .clone()
         .unwrap_or_else(|| detect_intent(req.query.as_str()).to_string());
     let filters = req.path_filter.clone().unwrap_or_default();
-    let repo_scope = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
-    let cache_revision = repo_scope.clone();
+    let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
+    let cache_revision = h.repo_cache_revision(&repo_scope).await;
 
     let mut items = Vec::<Value>::new();
     let mut token_estimate = 0usize;
@@ -74,7 +74,11 @@ pub(crate) async fn get_context_capsule(
                 &filters,
             ),
         );
-        if let (Some(cached), _) = cache.get::<Value>(&key, &cache_revision) {
+        if let (Some(mut cached), _) = cache.get::<Value>(&key, &cache_revision) {
+            let (freshness, mut freshness_warnings) = h
+                .refresh_cached_envelope_freshness(&repo_scope, &filters, &mut cached)
+                .await;
+            warnings.append(&mut freshness_warnings);
             let baseline_sample: String = cached
                 .get("capsule_items")
                 .and_then(Value::as_array)
@@ -92,7 +96,10 @@ pub(crate) async fn get_context_capsule(
             if req.if_none_match.as_deref() == Some(etag.as_str()) {
                 return Ok(crate::savings::finish_not_modified_response(
                     h.savings_enabled(),
-                    EnvelopeBuilder::new(started).audit_tool("get_context_capsule"),
+                    EnvelopeBuilder::new(started)
+                        .audit_tool("get_context_capsule")
+                        .freshness(freshness)
+                        .warnings(warnings.clone()),
                     &etag,
                     "get_context_capsule",
                     Some(&repo_scope),
@@ -103,7 +110,9 @@ pub(crate) async fn get_context_capsule(
             return Ok(h.finish_counted_tool(
                 EnvelopeBuilder::new(started)
                     .audit_tool("get_context_capsule")
-                    .etag(&etag),
+                    .etag(&etag)
+                    .freshness(freshness)
+                    .warnings(warnings.clone()),
                 cached,
                 "get_context_capsule",
                 Some(&repo_scope),
@@ -354,6 +363,11 @@ pub(crate) async fn get_context_capsule(
     } else {
         Vec::new()
     };
+    let (freshness, mut freshness_warnings) = h
+        .agent_envelope_freshness(&repo_scope, &filters)
+        .await;
+    warnings.append(&mut freshness_warnings);
+    let freshness_label = label_from_freshness_state(&freshness);
     let payload = json!({
         "intent_detected": capsule_result.intent_detected,
         "capsule_items": capsule_items,
@@ -361,7 +375,7 @@ pub(crate) async fn get_context_capsule(
         "token_budget": max_tokens,
         "threshold_used": capsule_result.threshold_used,
         "fallback_relaxed": capsule_result.fallback_relaxed || !warnings.is_empty(),
-        "freshness": "unknown",
+        "freshness": freshness_label,
         "source_policy": "snippets"
     });
     if h.tool_enabled("cache", true) {
@@ -409,7 +423,7 @@ pub(crate) async fn get_context_capsule(
             .partial(partial)
             .warnings(warnings.clone())
             .cost_class("bounded")
-            .freshness(FreshnessState::Unknown)
+            .freshness(freshness)
             .token_budget(TokenBudget {
                 requested_tokens: max_tokens,
                 estimated_tokens: token_estimate,
@@ -456,11 +470,12 @@ pub(crate) async fn get_patch_context(
             None,
         ));
     }
-    let repo_scope = req
-        .include_paths
-        .as_ref()
-        .and_then(|v| v.first().cloned())
-        .unwrap_or_else(|| ".".to_string());
+    let repo_scope = resolve_repo_scope(
+        req.include_paths
+            .as_ref()
+            .and_then(|v| v.first())
+            .map(String::as_str),
+    );
     let client = match h.graph_client().await {
         Ok(c) => c,
         Err(_) => {
@@ -509,7 +524,7 @@ pub(crate) async fn get_delta_context(
             ));
         }
     };
-    let repo = req.repo_path.clone().unwrap_or_else(|| ".".to_string());
+    let repo = resolve_repo_scope(req.repo_path.as_deref());
     let source = req.source_branch.clone().unwrap_or_else(|| "HEAD".to_string());
     let target = req.target_branch.clone().unwrap_or_else(|| "main".to_string());
     let delta = crate::intelligence::compute_delta_context(

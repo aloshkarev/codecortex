@@ -63,7 +63,7 @@ pub use hybrid::{HybridResult, HybridSearch, SearchType};
 pub use json_store::JsonStore;
 #[cfg(feature = "lancedb")]
 pub use lancedb_store::LanceStore;
-pub use schema::{VectorDocument, VectorMetadata};
+pub use schema::{VectorDocument, VectorMetadata, FRESHNESS_METADATA_KEY};
 pub use static_embedder::{FallbackEmbedder, StaticEmbedder};
 
 use async_trait::async_trait;
@@ -143,6 +143,76 @@ pub trait VectorStore: Send + Sync {
 
     /// Check if the store is healthy
     async fn health_check(&self) -> Result<bool, VectorError>;
+
+    /// Delete prior chunks for the same repository/path/branch (older revisions).
+    async fn evict_stale_chunks_for_path(
+        &self,
+        repository: &str,
+        path: &str,
+        branch: Option<&str>,
+    ) -> Result<usize, VectorError> {
+        let mut filter = HashMap::new();
+        filter.insert(
+            "repository".to_string(),
+            MetadataValue::String(repository.to_string()),
+        );
+        filter.insert("path".to_string(), MetadataValue::String(path.to_string()));
+        if let Some(branch) = branch {
+            filter.insert(
+                "branch".to_string(),
+                MetadataValue::String(branch.to_string()),
+            );
+        }
+        self.delete_by_filter(filter).await
+    }
+}
+
+/// Mark every document in a batch as freshly indexed.
+pub fn mark_documents_fresh(documents: &mut [VectorDocument]) {
+    for doc in documents.iter_mut() {
+        doc.metadata.mark_fresh();
+    }
+}
+
+/// Evict prior revision chunks before upserting replacements.
+pub async fn evict_stale_chunks_for_documents(
+    store: &dyn VectorStore,
+    documents: &[VectorDocument],
+) -> Result<usize, VectorError> {
+    let mut evicted = 0usize;
+    let mut seen = std::collections::HashSet::new();
+    for doc in documents {
+        let (Some(repository), Some(path)) = (
+            doc.metadata.repository.as_deref(),
+            doc.metadata.path.as_deref(),
+        ) else {
+            continue;
+        };
+        let branch = doc.metadata.branch.as_deref().unwrap_or("");
+        let key = (repository, path, branch);
+        if seen.insert(key) {
+            evicted += store
+                .evict_stale_chunks_for_path(repository, path, doc.metadata.branch.as_deref())
+                .await?;
+        }
+    }
+    Ok(evicted)
+}
+
+/// Remove all vector chunks for `paths` under `repository` (any revision).
+pub async fn evict_paths_from_store(
+    store: &dyn VectorStore,
+    repository: &str,
+    paths: &[String],
+    branch: Option<&str>,
+) -> Result<usize, VectorError> {
+    let mut evicted = 0usize;
+    for path in paths {
+        evicted += store
+            .evict_stale_chunks_for_path(repository, path, branch)
+            .await?;
+    }
+    Ok(evicted)
 }
 
 /// Metadata value types

@@ -83,6 +83,15 @@ CLI shorthand parity:
 
 This keeps MCP payload filters and CLI analyze scope guidance 1:1.
 
+## Freshness and trust
+
+- `index_status` and `explain_index_freshness` return `graph`, `vector`, and `overall` freshness labels.
+- Response envelopes include per-tool `freshness`; high-confidence impact tools refuse blast-radius narrative when not `fresh`.
+- `unknown` means repository not registered or backend unavailable — not a skipped check.
+- `warming` is set when index jobs are queued or processing.
+- Scoped `include_paths` use hash watermarks via `path_freshness` (may differ from repo-wide graph).
+- All handlers resolve repository scope through canonical `resolve_repo_scope` (`graph_repository_path_for_index`).
+
 ## Development checks
 
 ```bash

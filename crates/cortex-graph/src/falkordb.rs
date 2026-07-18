@@ -262,7 +262,11 @@ fn redis_value_to_json(value: &redis::Value) -> JsonValue {
             .unwrap_or(JsonValue::Null),
         redis::Value::Boolean(b) => JsonValue::Bool(*b),
         redis::Value::Array(items) => {
-            JsonValue::Array(items.iter().map(redis_value_to_json).collect())
+            if let Some(obj) = kv_pair_array_to_json(items) {
+                obj
+            } else {
+                JsonValue::Array(items.iter().map(redis_value_to_json).collect())
+            }
         }
         redis::Value::Map(map) => {
             let obj = map
@@ -298,5 +302,83 @@ fn redis_value_to_json(value: &redis::Value) -> JsonValue {
             JsonValue::Array(data.iter().map(redis_value_to_json).collect())
         }
         redis::Value::ServerError(e) => JsonValue::String(format!("{e:?}")),
+    }
+}
+
+/// FalkorDB encodes node/path values as `[[key, value], ...]` arrays.
+fn kv_pair_array_to_json(items: &[redis::Value]) -> Option<JsonValue> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut obj = serde_json::Map::new();
+    for item in items {
+        let redis::Value::Array(pair) = item else {
+            return None;
+        };
+        if pair.len() != 2 {
+            return None;
+        }
+        let key = redis_value_to_string(&pair[0])?;
+        let value = redis_value_to_json(&pair[1]);
+        if key == "properties" {
+            flatten_properties_into(&mut obj, &value);
+        } else {
+            obj.insert(key, value);
+        }
+    }
+    Some(JsonValue::Object(obj))
+}
+
+fn flatten_properties_into(target: &mut serde_json::Map<String, JsonValue>, value: &JsonValue) {
+    if let JsonValue::Object(map) = value {
+        for (key, val) in map {
+            target.entry(key.clone()).or_insert_with(|| val.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use redis::Value;
+
+    #[test]
+    fn kv_pair_array_flattens_node_properties() {
+        let raw = Value::Array(vec![
+            Value::Array(vec![
+                Value::BulkString(b"id".to_vec()),
+                Value::Int(42),
+            ]),
+            Value::Array(vec![
+                Value::BulkString(b"labels".to_vec()),
+                Value::Array(vec![Value::BulkString(b"Function".to_vec())]),
+            ]),
+            Value::Array(vec![
+                Value::BulkString(b"properties".to_vec()),
+                Value::Array(vec![
+                    Value::Array(vec![
+                        Value::BulkString(b"name".to_vec()),
+                        Value::BulkString(b"main".to_vec()),
+                    ]),
+                    Value::Array(vec![
+                        Value::BulkString(b"kind".to_vec()),
+                        Value::BulkString(b"Function".to_vec()),
+                    ]),
+                ]),
+            ]),
+        ]);
+
+        let parsed = redis_value_to_json(&raw);
+        let obj = parsed.as_object().expect("node object");
+        assert_eq!(obj.get("id").and_then(|v| v.as_i64()), Some(42));
+        assert_eq!(obj.get("name").and_then(|v| v.as_str()), Some("main"));
+        assert_eq!(obj.get("kind").and_then(|v| v.as_str()), Some("Function"));
+    }
+
+    #[test]
+    fn regular_arrays_stay_arrays() {
+        let raw = Value::Array(vec![Value::Int(1), Value::Int(2)]);
+        let parsed = redis_value_to_json(&raw);
+        assert!(parsed.is_array());
     }
 }

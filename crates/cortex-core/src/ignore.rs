@@ -481,7 +481,6 @@ mod tests {
         }
         fn walk_dir(
             dir: &Path,
-            root: &Path,
             walker: &CortexIgnoreWalker,
             collected: &HashSet<PathBuf>,
         ) {
@@ -491,7 +490,7 @@ mod tests {
             for entry in read.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
-                    walk_dir(&path, root, walker, collected);
+                    walk_dir(&path, walker, collected);
                 } else if path.is_file() {
                     let canon = canonicalize_lossy(&path);
                     if collected.contains(&canon) {
@@ -506,7 +505,7 @@ mod tests {
             }
         }
         let set: HashSet<_> = collected.iter().map(|p| canonicalize_lossy(p)).collect();
-        walk_dir(root, root, walker, &set);
+        walk_dir(root, walker, &set);
     }
 
     #[test]

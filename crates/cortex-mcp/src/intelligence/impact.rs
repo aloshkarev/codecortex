@@ -1,7 +1,10 @@
 //! Impact graph computation (shared by get_impact_graph and A2A analyzer).
 
 use super::pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
-use super::{freshness::path_freshness, tool_router};
+use super::{
+    annotate_impact_payload, apply_high_confidence_freshness_guard, freshness::repo_envelope_freshness,
+    tool_router,
+};
 use cortex_a2a::payload::RiskLevel;
 use cortex_a2a::services::ImpactSummary;
 use cortex_analyzer::Analyzer;
@@ -306,16 +309,19 @@ pub async fn build_impact_pack(
     params: &ImpactGraphParams,
     workflow: Option<&str>,
 ) -> IntelligencePack {
-    let (payload, mut warnings, partial) = compute_impact_graph(client, analyzer, params).await;
+    let (mut payload, mut warnings, mut partial) = compute_impact_graph(client, analyzer, params).await;
     if partial {
         warnings.push("partial_response".to_string());
     }
-    let freshness_label = path_freshness(client, repo_path, include_paths)
-        .await
-        .unwrap_or_else(|_| "unknown".to_string());
-    if freshness_label != "fresh" {
-        warnings.push(format!("index freshness is {freshness_label}"));
-    }
+    let (freshness_label, mut envelope_warnings) =
+        repo_envelope_freshness(client, repo_path, include_paths)
+            .await
+            .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+    warnings.append(&mut envelope_warnings);
+    let guard = apply_high_confidence_freshness_guard(&freshness_label, "get_impact_graph");
+    annotate_impact_payload(&mut payload, &guard);
+    warnings.extend(guard.warnings);
+    partial |= guard.partial;
     let estimated = (payload.to_string().len() / 4).min(params.budget_tokens as usize);
     let mut pack = IntelligencePack::new(
         payload,
@@ -324,6 +330,7 @@ pub async fn build_impact_pack(
             warnings,
             budget_tokens: params.budget_tokens,
             estimated_tokens: estimated,
+            partial_response: partial,
             ..IntelligenceMeta::default()
         },
     )

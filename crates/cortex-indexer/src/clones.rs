@@ -98,6 +98,10 @@ mod tests {
     #[test]
     fn accumulator_collects_function_bodies() {
         let mut acc = CloneAccumulator::default();
+        let body: String = (0..60)
+            .map(|i| format!("let value{i} = {i};"))
+            .collect::<Vec<_>>()
+            .join(" ");
         let file = IndexedFile {
             path: "a.rs".into(),
             language: Language::Rust,
@@ -109,7 +113,7 @@ mod tests {
                 path: Some("a.rs".into()),
                 line_number: Some(1),
                 lang: Some(Language::Rust),
-                source: Some("fn foo() { let x = 1; let y = 2; let z = x + y; return z; }".into()),
+                source: Some(format!("fn foo() {{ {body} }}")),
                 docstring: None,
                 properties: HashMap::new(),
             }],

@@ -88,6 +88,7 @@ pub struct SmartDebouncer {
     last_process_time: Instant,
     events_this_second: usize,
     second_start: Instant,
+    events_dropped: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +108,7 @@ impl SmartDebouncer {
             last_process_time: Instant::now(),
             events_this_second: 0,
             second_start: Instant::now(),
+            events_dropped: 0,
         }
     }
 
@@ -136,7 +138,8 @@ impl SmartDebouncer {
 
         self.events_this_second += 1;
         if self.config.rate_limit && self.events_this_second > self.config.max_events_per_sec {
-            return; // Skip event due to rate limiting
+            self.events_dropped += 1;
+            return;
         }
 
         self.event_queue.push_back(QueuedEvent {
@@ -146,9 +149,10 @@ impl SmartDebouncer {
             priority,
         });
 
-        // Trim queue if too large
+        // Trim queue if too large (drop oldest first)
         while self.event_queue.len() > self.config.max_queue_size {
             self.event_queue.pop_front();
+            self.events_dropped += 1;
         }
     }
 
@@ -235,6 +239,11 @@ impl SmartDebouncer {
     pub fn clear(&mut self) {
         self.event_queue.clear();
     }
+
+    /// Events dropped due to rate limiting or queue trimming.
+    pub fn dropped_count(&self) -> u64 {
+        self.events_dropped
+    }
 }
 
 #[cfg(test)]
@@ -318,6 +327,44 @@ mod tests {
         assert!(debouncer.has_ready_events());
         let events = debouncer.get_ready_events();
         assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn rate_limiting_tracks_drops() {
+        let mut debouncer = SmartDebouncer::new(DebounceConfig {
+            max_events_per_sec: 5,
+            rate_limit: true,
+            ..Default::default()
+        });
+
+        for i in 0..10 {
+            debouncer.add_event(
+                PathBuf::from(format!("/test/file{}.rs", i)),
+                FileEventKind::Modified,
+            );
+        }
+
+        assert!(debouncer.dropped_count() > 0);
+        assert!(debouncer.pending_count() <= 10);
+    }
+
+    #[test]
+    fn queue_trim_tracks_drops() {
+        let mut debouncer = SmartDebouncer::new(DebounceConfig {
+            max_queue_size: 2,
+            rate_limit: false,
+            ..Default::default()
+        });
+
+        for i in 0..5 {
+            debouncer.add_event(
+                PathBuf::from(format!("/test/file{}.rs", i)),
+                FileEventKind::Modified,
+            );
+        }
+
+        assert_eq!(debouncer.pending_count(), 2);
+        assert_eq!(debouncer.dropped_count(), 3);
     }
 
     #[test]

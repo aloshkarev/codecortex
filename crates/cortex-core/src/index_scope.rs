@@ -28,8 +28,37 @@ pub fn graph_repository_path_for_index(scan_path: &Path, override_path: Option<&
 
 /// Lossy canonical `PathBuf` (falls back to the input on error).
 /// Single source of truth for lossy canonicalization used for keys, walks, and display.
-pub(crate) fn canonicalize_lossy(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+///
+/// When `path` does not exist, canonicalizes the longest existing ancestor and re-appends
+/// the missing suffix so comparisons stay consistent with [`normalize_root`] (e.g. `/var` vs
+/// `/private/var` on macOS).
+pub fn canonicalize_lossy(path: &Path) -> PathBuf {
+    if let Ok(canon) = path.canonicalize() {
+        return canon;
+    }
+
+    let mut suffix = PathBuf::new();
+    let mut current = path;
+    while !current.exists() {
+        if let Some(name) = current.file_name() {
+            suffix = PathBuf::from(name).join(suffix);
+        }
+        current = match current.parent() {
+            Some(parent) => parent,
+            None => return path.to_path_buf(),
+        };
+    }
+
+    current
+        .canonicalize()
+        .map(|canon| {
+            if suffix.as_os_str().is_empty() {
+                canon
+            } else {
+                canon.join(suffix)
+            }
+        })
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Lossy canonical path string for stable FalkorDB `repository_path` / branch-index keys.
@@ -68,5 +97,17 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let got = graph_repository_path_for_index(&dir, None);
         assert!(got.contains("cortex_index_scope_test"));
+    }
+
+    #[test]
+    fn canonicalize_lossy_resolves_nonexistent_path_under_existing_dir() {
+        let dir = std::env::temp_dir().join("cortex_canon_lossy_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let missing = dir.join("src").join("deleted.rs");
+        let canon = canonicalize_lossy(&missing);
+        let canon_src = canonicalize_lossy(&dir.join("src"));
+        assert!(canon.starts_with(&canon_src));
+        assert_eq!(canon.file_name().unwrap(), "deleted.rs");
     }
 }

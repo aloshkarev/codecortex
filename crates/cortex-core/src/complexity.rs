@@ -43,10 +43,7 @@ pub fn compute_cognitive_complexity(source: &str) -> u32 {
             || matches_keyword(tail, "for(")
             || matches_keyword(tail, "while ")
             || matches_keyword(tail, "while(")
-        {
-            complexity += 1 + nesting_level;
-            nesting_level += 1;
-        } else if matches_keyword(tail, "switch ")
+            || matches_keyword(tail, "switch ")
             || matches_keyword(tail, "switch(")
             || matches_keyword(tail, "match ")
             || matches_keyword(tail, "match(")

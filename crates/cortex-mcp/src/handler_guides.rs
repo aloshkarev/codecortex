@@ -392,6 +392,16 @@ pub(crate) fn freshness_state_from_label(label: &str) -> FreshnessState {
     }
 }
 
+pub(crate) fn label_from_freshness_state(state: &FreshnessState) -> &'static str {
+    match state {
+        FreshnessState::Fresh => "fresh",
+        FreshnessState::Warming => "warming",
+        FreshnessState::Stale => "stale",
+        FreshnessState::Partial => "partial",
+        FreshnessState::Unknown => "unknown",
+    }
+}
+
 pub(crate) fn tool_card_for(name: &str) -> Option<ToolCard> {
     tool_metadata_for(name).copied().map(|metadata| ToolCard {
         metadata,

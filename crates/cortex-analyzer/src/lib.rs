@@ -78,7 +78,8 @@ pub mod symbol_resolve;
 pub use analyzer::{AnalyzePathFilters, Analyzer};
 pub use clones::{CloneCandidate, FunctionBody, find_clone_pairs, tokenize_body};
 pub use code_smells::{
-    CodeSmell, FunctionMetrics, Severity, SmellCategory, SmellConfig, SmellDetector, SmellType,
+    CodeSmell, FunctionMetrics, MAX_REVIEW_GRAPH_IMPACT_SYMBOLS, MAX_SMELL_SOURCE_BYTES, Severity,
+    SmellCategory, SmellConfig, SmellDetector, SmellType,
 };
 pub use context::{ProjectAnalysisContext, ProjectSymbolIndex, SymbolLocation};
 pub use coupling::{

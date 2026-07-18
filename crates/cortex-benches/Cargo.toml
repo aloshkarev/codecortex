@@ -6,6 +6,10 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[lib]
+name = "cortex_benches"
+path = "src/lib.rs"
+
 [dependencies]
 cortex-mcp = { path = "../cortex-mcp" }
 cortex-parser = { path = "../cortex-parser" }

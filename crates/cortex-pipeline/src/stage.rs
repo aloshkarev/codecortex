@@ -59,13 +59,15 @@ pub trait Stage: Send + Sync {
     async fn process(&self, context: &mut PipelineContext) -> Result<StageResult>;
 }
 
-/// Extract Stage: Parse source files into entities.
+/// Extract Stage: Collect file-level entities from pipeline input.
 ///
 /// This stage:
-/// - Detects file language
-/// - Parses code using tree-sitter
-/// - Extracts functions, classes, modules
-/// - Builds initial entity graph
+/// - Detects file language from extension metadata
+/// - Reads supported files under size limits
+/// - Emits one module-level [`ExtractedEntity`] per file
+///
+/// **Not production parsing:** does not invoke `cortex-parser` or build an AST. Function/class
+/// extraction and relationship discovery belong in a future stage or in `cortex-indexer`.
 pub struct ExtractStage {
     /// Supported file extensions
     extensions: Vec<String>,
@@ -138,13 +140,17 @@ impl Stage for ExtractStage {
         // Process based on input type
         match &context.input {
             crate::context::PipelineInput::File(path) => {
-                let entities = self.extract_file(path)?;
+                let (entities, skipped, warnings) = self.extract_file(path)?;
                 result.processed_count = entities.len();
+                result.skipped_count = skipped;
+                result.warnings.extend(warnings);
                 context.extracted.extend(entities);
             }
             crate::context::PipelineInput::Directory(path) => {
-                let entities = self.extract_directory(path)?;
+                let (entities, skipped, warnings) = self.extract_directory(path)?;
                 result.processed_count = entities.len();
+                result.skipped_count = skipped;
+                result.warnings.extend(warnings);
                 context.extracted.extend(entities);
             }
             crate::context::PipelineInput::Content {
@@ -168,33 +174,78 @@ impl Stage for ExtractStage {
 }
 
 impl ExtractStage {
-    fn extract_file(&self, path: &std::path::Path) -> Result<Vec<ExtractedEntity>> {
+    fn extract_file(&self, path: &std::path::Path) -> Result<(Vec<ExtractedEntity>, usize, Vec<String>)> {
         let metadata = std::fs::metadata(path)?;
         if metadata.len() > self.max_file_size as u64 {
-            return Ok(vec![]);
+            return Ok((
+                vec![],
+                1,
+                vec![format!(
+                    "skipped {}: file size {} exceeds max {}",
+                    path.display(),
+                    metadata.len(),
+                    self.max_file_size
+                )],
+            ));
         }
 
         let content = std::fs::read_to_string(path)?;
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
 
         if !self.extensions.iter().any(|e| e == ext) {
-            return Ok(vec![]);
+            return Ok((
+                vec![],
+                1,
+                vec![format!(
+                    "skipped {}: extension {:?} not in supported set",
+                    path.display(),
+                    ext
+                )],
+            ));
         }
 
         let entity = self.extract_content(&path.display().to_string(), &content, Some(ext))?;
-        Ok(vec![entity])
+        Ok((vec![entity], 0, Vec::new()))
     }
 
-    fn extract_directory(&self, path: &std::path::Path) -> Result<Vec<ExtractedEntity>> {
+    fn extract_directory(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<(Vec<ExtractedEntity>, usize, Vec<String>)> {
         let mut entities = Vec::new();
-        for entry in walkdir::WalkDir::new(path).into_iter().flatten() {
-            if entry.file_type().is_file()
-                && let Ok(file_entities) = self.extract_file(entry.path())
-            {
-                entities.extend(file_entities);
+        let mut skipped = 0;
+        let mut warnings = Vec::new();
+
+        for entry in walkdir::WalkDir::new(path).into_iter() {
+            match entry {
+                Ok(entry) => {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    match self.extract_file(entry.path()) {
+                        Ok((file_entities, file_skipped, file_warnings)) => {
+                            skipped += file_skipped;
+                            warnings.extend(file_warnings);
+                            entities.extend(file_entities);
+                        }
+                        Err(err) => {
+                            skipped += 1;
+                            warnings.push(format!(
+                                "skipped {}: {}",
+                                entry.path().display(),
+                                err
+                            ));
+                        }
+                    }
+                }
+                Err(err) => {
+                    skipped += 1;
+                    warnings.push(format!("directory walk error under {}: {err}", path.display()));
+                }
             }
         }
-        Ok(entities)
+
+        Ok((entities, skipped, warnings))
     }
 
     fn extract_content(
@@ -231,13 +282,14 @@ impl ExtractStage {
     }
 }
 
-/// Cognify Stage: Extract relationships and metrics.
+/// Cognify Stage: Derive heuristic metrics from extracted entities.
 ///
 /// This stage:
-/// - Analyzes code relationships (calls, imports)
-/// - Calculates complexity metrics
-/// - Identifies code smells
-/// - Assigns importance scores
+/// - Computes rough complexity and nesting metrics from source text
+/// - Assigns an importance score from those metrics
+///
+/// **Partial implementation:** relationship extraction and LLM summarization are placeholders.
+/// Enabling summarization emits a template string, not an LLM call.
 pub struct CognifyStage {
     /// Enable LLM-based summarization
     enable_summarization: bool,
@@ -362,12 +414,15 @@ impl CognifyStage {
     }
 }
 
-/// Embed Stage: Generate vector embeddings.
+/// Deterministic hash-based embedding model identifier used by the stub embed stage.
+pub const EMBED_STAGE_STUB_MODEL: &str = "hash-v1-stub";
+
+/// Embed Stage: Produce deterministic placeholder vectors (non-production).
 ///
-/// This stage:
-/// - Generates embeddings for entity summaries
-/// - Creates vector representations
-/// - Stores embedding metadata
+/// **Stub only:** generates normalized hash-based vectors for tests and pipeline wiring.
+/// Does not call `cortex-vector` or any external embedding provider. Every run emits a
+/// [`StageResult`] warning — check [`StageResult::warnings`] before treating embeddings as
+/// semantic.
 pub struct EmbedStage {
     /// Embedding dimension
     dimension: usize,
@@ -400,7 +455,9 @@ impl Stage for EmbedStage {
 
     #[instrument(skip(self, context), fields(cognified_count = context.cognified.len()))]
     async fn process(&self, context: &mut PipelineContext) -> Result<StageResult> {
-        let mut result = StageResult::success(0, 0);
+        let mut result = StageResult::success(0, 0).with_warning(
+            "EmbedStage is a non-production stub (hash-v1-stub); wire cortex-vector or a custom Stage for real embeddings".to_string(),
+        );
         info!(count = context.cognified.len(), "Starting embed stage");
         context.embedded.clear();
 
@@ -409,7 +466,7 @@ impl Stage for EmbedStage {
             context.embedded.push(crate::context::EmbeddedEntity {
                 cognified: entity.clone(),
                 embedding,
-                embedding_model: "hash-v1".to_string(),
+                embedding_model: EMBED_STAGE_STUB_MODEL.to_string(),
             });
             result.processed_count += 1;
         }
@@ -424,8 +481,7 @@ impl EmbedStage {
         if self.dimension == 0 {
             anyhow::bail!("embedding dimension must be greater than zero");
         }
-        // Placeholder: In production, would call embedding provider
-        // For now, generate a simple hash-based embedding
+        // Non-production stub: deterministic hash spread across the vector dimension.
         let text = format!(
             "{} {} {}",
             entity.extracted.name,
@@ -442,12 +498,11 @@ impl EmbedStage {
     }
 }
 
-/// Load Stage: Store entities in graph and vector databases.
+/// Load Stage: Tally embedded entities without persisting (non-production).
 ///
-/// This stage:
-/// - Persists entities to the graph database
-/// - Stores embeddings in vector store
-/// - Creates relationships between entities
+/// **Stub only:** increments in-memory [`LoadResult`] counters. Does not write to FalkorDB,
+/// `cortex-graph`, or `cortex-vector`. Production indexing is handled by `cortex-indexer`.
+/// Every run emits a [`StageResult`] warning.
 pub struct LoadStage {
     /// Batch size for loading
     batch_size: usize,
@@ -480,7 +535,9 @@ impl Stage for LoadStage {
 
     #[instrument(skip(self, context), fields(embedded_count = context.embedded.len()))]
     async fn process(&self, context: &mut PipelineContext) -> Result<StageResult> {
-        let mut result = StageResult::success(0, 0);
+        let mut result = StageResult::success(0, 0).with_warning(
+            "LoadStage is a non-production stub; it does not persist to graph or vector stores — use cortex-indexer for production loads".to_string(),
+        );
         info!(count = context.embedded.len(), "Starting load stage");
         context.complete = false;
         context.loaded = crate::context::LoadResult::default();
@@ -514,10 +571,7 @@ impl LoadStage {
         if self.batch_size == 0 {
             anyhow::bail!("load batch size must be greater than zero");
         }
-        // Placeholder: In production, would:
-        // 1. Store entities in graph DB
-        // 2. Store embeddings in vector DB
-        // 3. Create relationships
+        // Non-production stub: count entities as if they were persisted.
         Ok(batch.len())
     }
 }
@@ -926,7 +980,7 @@ mod tests {
         stage.process(&mut context).await.unwrap();
         assert_eq!(context.embedded.len(), 1);
         assert_eq!(context.embedded[0].embedding.len(), 16);
-        assert_eq!(context.embedded[0].embedding_model, "hash-v1");
+        assert_eq!(context.embedded[0].embedding_model, EMBED_STAGE_STUB_MODEL);
     }
 
     #[tokio::test]
@@ -1151,6 +1205,91 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("load batch size must be greater than zero")
+        );
+    }
+
+    #[tokio::test]
+    async fn embed_stage_emits_stub_warning() {
+        let stage = EmbedStage::new().with_dimension(8);
+        let mut context = PipelineContext::default();
+        context.cognified.push(CognifiedEntity {
+            extracted: ExtractedEntity {
+                id: "test".to_string(),
+                entity_type: "function".to_string(),
+                name: "main".to_string(),
+                path: "test.rs".to_string(),
+                line: Some(1),
+                source: None,
+                docstring: None,
+                metadata: HashMap::new(),
+            },
+            relationships: vec![],
+            metrics: crate::context::EntityMetrics {
+                cyclomatic_complexity: 1,
+                lines_of_code: 5,
+                parameter_count: 0,
+                nesting_depth: 1,
+            },
+            importance: 0.5,
+            summary: None,
+        });
+
+        let result = stage.process(&mut context).await.unwrap();
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("non-production stub"))
+        );
+    }
+
+    #[tokio::test]
+    async fn load_stage_emits_stub_warning() {
+        let stage = LoadStage::new();
+        let mut context = PipelineContext::default();
+
+        let result = stage.process(&mut context).await.unwrap();
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("non-production stub"))
+        );
+    }
+
+    #[test]
+    fn extract_file_skips_oversized_with_warning() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("big.rs");
+        std::fs::write(&path, "fn main() {}".repeat(1024)).expect("write file");
+
+        let stage = ExtractStage::new().with_max_file_size(32);
+        let (entities, skipped, warnings) = stage
+            .extract_file(&path)
+            .expect("extract_file should not error on oversized input");
+
+        assert!(entities.is_empty());
+        assert_eq!(skipped, 1);
+        assert!(warnings.iter().any(|warning| warning.contains("exceeds max")));
+    }
+
+    #[test]
+    fn extract_file_skips_unsupported_extension_with_warning() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, "hello").expect("write file");
+
+        let stage = ExtractStage::new();
+        let (entities, skipped, warnings) = stage
+            .extract_file(&path)
+            .expect("extract_file should not error on unsupported extension");
+
+        assert!(entities.is_empty());
+        assert_eq!(skipped, 1);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("extension"))
         );
     }
 

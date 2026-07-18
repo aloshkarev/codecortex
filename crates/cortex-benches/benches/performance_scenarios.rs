@@ -1,8 +1,10 @@
 //! Composite performance scenarios for CI regression gates.
 //!
 //! Runs representative micro-benchmarks across capsule building, impact graphs,
-//! TF-IDF/BM25 scoring, and cache operations. Results are checked against
-//! `perf_budget.json` by `scripts/measurement/check_perf_regression.py`.
+//! TF-IDF/BM25 scoring, and cache operations. These mirror freshness-sensitive
+//! MCP tools (`get_context_capsule`, `get_impact_graph`) but use in-memory fixtures.
+//! Results are checked against `perf_budget.json` by
+//! `scripts/measurement/check_perf_regression.py`.
 
 use cortex_mcp::{
     CacheHierarchy, CapsuleConfig, ContextCapsuleBuilder, Document, GraphSearchResult,
@@ -109,7 +111,7 @@ fn bench_scenario_cache_hierarchy(c: &mut Criterion) {
             for i in 0..1000 {
                 let key = format!("key_{i}");
                 cache.put(
-                    black_box(key),
+                    black_box(key.clone()),
                     black_box(format!("value_{i}")),
                     black_box("rev1".to_string()),
                 );
