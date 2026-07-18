@@ -1,6 +1,6 @@
 use super::common::{
-    CallCaptures, DefCaptures, ImportCaptures, InheritCaptures, ParamCaptures, VariableCaptures,
-    entity_id, extract_all, file_id,
+    augment_placeholder_edges, push_unique_edge, CallCaptures, DefCaptures, ImportCaptures,
+    InheritCaptures, ParamCaptures, VariableCaptures, entity_id, extract_all, file_id,
 };
 use crate::parser_impl::ParseResult;
 use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
@@ -253,7 +253,7 @@ fn augment_navigation_edges(
                 continue;
             };
             let from = entity_id(&EntityKind::Function, path, &method_name, method_line);
-            push_edge(
+            push_unique_edge(
                 &mut result.edges,
                 CodeEdge {
                     from,
@@ -265,60 +265,16 @@ fn augment_navigation_edges(
         }
     }
 
-    // TYPE_REFERENCE edges from file node to placeholder targets.
-    if let Ok(type_q) = Query::new(&lang, TYPE_REF_QUERY) {
-        let mut cursor = QueryCursor::new();
-        let mut matches = cursor.matches(&type_q, root, src);
-        while let Some(m) = matches.next() {
-            for cap in m.captures.iter() {
-                let name = super::common::node_text(cap.node, src).trim().to_string();
-                if name.is_empty() {
-                    continue;
-                }
-                push_edge(
-                    &mut result.edges,
-                    CodeEdge {
-                        from: fid.clone(),
-                        to: format!("call_target:{name}"),
-                        kind: EdgeKind::TypeReference,
-                        properties: HashMap::new(),
-                    },
-                );
-            }
-        }
-    }
-
-    // FIELD_ACCESS edges from file node to placeholder targets.
-    if let Ok(field_q) = Query::new(&lang, FIELD_ACCESS_QUERY) {
-        let mut cursor = QueryCursor::new();
-        let mut matches = cursor.matches(&field_q, root, src);
-        while let Some(m) = matches.next() {
-            for cap in m.captures.iter() {
-                let name = super::common::node_text(cap.node, src).trim().to_string();
-                if name.is_empty() {
-                    continue;
-                }
-                push_edge(
-                    &mut result.edges,
-                    CodeEdge {
-                        from: fid.clone(),
-                        to: format!("call_target:{name}"),
-                        kind: EdgeKind::FieldAccess,
-                        properties: HashMap::new(),
-                    },
-                );
-            }
-        }
-    }
-}
-
-fn push_edge(edges: &mut Vec<CodeEdge>, edge: CodeEdge) {
-    let exists = edges
-        .iter()
-        .any(|e| e.from == edge.from && e.to == edge.to && e.kind == edge.kind);
-    if !exists {
-        edges.push(edge);
-    }
+    augment_placeholder_edges(
+        source,
+        &fid,
+        tree,
+        &lang,
+        TYPE_REF_QUERY,
+        FIELD_ACCESS_QUERY,
+        &result.nodes,
+        &mut result.edges,
+    );
 }
 
 #[cfg(test)]
@@ -586,9 +542,10 @@ mod tests {
     #[test]
     fn test_parse_navigation_edges() {
         let source = r#"
+            struct Profile { id: i32 }
             struct User { id: i32 }
             impl User {
-                fn get_id(&self) -> i32 { self.id }
+                fn get_id(&self) -> Profile { Profile { id: self.id } }
             }
         "#;
         let tree = parse_rust(source);
@@ -602,5 +559,27 @@ mod tests {
                 .any(|e| e.kind == EdgeKind::TypeReference)
         );
         assert!(result.edges.iter().any(|e| e.kind == EdgeKind::FieldAccess));
+    }
+
+    #[test]
+    fn test_type_reference_resolves_local_struct() {
+        let source = r#"
+            struct Profile { id: i32 }
+            struct User { profile: Profile }
+        "#;
+        let tree = parse_rust(source);
+        let path = Path::new("user.rs");
+        let result = extract(source, path, &tree);
+        let profile = result
+            .nodes
+            .iter()
+            .find(|n| n.name == "Profile" && n.kind == EntityKind::Struct)
+            .expect("Profile struct");
+        assert!(
+            result.edges.iter().any(|e| {
+                e.kind == EdgeKind::TypeReference && e.to == profile.id
+            }),
+            "TYPE_REFERENCE should resolve same-file struct without call_target placeholder"
+        );
     }
 }
