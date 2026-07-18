@@ -1753,23 +1753,25 @@ fn append_file_and_directory_nodes(
     let chain = directory_chain(root, &file_path);
     for dir in chain {
         let dir_key = dir.display().to_string();
-        if seen_dirs.insert(dir_key.clone()) {
-            nodes.push(CodeNode {
-                id: format!("dir:{dir_key}"),
-                kind: EntityKind::Directory,
-                name: dir
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_string(),
-                path: Some(dir_key),
-                line_number: Some(1),
-                lang: None,
-                source: None,
-                docstring: None,
-                properties: build_branch_properties(branch, repository_path),
-            });
+        let dir_id = format!("dir:{dir_key}");
+        if nodes.iter().any(|n| n.id == dir_id) {
+            continue;
         }
+        nodes.push(CodeNode {
+            id: dir_id,
+            kind: EntityKind::Directory,
+            name: dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string(),
+            path: Some(dir_key),
+            line_number: Some(1),
+            lang: None,
+            source: None,
+            docstring: None,
+            properties: build_branch_properties(branch, repository_path),
+        });
     }
     Ok(())
 }

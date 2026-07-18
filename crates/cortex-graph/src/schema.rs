@@ -406,10 +406,16 @@ fn decode_branch_index_row(row: &serde_json::Value) -> BranchIndexRecord {
     }
 
     fn bool_field(row: &serde_json::Value, bare: &str, qualified: &str) -> bool {
-        row.get(bare)
-            .or_else(|| row.get(qualified))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+        let value = row.get(bare).or_else(|| row.get(qualified));
+        match value {
+            Some(v) if v.is_boolean() => v.as_bool().unwrap_or(false),
+            Some(v) if v.is_string() => matches!(
+                v.as_str(),
+                Some("true") | Some("1") | Some("True") | Some("TRUE")
+            ),
+            Some(v) if v.is_number() => v.as_i64().is_some_and(|n| n != 0),
+            _ => false,
+        }
     }
 
     fn freshness_field(row: &serde_json::Value, bare: &str, qualified: &str) -> IndexFreshness {
@@ -903,6 +909,24 @@ mod tests {
             record.last_failed_update_reason.as_deref(),
             Some("delete tombstone pending")
         );
+    }
+
+    #[test]
+    fn decode_branch_index_row_parses_string_booleans() {
+        let row = serde_json::json!({
+            "id": "branch:/repo@main",
+            "repository_path": "/repo",
+            "branch": "main",
+            "commit_hash": "abc123",
+            "indexed_at": "2024-01-02T03:04:05Z",
+            "file_count": 1,
+            "symbol_count": 2,
+            "is_stale": "true",
+            "index_duration_ms": 3
+        });
+
+        let record = decode_branch_index_row(&row);
+        assert!(record.is_stale);
     }
 
     #[test]

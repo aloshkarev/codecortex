@@ -96,6 +96,10 @@ Relationship types:
 
 ## Recent updates
 
+- FalkorDB `GRAPH.QUERY` rows normalize node/path `[[key, value], …]` tuples into JSON objects (flattened properties).
+- `delete_repository` matches canonical `repository_path` values and removes `BranchIndex` / `FileTombstone` metadata.
+- Placeholder resolution (`TYPE_REFERENCE`, `FIELD_ACCESS`) uses PascalCase `kind` filters and promotes `symbol_name` / `callee_name` on edges.
+- `GraphClient::health_check` replaces the backend health stub; live tests serialize on a shared FalkorDB lock.
 - Added `CrossProjectQueryBuilder` for multi-repository query composition and filtering.
 - Added navigation-oriented schema indexes on `qualified_name` for fast symbol resolution.
 - `GraphClient` now includes type-reference resolution and promotes key node properties (`qualified_name`, `visibility`) for query efficiency.

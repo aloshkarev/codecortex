@@ -10,6 +10,7 @@ use cortex_core::{CodeEdge, CodeNode, CortexConfig, CortexError, Repository, Res
 use serde_json::Value;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::task::JoinSet;
@@ -182,7 +183,8 @@ fn falkordb_mixed_rel_edge_cypher() -> &'static str {
         for rt in FALKOR_EDGE_REL_TYPES {
             s.push_str(&format!(
                 "FOREACH (_ IN CASE item.rel WHEN '{rt}' THEN [1] ELSE [] END |\n\
-                   MERGE (from)-[r:{rt}]->(to) SET r.kind = item.kind, r.properties = item.properties)\n"
+                   MERGE (from)-[r:{rt}]->(to) SET r.kind = item.kind, r.properties = item.properties, \
+r.callee_name = item.callee_name, r.symbol_name = item.symbol_name)\n"
             ));
         }
         s
@@ -311,6 +313,12 @@ impl GraphClient {
     /// Get the inner FalkorDB client.
     pub fn inner_falkordb(&self) -> Option<&FalkorDbClient> {
         falkordb_primary(self.driver.as_ref())
+    }
+
+    /// Lightweight connectivity check (`RETURN 1`).
+    pub async fn health_check(&self) -> Result<bool> {
+        self.raw_query("RETURN 1 AS ok").await?;
+        Ok(true)
     }
 
     /// Execute a Cypher query without returning results.
@@ -521,13 +529,34 @@ impl GraphClient {
         Ok(repos)
     }
 
-    /// Delete a repository and all its nodes.
+    /// Delete a repository and all scoped graph nodes for it.
     pub async fn delete_repository(&self, repository_path: &str) -> Result<()> {
-        let cypher = "MATCH (r:Repository {path: $path})
-             OPTIONAL MATCH (r)-[:CONTAINS*]->(n)
-             DETACH DELETE n, r".to_string();
-        self.query_with_param(&cypher, "path", repository_path)
-            .await?;
+        let canonical = cortex_core::index_scope::normalize_root(Path::new(repository_path))
+            .display()
+            .to_string();
+        let paths = if canonical == repository_path {
+            vec![repository_path.to_string()]
+        } else {
+            vec![repository_path.to_string(), canonical]
+        };
+
+        for path in &paths {
+            let cypher = r#"
+                MATCH (n:CodeNode)
+                WHERE n.repository_path = $path
+                DETACH DELETE n
+                "#;
+            self.query_with_param(cypher, "path", path).await?;
+
+            let cleanup = r#"
+                MATCH (meta)
+                WHERE (meta:Repository AND meta.path = $path)
+                   OR (meta:BranchIndex AND meta.repository_path = $path)
+                   OR (meta:FileTombstone AND meta.repository_path = $path)
+                DETACH DELETE meta
+                "#;
+            self.query_with_param(cleanup, "path", path).await?;
+        }
         Ok(())
     }
 
@@ -609,7 +638,8 @@ impl GraphClient {
         let cypher = format!(
             "MATCH (from:CodeNode {{id: $from}}), (to:CodeNode {{id: $to}})
              MERGE (from)-[r:{rel_type}]->(to)
-             SET r.kind = $kind, r.properties = $properties"
+             SET r.kind = $kind, r.properties = $properties,
+                 r.callee_name = $callee_name, r.symbol_name = $symbol_name"
         );
 
         let params = vec![
@@ -619,6 +649,20 @@ impl GraphClient {
             (
                 "properties",
                 serde_json::to_string(&edge.properties).unwrap_or_default(),
+            ),
+            (
+                "callee_name",
+                edge.properties
+                    .get("callee_name")
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            (
+                "symbol_name",
+                edge.properties
+                    .get("symbol_name")
+                    .cloned()
+                    .unwrap_or_default(),
             ),
         ];
 
@@ -788,13 +832,13 @@ impl GraphClient {
         let cypher = format!(
             "MATCH (source:CodeNode)-[old:TYPE_REFERENCE]->(ct:CallTarget)
              WHERE source.repository_path = $repo
-             WITH source, old, ct
-             MATCH (target:CodeNode {{name: ct.name}})
+             WITH source, old, ct, coalesce(old.symbol_name, ct.name) AS symbol_name
+             MATCH (target:CodeNode {{name: symbol_name}})
              WHERE target.repository_path = $repo
-               AND target.kind IN ['CLASS', 'STRUCT', 'TRAIT', 'INTERFACE', 'ENUM', 'TYPE_ALIAS']
+               AND target.kind IN ['Class', 'Struct', 'Trait', 'Interface', 'Enum', 'TypeAlias']
                {branch_filter}
              MERGE (source)-[r:TYPE_REFERENCE]->(target)
-             SET r.kind = 'TypeReference', r.properties = old.properties
+             SET r.kind = 'TypeReference', r.properties = old.properties, r.symbol_name = symbol_name
              DELETE old
              RETURN count(r) AS resolved"
         );
@@ -829,13 +873,13 @@ impl GraphClient {
         let cypher = format!(
             "MATCH (source:CodeNode)-[old:FIELD_ACCESS]->(ct:CallTarget)
              WHERE source.repository_path = $repo
-             WITH source, old, ct
-             MATCH (target:CodeNode {{name: ct.name}})
+             WITH source, old, ct, coalesce(old.symbol_name, ct.name) AS symbol_name
+             MATCH (target:CodeNode {{name: symbol_name}})
              WHERE target.repository_path = $repo
-               AND target.kind IN ['FIELD', 'PROPERTY', 'VARIABLE', 'CONSTANT', 'PARAMETER', 'ENUM_VARIANT']
+               AND target.kind IN ['Field', 'Property', 'Variable', 'Constant', 'Parameter', 'EnumVariant']
                {branch_filter}
              MERGE (source)-[r:FIELD_ACCESS]->(target)
-             SET r.kind = 'FieldAccess', r.properties = old.properties
+             SET r.kind = 'FieldAccess', r.properties = old.properties, r.symbol_name = symbol_name
              DELETE old
              RETURN count(r) AS resolved"
         );
@@ -1049,6 +1093,24 @@ fn build_edge_batch_param(edges: &[&CodeEdge]) -> GraphParam {
             item.insert(
                 "properties".to_string(),
                 GraphParam::String(serde_json::to_string(&edge.properties).unwrap_or_default()),
+            );
+            item.insert(
+                "callee_name".to_string(),
+                GraphParam::String(
+                    edge.properties
+                        .get("callee_name")
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+            );
+            item.insert(
+                "symbol_name".to_string(),
+                GraphParam::String(
+                    edge.properties
+                        .get("symbol_name")
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
             );
             GraphParam::Map(item)
         })
