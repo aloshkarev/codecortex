@@ -26,7 +26,8 @@ pub fn mcp_protocol_guide() -> String {
 - **OAuth on MCP**: network mode uses optional static **Bearer** token (`--token-env`); \
 full OAuth device flows belong at the reverse proxy / gateway.\n\
 - **Path-scoped freshness watermarks**: repo-wide graph/vector freshness is tracked per branch; \
-per-`include_paths` watermarking is not available yet—scoped calls inherit repo-wide labels.\n\n\
+scoped `include_paths` compare per-file sled hash-cache entries under each prefix against the \
+worktree (returns `stale` when content differs, `unknown` when no scoped cache entries exist).\n\n\
 ## Response trust metadata\n\n\
 - Envelope tools expose `meta.freshness`, `meta.cost_class`, `meta.source_policy`, and `warnings`.\n\
 - Tool response cache (when `mcp.cache.enabled`) invalidates on branch `file_hash_watermark` and \

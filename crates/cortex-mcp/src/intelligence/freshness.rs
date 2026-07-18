@@ -1,13 +1,25 @@
-//! Path-scoped index freshness from branch metadata.
+//! Path-scoped index freshness from branch metadata and per-file hash watermarks.
 
 use cortex_core::IndexFreshness;
 use cortex_graph::{GraphClient, get_branch_indexes, schema::BranchIndexRecord};
+use cortex_indexer::{ScopedPathFreshness, check_scoped_path_freshness, open_hash_cache};
+use std::path::PathBuf;
 
 /// Freshness label for scoped paths: `fresh`, `stale`, `partial`, or `unknown`.
 pub async fn path_freshness(
     client: &GraphClient,
     repo_path: &str,
     include_paths: &[String],
+) -> anyhow::Result<String> {
+    path_freshness_with_cache(client, repo_path, include_paths, None).await
+}
+
+/// Like [`path_freshness`] but allows an explicit sled hash-cache path.
+pub async fn path_freshness_with_cache(
+    client: &GraphClient,
+    repo_path: &str,
+    include_paths: &[String],
+    hash_cache_path: Option<PathBuf>,
 ) -> anyhow::Result<String> {
     let records = get_branch_indexes(client, repo_path).await?;
     let Some(record) = records.first() else {
@@ -24,8 +36,38 @@ pub async fn path_freshness(
         return Ok(base);
     }
 
-    // Scoped paths with fresh repo index: still fresh (path-level watermark not tracked yet).
-    Ok("fresh".to_string())
+    scoped_graph_freshness_label(record, include_paths, hash_cache_path)
+}
+
+fn scoped_graph_freshness_label(
+    record: &BranchIndexRecord,
+    include_paths: &[String],
+    hash_cache_path: Option<PathBuf>,
+) -> anyhow::Result<String> {
+    let cache = match open_hash_cache(hash_cache_path) {
+        Ok(cache) => cache,
+        Err(_) => return Ok(IndexFreshness::Unknown.as_str().to_string()),
+    };
+
+    let scoped = check_scoped_path_freshness(
+        cache.as_ref(),
+        &record.repository_path,
+        &record.branch,
+        &record.commit_hash,
+        include_paths,
+        Some(record.indexed_at),
+    );
+
+    Ok(scoped_label_from_check(scoped, record.file_hash_watermark.is_some()).to_string())
+}
+
+fn scoped_label_from_check(scoped: ScopedPathFreshness, has_watermark: bool) -> &'static str {
+    match scoped {
+        ScopedPathFreshness::Fresh => IndexFreshness::Fresh.as_str(),
+        ScopedPathFreshness::Stale => IndexFreshness::Stale.as_str(),
+        ScopedPathFreshness::Unknown if has_watermark => IndexFreshness::Unknown.as_str(),
+        ScopedPathFreshness::Unknown => IndexFreshness::Fresh.as_str(),
+    }
 }
 
 /// Agent envelope freshness from a branch index record, applying graph/vector combine rules.
@@ -401,5 +443,33 @@ mod tests {
         let flat = flattened_repair_commands(&cmds);
         assert!(flat.iter().any(|c| c.contains("cortex index")));
         assert!(flat.iter().any(|c| c.contains("cortex vector-index")));
+    }
+
+    #[test]
+    fn scoped_label_maps_stale_and_fresh() {
+        use cortex_indexer::ScopedPathFreshness;
+
+        assert_eq!(
+            scoped_label_from_check(ScopedPathFreshness::Fresh, true),
+            "fresh"
+        );
+        assert_eq!(
+            scoped_label_from_check(ScopedPathFreshness::Stale, true),
+            "stale"
+        );
+        assert_eq!(
+            scoped_label_from_check(ScopedPathFreshness::Unknown, true),
+            "unknown"
+        );
+        assert_eq!(
+            scoped_label_from_check(ScopedPathFreshness::Unknown, false),
+            "fresh"
+        );
+    }
+
+    #[test]
+    fn empty_include_paths_uses_repo_wide_graph_freshness() {
+        let record = sample_record(IndexFreshness::Stale, IndexFreshness::Fresh);
+        assert_eq!(record.graph_freshness.as_str(), "stale");
     }
 }
