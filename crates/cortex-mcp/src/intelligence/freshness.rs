@@ -69,11 +69,26 @@ fn combine_graph_vector_freshness(
     let graph_label = graph.as_str();
     let vector_label = vector.as_str();
 
+    // DEVPLAN: partial = one modality fresh, the other missing/stale (or reverse).
     if graph == IndexFreshness::Fresh
-        && matches!(vector, IndexFreshness::Unknown)
+        && matches!(
+            vector,
+            IndexFreshness::Unknown | IndexFreshness::Stale | IndexFreshness::Partial
+        )
     {
         warnings.push(format!(
             "Graph index is fresh but vector index is {vector_label}; run `cortex vector-index {repo_path}` for semantic search."
+        ));
+        return ("partial".to_string(), warnings);
+    }
+    if vector == IndexFreshness::Fresh
+        && matches!(
+            graph,
+            IndexFreshness::Unknown | IndexFreshness::Stale | IndexFreshness::Partial
+        )
+    {
+        warnings.push(format!(
+            "Vector index is fresh but graph index is {graph_label}; run `cortex index {repo_path}` to repair structural tools."
         ));
         return ("partial".to_string(), warnings);
     }
@@ -195,11 +210,17 @@ pub fn freshness_meaning(label: &str, modality: FreshnessModality) -> &'static s
 
 /// Overall meaning that never implies graph is unverified when graph is fresh.
 pub fn overall_meaning(snapshot: &ModalityFreshnessSnapshot) -> String {
-    if snapshot.overall == "partial"
-        && snapshot.graph == "fresh"
-        && matches!(snapshot.vector.as_str(), "unknown" | "none")
-    {
-        return "Graph index is fresh but vector index is not available; run vector-index for semantic search.".to_string();
+    if snapshot.overall == "partial" && snapshot.graph == "fresh" {
+        return format!(
+            "Graph index is fresh but vector index is {}; use structural tools and run vector-index for semantic search.",
+            snapshot.vector
+        );
+    }
+    if snapshot.overall == "partial" && snapshot.vector == "fresh" {
+        return format!(
+            "Vector index is fresh but graph index is {}; repair the graph index before trusting structural tools.",
+            snapshot.graph
+        );
     }
     freshness_meaning(&snapshot.overall, FreshnessModality::Overall).to_string()
 }
@@ -292,6 +313,20 @@ mod tests {
         let (label, warnings) = combine_graph_vector_labels("fresh", "none", "/repo");
         assert_eq!(label, "partial");
         assert!(warnings.iter().any(|w| w.contains("cortex vector-index")));
+    }
+
+    #[test]
+    fn fresh_graph_with_stale_vector_is_partial() {
+        let (label, warnings) = combine_graph_vector_labels("fresh", "stale", "/repo");
+        assert_eq!(label, "partial");
+        assert!(warnings.iter().any(|w| w.contains("cortex vector-index")));
+    }
+
+    #[test]
+    fn fresh_vector_with_stale_graph_is_partial() {
+        let (label, warnings) = combine_graph_vector_labels("stale", "fresh", "/repo");
+        assert_eq!(label, "partial");
+        assert!(warnings.iter().any(|w| w.contains("cortex index")));
     }
 
     #[test]
