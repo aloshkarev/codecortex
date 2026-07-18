@@ -7,7 +7,7 @@
 //! This crate provides the foundational types and utilities used across all CodeCortex crates:
 //!
 //! - **Code Models**: [`CodeNode`], [`CodeEdge`], [`Repository`] for representing code structure
-//! - **Language Support**: [`Language`] enum with detection from file extensions (10 languages)
+//! - **Language Support**: [`Language`] enum with detection from file extensions (14 languages)
 //! - **Complexity Analysis**: [`compute_cyclomatic_complexity`] for code complexity metrics
 //! - **Configuration**: [`CortexConfig`] for application settings
 //! - **Error Handling**: [`CortexError`] and [`Result`] types
@@ -28,6 +28,10 @@
 //! | Java | `.java` |
 //! | PHP | `.php` |
 //! | Ruby | `.rb` |
+//! | Kotlin | `.kt`, `.kts` |
+//! | Swift | `.swift` |
+//! | JSON | `.json` |
+//! | Shell | `.sh`, `.bash`, `.zsh` |
 //!
 //! ## Example
 //!

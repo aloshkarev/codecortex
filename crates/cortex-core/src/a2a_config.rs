@@ -464,6 +464,34 @@ impl Default for A2aConfig {
     }
 }
 
+impl A2aConfig {
+    /// Default manifest scan paths relative to a repository root.
+    pub fn default_agent_manifest_paths(repo_root: &std::path::Path) -> Vec<PathBuf> {
+        vec![
+            repo_root.join("docs/agents"),
+            repo_root.join(".cursor/agents"),
+        ]
+    }
+
+    pub fn role_mode(&self, name: &str) -> A2aRoleMode {
+        self.roles
+            .get(name)
+            .map(|r| r.mode)
+            .unwrap_or(A2aRoleMode::Disabled)
+    }
+
+    pub fn blackboard_write_batch_size(&self, fallback_max_batch: usize) -> usize {
+        let n = self.blackboard.write_batch_size;
+        if n == 0 { fallback_max_batch.max(1) } else { n }
+    }
+
+    /// Enable push delivery for production deployments.
+    pub fn apply_production_profile(&mut self) {
+        self.push.enabled = true;
+        self.server.http_enabled = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,33 +650,5 @@ mod tests {
     fn resolve_returns_none_without_build_manifest() {
         let dir = TempDir::new().unwrap();
         assert!(A2aValidateConfig::default().resolve(dir.path()).is_none());
-    }
-}
-
-impl A2aConfig {
-    /// Default manifest scan paths relative to a repository root.
-    pub fn default_agent_manifest_paths(repo_root: &std::path::Path) -> Vec<PathBuf> {
-        vec![
-            repo_root.join("docs/agents"),
-            repo_root.join(".cursor/agents"),
-        ]
-    }
-
-    pub fn role_mode(&self, name: &str) -> A2aRoleMode {
-        self.roles
-            .get(name)
-            .map(|r| r.mode)
-            .unwrap_or(A2aRoleMode::Disabled)
-    }
-
-    pub fn blackboard_write_batch_size(&self, fallback_max_batch: usize) -> usize {
-        let n = self.blackboard.write_batch_size;
-        if n == 0 { fallback_max_batch.max(1) } else { n }
-    }
-
-    /// Enable push delivery for production deployments.
-    pub fn apply_production_profile(&mut self) {
-        self.push.enabled = true;
-        self.server.http_enabled = true;
     }
 }
