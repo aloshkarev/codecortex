@@ -354,6 +354,17 @@ pub(crate) async fn get_context_capsule(
     } else {
         Vec::new()
     };
+    let (freshness, mut freshness_warnings) = h
+        .agent_envelope_freshness(&repo_scope, &filters)
+        .await;
+    warnings.append(&mut freshness_warnings);
+    let freshness_label = match freshness {
+        FreshnessState::Fresh => "fresh",
+        FreshnessState::Warming => "warming",
+        FreshnessState::Stale => "stale",
+        FreshnessState::Partial => "partial",
+        FreshnessState::Unknown => "unknown",
+    };
     let payload = json!({
         "intent_detected": capsule_result.intent_detected,
         "capsule_items": capsule_items,
@@ -361,7 +372,7 @@ pub(crate) async fn get_context_capsule(
         "token_budget": max_tokens,
         "threshold_used": capsule_result.threshold_used,
         "fallback_relaxed": capsule_result.fallback_relaxed || !warnings.is_empty(),
-        "freshness": "unknown",
+        "freshness": freshness_label,
         "source_policy": "snippets"
     });
     if h.tool_enabled("cache", true) {
@@ -409,7 +420,7 @@ pub(crate) async fn get_context_capsule(
             .partial(partial)
             .warnings(warnings.clone())
             .cost_class("bounded")
-            .freshness(FreshnessState::Unknown)
+            .freshness(freshness)
             .token_budget(TokenBudget {
                 requested_tokens: max_tokens,
                 estimated_tokens: token_estimate,
