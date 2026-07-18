@@ -1,7 +1,7 @@
 //! Impact graph computation (shared by get_impact_graph and A2A analyzer).
 
 use super::pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
-use super::{freshness::path_freshness, tool_router};
+use super::{freshness::repo_envelope_freshness, tool_router};
 use cortex_a2a::payload::RiskLevel;
 use cortex_a2a::services::ImpactSummary;
 use cortex_analyzer::Analyzer;
@@ -310,9 +310,11 @@ pub async fn build_impact_pack(
     if partial {
         warnings.push("partial_response".to_string());
     }
-    let freshness_label = path_freshness(client, repo_path, include_paths)
-        .await
-        .unwrap_or_else(|_| "unknown".to_string());
+    let (freshness_label, mut envelope_warnings) =
+        repo_envelope_freshness(client, repo_path, include_paths)
+            .await
+            .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+    warnings.append(&mut envelope_warnings);
     if freshness_label != "fresh" {
         warnings.push(format!("index freshness is {freshness_label}"));
     }

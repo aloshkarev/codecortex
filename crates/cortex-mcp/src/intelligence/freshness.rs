@@ -159,4 +159,26 @@ mod tests {
         assert_eq!(label, "partial");
         assert!(warnings.iter().any(|w| w.contains("cortex vector-index")));
     }
+
+    #[test]
+    fn pack_freshness_path_matches_envelope_rule_for_graph_only_index() {
+        // Pack builders call repo_envelope_freshness which applies path_freshness then combine.
+        // When graph is fresh (repo-wide or scoped) but vector is unknown, packs must report partial.
+        let (label, warnings) = combine_graph_vector_labels("fresh", "unknown", "/repo");
+        assert_eq!(label, "partial");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("cortex vector-index /repo")),
+            "pack meta should include vector repair warning, got {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn pack_freshness_scoped_stale_graph_not_upgraded_to_partial() {
+        // path_freshness returns stale when graph not fresh; combine must not add vector warning.
+        let (label, warnings) = combine_graph_vector_labels("stale", "unknown", "/repo");
+        assert_eq!(label, "stale");
+        assert!(warnings.is_empty());
+    }
 }

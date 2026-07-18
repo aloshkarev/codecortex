@@ -4,7 +4,7 @@ use super::filters::ScopeFilters;
 use super::impact::{ImpactGraphParams, compute_impact_graph, impact_summary_for_a2a};
 use super::pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
 use super::patch::{PatchContextParams, compute_patch_context, patch_context_json};
-use super::{compute_delta_context, freshness::path_freshness, resolve_symbol};
+use super::{compute_delta_context, freshness::repo_envelope_freshness, resolve_symbol};
 use cortex_analyzer::Analyzer;
 use cortex_graph::GraphClient;
 use serde_json::{Value, json};
@@ -80,9 +80,14 @@ pub async fn compute_pr_review_pack(
         }
     }
 
-    let freshness_label = path_freshness(client, &params.repo_path, &params.scope.include_paths)
-        .await
-        .unwrap_or_else(|_| "unknown".to_string());
+    let (freshness_label, mut envelope_warnings) = repo_envelope_freshness(
+        client,
+        &params.repo_path,
+        &params.scope.include_paths,
+    )
+    .await
+    .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+    warnings.append(&mut envelope_warnings);
     if freshness_label != "fresh" {
         warnings.push(format!("index freshness is {freshness_label}"));
     }
