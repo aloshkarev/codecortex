@@ -3,6 +3,7 @@
 mod capsule;
 mod filters;
 mod freshness;
+mod impact_trust;
 mod index_jobs;
 mod impact;
 mod pack;
@@ -26,6 +27,10 @@ pub use index_jobs::{
 };
 pub use impact::{
     ImpactGraphParams, build_impact_pack, compute_impact_graph, impact_summary_for_a2a,
+};
+pub use impact_trust::{
+    HighConfidenceClaims, HighConfidenceImpactGuard, annotate_impact_payload,
+    annotate_relationship_payload, apply_high_confidence_freshness_guard,
 };
 pub use pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
 pub use patch::{
