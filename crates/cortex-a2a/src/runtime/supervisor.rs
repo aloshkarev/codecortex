@@ -43,7 +43,6 @@ impl BusSupervisor {
             let repo_root = repo_root.clone();
             let blackboard = blackboard.clone();
 
-            let role = role;
             let spawn_loop = async move {
                 while let Some(env) = rx.recv().await {
                     let ctx = role_context_from_envelope(

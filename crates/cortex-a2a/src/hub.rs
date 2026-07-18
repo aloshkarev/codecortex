@@ -241,10 +241,7 @@ impl A2aHub {
             }
         if let Ok(mut guard) = self.events.write() {
             guard.push(envelope.clone());
-            if guard.len() > MAX_HUB_EVENTS {
-                let drop = guard.len() - MAX_HUB_EVENTS;
-                guard.drain(0..drop);
-            }
+            trim_event_log(&mut guard, MAX_HUB_EVENTS);
         }
         self.bus.publish(envelope).await;
     }
@@ -1386,29 +1383,135 @@ impl A2aHub {
     }
 }
 
+fn artifact_kind<'a>(artifact: &'a ArtifactWire, data: &'a Value) -> Option<&'a str> {
+    artifact
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("artifactKind").or_else(|| m.get("artifact_kind")))
+        .and_then(Value::as_str)
+        .or_else(|| data.get("artifact_kind").and_then(Value::as_str))
+}
+
+fn is_non_result_artifact_kind(kind: Option<&str>) -> bool {
+    matches!(kind, Some("tool_delegation") | Some("planning"))
+}
+
+/// Evict oldest hub events when the in-memory ring exceeds `max`.
+fn trim_event_log(events: &mut Vec<A2aEnvelope>, max: usize) {
+    if events.len() > max {
+        let drop = events.len() - max;
+        events.drain(0..drop);
+    }
+}
+
+/// Pick the workflow completion payload from task artifacts (not spawn-time planning).
 fn primary_workflow_artifact(artifacts: &[ArtifactWire]) -> Option<Value> {
     for artifact in artifacts {
         let Some(data) = artifact.parts.first().and_then(|p| p.data.as_ref()) else {
             continue;
         };
-        let kind = artifact
-            .metadata
-            .as_ref()
-            .and_then(|m| m.get("artifactKind").or_else(|| m.get("artifact_kind")))
-            .and_then(Value::as_str)
-            .or_else(|| data.get("artifact_kind").and_then(Value::as_str));
-        if kind == Some("tool_delegation") {
+        let kind = artifact_kind(artifact, data);
+        if is_non_result_artifact_kind(kind) {
             continue;
         }
-        if data.get("workflow").is_some() || data.get("patch").is_some() {
+        if data.get("patch").is_some() {
             return Some(data.clone());
+        }
+        if kind == Some("workflow_result") {
+            return Some(data.clone());
+        }
+    }
+    for artifact in artifacts {
+        let Some(data) = artifact.parts.first().and_then(|p| p.data.as_ref()) else {
+            continue;
+        };
+        let kind = artifact_kind(artifact, data);
+        if is_non_result_artifact_kind(kind) {
+            continue;
         }
         if data.get("status").and_then(Value::as_str) == Some("completed") {
             return Some(data.clone());
         }
     }
     artifacts
-        .first()
-        .and_then(|a| a.parts.first())
-        .and_then(|p| p.data.clone())
+        .iter()
+        .filter_map(|artifact| {
+            let data = artifact.parts.first().and_then(|p| p.data.as_ref())?;
+            let kind = artifact_kind(artifact, data);
+            if is_non_result_artifact_kind(kind) {
+                return None;
+            }
+            Some(data.clone())
+        })
+        .next_back()
+}
+
+#[cfg(test)]
+mod hub_tests {
+    use super::*;
+    use crate::wire::{A2aPart, ArtifactWire};
+
+    fn artifact_with_kind(kind: &str, data: Value) -> ArtifactWire {
+        ArtifactWire {
+            artifact_id: format!("t/{kind}"),
+            name: None,
+            description: None,
+            parts: vec![A2aPart {
+                text: None,
+                data: Some(data),
+                metadata: None,
+                media_type: Some("application/json".to_string()),
+            }],
+            metadata: Some(json!({ "artifactKind": kind })),
+            extensions: vec![],
+        }
+    }
+
+    #[test]
+    fn primary_workflow_artifact_prefers_patch_over_planning() {
+        let artifacts = vec![
+            artifact_with_kind(
+                "planning",
+                json!({
+                    "workflow": "consensus_review",
+                    "task": "Fix deadlock",
+                    "include_paths": ["src/transport.rs"],
+                }),
+            ),
+            artifact_with_kind(
+                "workflow_result",
+                json!({
+                    "status": "completed",
+                    "patch": { "strategy": "ordered_mutex", "file": "src/transport.rs" },
+                    "rounds": 1,
+                }),
+            ),
+        ];
+        let picked = primary_workflow_artifact(&artifacts).expect("workflow result");
+        assert_eq!(
+            picked
+                .get("patch")
+                .and_then(|p| p.get("strategy"))
+                .and_then(Value::as_str),
+            Some("ordered_mutex")
+        );
+    }
+
+    #[test]
+    fn trim_event_log_evicts_oldest() {
+        let mut events: Vec<A2aEnvelope> = (0..8)
+            .map(|i| {
+                A2aEnvelope::new(
+                    Uuid::new_v4(),
+                    AgentRole::Gateway,
+                    AgentRole::Analyzer,
+                    A2aPayload::Accept,
+                )
+                .with_task_id(Uuid::from_u128(i as u128))
+            })
+            .collect();
+        trim_event_log(&mut events, 5);
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[0].task_id, Some(Uuid::from_u128(3)));
+    }
 }

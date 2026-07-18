@@ -209,6 +209,10 @@ pub trait A2aServices: Send + Sync {
 pub type SharedA2aServices = Arc<dyn A2aServices>;
 
 /// No-op services for tests and stdio-only hubs.
+///
+/// Returns `unknown` freshness and stub impact summaries so runners can detect
+/// degraded mode via [`is_impact_stub`]. Real graph-backed intelligence is
+/// provided by `cortex-mcp::McpA2aServices`.
 pub struct NullA2aServices;
 
 #[async_trait]
@@ -619,7 +623,7 @@ pub fn extract_input_payload(task_description: &str) -> String {
                         break;
                     }
                     // strip one leading indent
-                    let stripped = if l.starts_with("  ") { &l[2..] } else { l };
+                    let stripped = l.strip_prefix("  ").unwrap_or(l);
                     collected.push(stripped);
                 }
             }
