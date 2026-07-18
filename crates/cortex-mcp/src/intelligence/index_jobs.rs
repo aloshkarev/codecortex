@@ -78,9 +78,11 @@ pub fn summarize_index_jobs(local_jobs: &[JobInfo], daemon_jobs: &[IndexJob]) ->
     }
 }
 
-/// Override graph freshness when index work is queued or processing.
+/// Elevate only `fresh` graph labels to `warming` when index work is queued or processing.
+///
+/// Warming must never mask `stale`, `partial`, or `unknown` — those labels stay as-is.
 pub fn apply_warming_graph_label(base_label: &str, warming: bool) -> String {
-    if warming {
+    if warming && base_label == "fresh" {
         "warming".to_string()
     } else {
         base_label.to_string()
@@ -169,10 +171,12 @@ mod tests {
     }
 
     #[test]
-    fn warming_overrides_fresh_graph_label() {
+    fn warming_only_elevates_fresh_graph_label() {
         assert_eq!(apply_warming_graph_label("fresh", true), "warming");
         assert_eq!(apply_warming_graph_label("fresh", false), "fresh");
-        assert_eq!(apply_warming_graph_label("stale", true), "warming");
+        assert_eq!(apply_warming_graph_label("stale", true), "stale");
+        assert_eq!(apply_warming_graph_label("partial", true), "partial");
+        assert_eq!(apply_warming_graph_label("unknown", true), "unknown");
     }
 
     #[test]

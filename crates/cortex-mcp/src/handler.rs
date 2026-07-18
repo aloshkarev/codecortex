@@ -13,6 +13,8 @@ use crate::handler_guides::{
     metadata_safe_fallbacks, recommendation_entry, recommendation_warnings,
     recommended_tool_sequence, tool_card_for,
 };
+
+pub(crate) use crate::handler_guides::label_from_freshness_state;
 use crate::index_hooks::VectorDeletedPathsHook;
 use crate::jobs::{JobRegistry, JobState};
 use crate::lazy_tools::{self, PromotedTools, new_promoted_tools};
@@ -599,6 +601,25 @@ impl CortexHandler {
             }
             Err(_) => (FreshnessState::Unknown, Vec::new()),
         }
+    }
+
+    /// Re-apply envelope freshness on L1 cache hits (revision may lag worktree edits).
+    pub(crate) async fn refresh_cached_envelope_freshness(
+        &self,
+        repo_path: &str,
+        include_paths: &[String],
+        cached: &mut Value,
+    ) -> (FreshnessState, Vec<String>) {
+        let (freshness, warnings) = self
+            .agent_envelope_freshness(repo_path, include_paths)
+            .await;
+        if let Some(obj) = cached.as_object_mut() {
+            obj.insert(
+                "freshness".to_string(),
+                json!(label_from_freshness_state(&freshness)),
+            );
+        }
+        (freshness, warnings)
     }
 
     /// Branch-index cache revision (watermark + graph/vector freshness labels).
@@ -2619,17 +2640,19 @@ impl CortexHandler {
         );
         let job_summary =
             crate::intelligence::summarize_index_jobs(&local_jobs, &daemon_jobs);
-        let graph_label = crate::intelligence::apply_warming_graph_label(
-            &latest
-                .map(|record| record.graph_freshness.as_str())
-                .unwrap_or("unknown"),
-            job_summary.has_active_work(),
-        );
+        let base_graph_label = latest
+            .map(|record| record.graph_freshness.as_str())
+            .unwrap_or("unknown");
         let vector_label = self
             .resolve_vector_freshness_label(&repo_path, latest)
             .await;
-        let snapshot =
-            crate::intelligence::modality_freshness_snapshot(&graph_label, &vector_label, &repo_path);
+        let snapshot = crate::intelligence::modality_freshness_snapshot_with_jobs(
+            base_graph_label,
+            &vector_label,
+            &repo_path,
+            job_summary.has_active_work(),
+        );
+        let graph_label = snapshot.graph.clone();
         let repairs = crate::intelligence::repair_commands_for_modalities(
             &repo_path,
             &graph_label,
@@ -2968,17 +2991,19 @@ impl CortexHandler {
         };
         let daemon_paths = cortex_watcher::DaemonPaths::default_paths();
         let daemon_status = cortex_watcher::daemon_status(&daemon_paths).ok();
-        let graph_label = crate::intelligence::apply_warming_graph_label(
-            &if let Some(record) = latest {
-                record.graph_freshness.as_str().to_string()
-            } else {
-                "unknown".to_string()
-            },
+        let base_graph_label = if let Some(record) = latest {
+            record.graph_freshness.as_str()
+        } else {
+            "unknown"
+        };
+        let vector_label = self.resolve_vector_freshness_label(&path, latest).await;
+        let snapshot = crate::intelligence::modality_freshness_snapshot_with_jobs(
+            base_graph_label,
+            &vector_label,
+            &path,
             job_summary.has_active_work(),
         );
-        let vector_label = self.resolve_vector_freshness_label(&path, latest).await;
-        let snapshot =
-            crate::intelligence::modality_freshness_snapshot(&graph_label, &vector_label, &path);
+        let graph_label = snapshot.graph.clone();
         let repairs =
             crate::intelligence::repair_commands_for_modalities(&path, &graph_label, &vector_label);
         let repair_commands = crate::intelligence::flattened_repair_commands(&repairs);

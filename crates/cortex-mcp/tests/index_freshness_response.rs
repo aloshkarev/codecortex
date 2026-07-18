@@ -1,8 +1,9 @@
 //! Contract tests for index_status / explain_index_freshness modality split.
 
 use cortex_mcp::intelligence::{
-    FreshnessModality, flattened_repair_commands, freshness_meaning, modality_freshness_snapshot,
-    overall_meaning, repair_commands_for_modalities,
+    FreshnessModality, flattened_repair_commands, freshness_meaning,
+    modality_freshness_snapshot, modality_freshness_snapshot_with_jobs, overall_meaning,
+    repair_commands_for_modalities,
 };
 
 #[test]
@@ -30,11 +31,31 @@ fn fresh_graph_unknown_vector_overall_meaning_does_not_question_graph() {
 
 #[test]
 fn warming_overall_when_graph_jobs_active() {
-    use cortex_mcp::intelligence::{apply_warming_graph_label, modality_freshness_snapshot};
-
-    let graph = apply_warming_graph_label("fresh", true);
-    let snapshot = modality_freshness_snapshot(&graph, "fresh", "/repo");
+    let snapshot = modality_freshness_snapshot_with_jobs("fresh", "fresh", "/repo", true);
+    assert_eq!(snapshot.graph, "warming");
     assert_eq!(snapshot.overall, "warming");
+}
+
+#[test]
+fn stale_graph_stays_stale_when_jobs_active() {
+    let snapshot = modality_freshness_snapshot_with_jobs("stale", "fresh", "/repo", true);
+    assert_eq!(snapshot.graph, "stale");
+    assert_eq!(snapshot.overall, "partial");
+    assert!(snapshot
+        .warnings
+        .iter()
+        .any(|w| w.contains("queued or processing")));
+}
+
+#[test]
+fn partial_overall_preserved_when_vector_missing_and_jobs_active() {
+    let snapshot = modality_freshness_snapshot_with_jobs("fresh", "unknown", "/repo", true);
+    assert_eq!(snapshot.graph, "warming");
+    assert_eq!(snapshot.overall, "partial");
+    assert!(snapshot
+        .warnings
+        .iter()
+        .any(|w| w.contains("cortex vector-index")));
 }
 
 #[test]
