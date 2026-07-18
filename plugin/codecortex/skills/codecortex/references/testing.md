@@ -72,7 +72,7 @@ Expected not to trigger:
 
 1. Calls `get_patch_context` (or equivalent chain) before suggesting broad file reads.
 2. Branch review uses `get_delta_context` before impact claims.
-3. Blocks high-confidence impact when freshness is stale/partial/unknown.
+3. Blocks high-confidence impact when freshness is stale/partial/warming/unknown (`unknown` = repo/backend, not skipped check).
 
 ## 3) Performance tests
 

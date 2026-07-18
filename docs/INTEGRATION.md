@@ -106,10 +106,11 @@ Host agents call **`cortex_a2a_spawn_session`** once, then poll `GET /a2a/v1/tas
 
 Start with preflights + discovery (always):
 
-- `check_health` + `index_status` + `get_project_profile` (via analyzer/CLI/MCP; enhanced for tech stack: Cargo deps/frameworks + multi-lang signals)
+- `check_health` → `index_status` → tool use; read `graph`, `vector`, and `overall` from `index_status` or `explain_index_freshness`
+- `get_project_profile` (via analyzer/CLI/MCP; enhanced for tech stack: Cargo deps/frameworks + multi-lang signals)
 - Bootstrap uses shared `recommended_activation(profile, catalogs)` (auto-loads workspace/share/pack indexes for `by_language`/`by_task`/`defaults`; merges profile signals) to populate `.ai-sync.toml` (activation, language_hints, structure), tailored guidance, and pack install. Hooks now inject profile context.
 
-Profile still useful via FS fallbacks even if graph freshness unknown.
+**Freshness semantics:** `unknown` = repository not registered or backend unavailable (not a skipped check). Graph fresh + vector unknown/stale → overall `partial` — run `cortex vector-index`. `warming` when jobs are queued. Scoped `include_paths` use hash watermarks and may be `stale` when repo-wide graph is `fresh`. High-confidence impact tools refuse when not `fresh`.
 
 | Method | Command / tool |
 | --- | --- |

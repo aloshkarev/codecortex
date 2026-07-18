@@ -14,7 +14,7 @@ when-to-use: "For structured pre-edit / review / repair flows that compose get_p
 
 Opinionated playbooks that minimize broad file reads and maximize evidence from bounded context packs.
 
-**Freshness gate (new workspace):** Run `check_health` → `index_status`. If `freshness` is `unknown`, `stale`, or `partial`, complete [codecortex-indexing](../codecortex-indexing/SKILL.md) repair (`add_code_to_graph` or `cortex index --force`) before impact-heavy tools (`get_impact_graph`, `analyze_code_relationships`, `find_dead_code`). Graph-backed analysis on an empty index returns empty results.
+**Freshness gate (new workspace):** Run `check_health` → `index_status` (read `graph`, `vector`, `overall`). If overall is `unknown`, `stale`, `partial`, or `warming`, complete [codecortex-indexing](../codecortex-indexing/SKILL.md) repair before impact-heavy tools. `unknown` means repo not registered or backend unavailable — not a skipped verification. Graph fresh + vector stale/unknown → `partial` + `cortex vector-index`.
 
 **Delegate to subagents:** patch planning → [codecortex-patch-planner](../../agents/codecortex-patch-planner.md); branch/PR review → [codecortex-pr-reviewer](../../agents/codecortex-pr-reviewer.md) ([agents README](../../agents/README.md)).
 

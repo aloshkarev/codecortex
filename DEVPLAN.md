@@ -133,6 +133,18 @@ Available today from the codebase and docs:
 | Measurement | Token/time/rework A/B measurement kit | Need automated dashboards, task taxonomy, and CI acceptance thresholds for token savings |
 | Testing | Unit, integration, language matrix, contract tests, Nix build/release flows | Need large-repo benchmarks, stale-index tests, and agent workflow regression suites |
 
+## MCP Trust Audit — Phases A–C (completed)
+
+Branch `feature/mcp-trust-full-audit` landed the freshness and scope contract agents rely on today:
+
+| Phase | Delivered |
+| --- | --- |
+| **A — Scope + envelopes** | Canonical `resolve_repo_scope` for BranchIndex keys; freshness wired into MCP response envelopes; `index_status` / `explain_index_freshness` modality fields |
+| **B — Handler trust** | Per-handler repo scope fixes; navigation placeholder resolution; impact tools refuse blast-radius narrative when not `fresh`; scoped `path_freshness` via hash watermarks; `warming` when jobs queued |
+| **C — Integration hardening** | A2A freshness gating; contract tests; tool-surface matrix alignment |
+
+Freshness semantics now match DEVPLAN § Freshness States: `unknown` = repo not registered or backend unavailable; graph fresh + vector unknown/stale → overall `partial` with vector repair; `cortex-pipeline` Embed/Load remain non-production stubs.
+
 ## Market and Technical Reality
 
 CodeCortex competes with and complements:
@@ -392,27 +404,27 @@ Definition of done:
 - SLOs are committed;
 - contract test asserts every MCP tool has cost class, timeout, and schema metadata.
 
-### Phase 2 — Freshness and Incremental Index Correctness (Weeks 2-3)
+### Phase 2 — Freshness and Incremental Index Correctness (Weeks 2-3) — **largely complete** (MCP Trust Audit Phases A–C)
 
-- Implement/finish file hash cache and index watermarks per repo/branch.
-- Add tombstone handling for deleted/renamed files in graph and vector stores.
-- Add `IndexFreshness` model shared by CLI/MCP.
-- Extend `index_status` to report queued, stale, warming, partial, and fresh states.
+- Implement/finish file hash cache and index watermarks per repo/branch. ✅
+- Add tombstone handling for deleted/renamed files in graph and vector stores. ✅ (graph); vector eviction ongoing
+- Add `IndexFreshness` model shared by CLI/MCP. ✅
+- Extend `index_status` to report queued, stale, warming, partial, and fresh states. ✅ (`graph` / `vector` / `overall`)
 - Add targeted repair commands in output:
   - `cortex index <repo> --incremental`,
   - `cortex vector-index <repo>`,
-  - `cortex watch <repo>`.
+  - `cortex watch <repo>`. ✅ via `explain_index_freshness`
 - Add tests:
   - modify file updates symbol,
   - delete file removes symbol,
   - rename file preserves/updates references,
-  - branch switch marks stale until synced.
+  - branch switch marks stale until synced. ✅ partial coverage; large-repo gates remain
 
 Definition of done:
 
-- stale answers are disclosed;
-- deleted symbols disappear from navigation/search after incremental update;
-- one-file edit reflected in `quick_info` and `get_context_capsule` under 5s on test repo.
+- stale answers are disclosed; ✅
+- deleted symbols disappear from navigation/search after incremental update; ✅ graph path
+- one-file edit reflected in `quick_info` and `get_context_capsule` under 5s on test repo. ⚠️ SLO not fully gated in CI
 
 ### Phase 3 — Hot Cache and Query Latency (Weeks 4-5)
 
@@ -614,12 +626,12 @@ Definition of done:
 
 ## Immediate Backlog
 
-1. Add freshness model and expose it in `index_status`, `get_context_capsule`, navigation, and search tools.
-2. Add MCP cost classes and token budget metadata to every tool schema.
-3. Implement `get_patch_context` on top of existing graph/vector/skeleton/signature primitives.
-4. Add stale vector deletion for changed/deleted files.
+1. ~~Add freshness model and expose it in `index_status`, `get_context_capsule`, navigation, and search tools.~~ ✅ (MCP Trust Audit Phases A–C)
+2. Add MCP cost classes and token budget metadata to every tool schema. (partial — metadata exists; CI gate pending)
+3. ~~Implement `get_patch_context` on top of existing graph/vector/skeleton/signature primitives.~~ ✅ shipped
+4. Add stale vector deletion for changed/deleted files. (partial — upsert eviction exists; full tombstone parity ongoing)
 5. Convert measurement kit output into weekly markdown/JSON report with token/time/rework deltas.
-6. Reconcile tool count/doc drift and root workspace comments.
+6. ~~Reconcile tool count/doc drift and root workspace comments.~~ ✅ (Task D docs pass)
 7. Add large-repo benchmark fixtures and p95 regression thresholds.
 
 ## Release Framing

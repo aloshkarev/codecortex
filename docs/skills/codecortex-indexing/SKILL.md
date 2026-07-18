@@ -64,6 +64,22 @@ After editing ignore files, run `cortex index --force` and `cortex vector-index`
 
 Watch: use `SmartWatchConfig::for_project_path(path)` or `daemon::smart_watch_config_for_project(path)` so `repo_root`, `scan_root`, and policy excludes are wired. Set `use_cortexignore: true` (default).
 
+## Freshness semantics (graph vs vector)
+
+| Label | Meaning |
+| --- | --- |
+| `fresh` | Modality matches current file hashes / branch |
+| `warming` | Jobs queued or processing — poll `list_jobs` / `check_job_status` |
+| `stale` | Modality older than worktree or branch |
+| `partial` | Graph fresh + vector missing/stale/unknown (or reverse) — overall `partial`; repair the stale modality |
+| `unknown` | Repository not registered or backend unavailable |
+
+`index_status` and `explain_index_freshness` return `graph`, `vector`, and `overall`. Example: graph `fresh` + vector `unknown` → overall `partial` with `cortex vector-index <repo>` in repair commands.
+
+Scoped MCP `include_paths` compare per-path hash watermarks — a scope can be `stale` even when repo-wide graph is `fresh`.
+
+BranchIndex keys use canonical `resolve_repo_scope` paths (`graph_repository_path_for_index`), not `"."` or ambiguous cwd aliases.
+
 ## After indexing
 
 Before graph or hybrid tools, confirm:
