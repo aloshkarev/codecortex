@@ -130,7 +130,7 @@ pub use agent_pack::{
     recommended_activation, resolve_agent_pack,
 };
 pub use audit::{ToolAuditEvent, log_tool_audit};
-pub use cache::{CacheHierarchy, CacheStats, L1Cache, L2Cache};
+pub use cache::{CacheHierarchy, CacheStats, L1Cache, L2Cache, cache_revision_from_record};
 pub use capsule::{
     CapsuleConfig, CapsuleItem, ContextCapsuleBuilder, ContextCapsuleResult, GraphSearchResult,
     IntentWeights,
@@ -173,7 +173,7 @@ pub use telemetry::{TelemetryCollector, TelemetryRegistry, ToolTelemetry};
 pub use tfidf::{Bm25Scorer, Document, LexicalMode, TfIdfScorer, rrf_fuse, tokenize};
 pub use tools::{
     IndexTier, PrivacyRisk, TimeoutTier, TokenPolicy, ToolCard, ToolCostClass, ToolGuidance,
-    ToolMetadata, output_token_hint, tool_cards, tool_guidance_for, tool_metadata,
+    ToolMetadata, cost_class_label, output_token_hint, tool_cards, tool_guidance_for, tool_metadata,
     tool_metadata_for, tool_names,
 };
 pub use vector_service::collect_indexable_code_files;

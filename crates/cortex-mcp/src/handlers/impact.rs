@@ -4,6 +4,7 @@
 use crate::cache::L1Cache;
 use crate::contracts::EnvelopeBuilder;
 use crate::handler::{resolve_repo_scope, tool_params_hash};
+use crate::host_guard::{expensive_row_limit, relationship_query_needs_scope};
 use crate::intelligence::{self, ImpactGraphParams};
 use crate::requests::ImpactGraphReq;
 use cortex_analyzer::Analyzer;
@@ -33,7 +34,7 @@ pub(crate) async fn get_impact_graph(
         ));
     }
     let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
-    let cache_revision = repo_scope.clone();
+    let cache_revision = h.repo_cache_revision(&repo_scope).await;
     if h.tool_enabled("cache", true) {
         let cache = h.tool_cache().await;
         let key = L1Cache::make_key("get_impact_graph", &repo_scope, &tool_params_hash(&req));
@@ -135,7 +136,30 @@ pub(crate) async fn analyze_code_relationships(
         }
     }
     .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-    Ok(EnvelopeBuilder::new(started).success(json!({ "results": rows })))
+    let limit = expensive_row_limit(req.limit, 2000);
+    let truncated = rows.len() > limit;
+    let mut rows = rows;
+    rows.truncate(limit);
+    let mut warnings = Vec::new();
+    if truncated {
+        warnings.push(format!("truncated_to_{limit}"));
+    }
+    if filters.is_empty() && relationship_query_needs_scope(&req.query_type) {
+        warnings.push(
+            "unscoped_expensive_query: pass include_paths/include_globs to bound graph scan"
+                .to_string(),
+        );
+    }
+    let mut b = EnvelopeBuilder::new(started)
+        .audit_tool("analyze_code_relationships")
+        .cost_class("expensive");
+    if truncated {
+        b = b.partial(true);
+    }
+    for w in warnings {
+        b = b.warning(w);
+    }
+    Ok(b.success(json!({ "results": rows, "limit": limit })))
 }
 
 // Add more like find_dead_code, etc. as needed. For now core impact ones.

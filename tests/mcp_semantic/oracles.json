@@ -1533,6 +1533,32 @@
       ]
     },
     {
+      "tool": "get_project_profile",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "project",
+      "description_claim": "Project profile from indexed graph and manifests",
+      "args": {
+        "repo_path": "${REPO}"
+      },
+      "assertions": [
+        {
+          "type": "exists",
+          "path": "profile"
+        },
+        {
+          "type": "exists",
+          "path": "freshness"
+        }
+      ],
+      "description_keywords": [
+        "profile",
+        "languages"
+      ]
+    },
+    {
       "tool": "check_job_status",
       "profile": [
         "nightly"

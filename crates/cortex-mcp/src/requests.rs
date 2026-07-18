@@ -98,6 +98,8 @@ pub struct VectorDeleteRepositoryReq {
 pub struct SimilarAcrossReq {
     /// Minimum number of repositories in which symbol should appear
     pub min_repos: Option<usize>,
+    /// Maximum matches to return (default 200, max 1000)
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -200,6 +202,8 @@ pub struct RelationshipReq {
     pub exclude_files: Option<Vec<String>>,
     /// Exclude paths matching these glob patterns
     pub exclude_globs: Option<Vec<String>>,
+    /// Maximum rows to return (expensive queries; default 500, max 2000)
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
