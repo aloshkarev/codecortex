@@ -2543,9 +2543,19 @@ impl CortexHandler {
             .await
             .unwrap_or_default();
         let latest = branch_records.first();
-        let freshness = latest
-            .map(|record| record.graph_freshness)
-            .unwrap_or(IndexFreshness::Unknown);
+        let graph_label = latest
+            .map(|record| record.graph_freshness.as_str())
+            .unwrap_or("unknown");
+        let vector_label = self
+            .resolve_vector_freshness_label(&repo_path, latest)
+            .await;
+        let snapshot =
+            crate::intelligence::modality_freshness_snapshot(graph_label, &vector_label, &repo_path);
+        let repairs = crate::intelligence::repair_commands_for_modalities(
+            &repo_path,
+            graph_label,
+            &vector_label,
+        );
         let mode_hint = latest
             .and_then(|record| record.file_hash_watermark.as_deref())
             .map(|watermark| {
@@ -2559,33 +2569,36 @@ impl CortexHandler {
         Ok(EnvelopeBuilder::new(started)
             .audit_tool("explain_index_freshness")
             .cost_class("cheap")
-            .freshness(match freshness {
-                IndexFreshness::Fresh => FreshnessState::Fresh,
-                IndexFreshness::Warming => FreshnessState::Warming,
-                IndexFreshness::Partial => FreshnessState::Partial,
-                IndexFreshness::Stale => FreshnessState::Stale,
-                IndexFreshness::Unknown => FreshnessState::Unknown,
-            })
+            .freshness(freshness_state_from_label(&snapshot.overall))
+            .warnings(snapshot.warnings.clone())
             .source_policy(SourcePolicy::MetadataOnly)
             .next_tools(vec!["index_status".to_string(), "project_sync".to_string()])
             .success(json!({
                 "repo_path": repo_path,
-                "freshness": freshness.as_str(),
+                "freshness": {
+                    "graph": snapshot.graph,
+                    "vector": snapshot.vector,
+                    "overall": snapshot.overall,
+                },
+                "meaning": {
+                    "graph": crate::intelligence::freshness_meaning(
+                        graph_label,
+                        crate::intelligence::FreshnessModality::Graph,
+                    ),
+                    "vector": crate::intelligence::freshness_meaning(
+                        &vector_label,
+                        crate::intelligence::FreshnessModality::Vector,
+                    ),
+                    "overall": crate::intelligence::overall_meaning(&snapshot),
+                },
+                "warnings": snapshot.warnings,
                 "mode_hint": mode_hint,
                 "latest_branch_index": latest,
-                "meaning": match freshness {
-                    IndexFreshness::Fresh => "Graph metadata says the latest branch index is fresh.",
-                    IndexFreshness::Partial => "The latest graph update was partial; repair with a full reindex before trusting global results.",
-                    IndexFreshness::Stale => "The latest graph index is stale; repair before relying on graph answers.",
-                    IndexFreshness::Warming => "Indexing is currently warming.",
-                    IndexFreshness::Unknown => "CodeCortex could not prove graph and vector watermarks from this lightweight check.",
-                },
-                "repair_commands": [
-                    format!("cortex index {} --force", shell_quote(&repo_path)),
-                    format!("cortex index {} --mode incremental-diff", shell_quote(&repo_path)),
-                    format!("cortex vector-index {}", shell_quote(&repo_path)),
-                    format!("cortex watch {}", shell_quote(&repo_path))
-                ]
+                "repair_commands": {
+                    "graph": repairs.graph,
+                    "vector": repairs.vector,
+                    "all": crate::intelligence::flattened_repair_commands(&repairs),
+                }
             })))
     }
 
@@ -2864,33 +2877,42 @@ impl CortexHandler {
             Vec::new()
         };
         let has_running_job = job_list.iter().any(|j| j.state == JobState::Running);
-        let freshness = if has_running_job {
-            IndexFreshness::Warming
+        let graph_label = if has_running_job {
+            "warming".to_string()
         } else if let Some(record) = latest {
-            record.graph_freshness
+            record.graph_freshness.as_str().to_string()
         } else {
-            IndexFreshness::Unknown
+            "unknown".to_string()
         };
-        let vector_freshness = self.resolve_vector_freshness_label(&path, latest).await;
-        let repair_commands = vec![
-            format!("cortex index {} --force", shell_quote(&path)),
-            format!("cortex vector-index {}", shell_quote(&path)),
-            format!("cortex watch {}", shell_quote(&path)),
-        ];
-        Ok(EnvelopeBuilder::new(started).success(json!({
+        let vector_label = self.resolve_vector_freshness_label(&path, latest).await;
+        let snapshot =
+            crate::intelligence::modality_freshness_snapshot(&graph_label, &vector_label, &path);
+        let repairs =
+            crate::intelligence::repair_commands_for_modalities(&path, &graph_label, &vector_label);
+        let repair_commands = crate::intelligence::flattened_repair_commands(&repairs);
+        Ok(EnvelopeBuilder::new(started)
+            .freshness(freshness_state_from_label(&snapshot.overall))
+            .warnings(snapshot.warnings.clone())
+            .success(json!({
                 "health": if health { "ok" } else { "degraded" },
                 "repo_path": path,
                 "freshness": {
-                    "overall": freshness.as_str(),
-                    "graph": freshness.as_str(),
-                    "vector": vector_freshness,
-                    "repair_commands": repair_commands,
+                    "overall": snapshot.overall,
+                    "graph": snapshot.graph,
+                    "vector": snapshot.vector,
+                    "warnings": snapshot.warnings,
+                    "repair_commands": {
+                        "graph": repairs.graph,
+                        "vector": repairs.vector,
+                        "all": repair_commands,
+                    },
                     "latest_branch_index": latest,
                     "states": {
                         "fresh": "full or incremental graph update completed and promoted branch metadata",
-                        "partial": "an update timed out or failed before promotion; run full repair",
+                        "partial": "graph fresh but vector missing/stale, or graph update incomplete before promotion",
                         "stale": "metadata exists but is known out of date",
-                        "warming": "an index job is running"
+                        "warming": "an index job is running",
+                        "unknown": "repository not registered or backend unavailable"
                     }
                 },
                 "counts": {
@@ -7178,17 +7200,6 @@ fn escape_cypher(input: &str) -> String {
 }
 
 pub(crate) use crate::repo_scope::{default_repo_path, resolve_repo_scope};
-
-fn shell_quote(value: &str) -> String {
-    if value
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':'))
-    {
-        value.to_string()
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
-}
 
 pub(crate) fn redact_secrets(input: &str) -> String {
     input

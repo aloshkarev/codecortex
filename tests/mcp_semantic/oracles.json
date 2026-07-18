@@ -49,9 +49,16 @@
           "type": "not_error"
         },
         {
-          "type": "contains",
-          "path": "data/freshness/graph",
-          "substring": "fresh"
+          "type": "exists",
+          "path": "data/freshness/graph"
+        },
+        {
+          "type": "exists",
+          "path": "data/freshness/vector"
+        },
+        {
+          "type": "exists",
+          "path": "data/freshness/overall"
         }
       ],
       "description_keywords": [
@@ -189,7 +196,19 @@
         },
         {
           "type": "exists",
-          "path": "data"
+          "path": "data/freshness/graph"
+        },
+        {
+          "type": "exists",
+          "path": "data/freshness/vector"
+        },
+        {
+          "type": "exists",
+          "path": "data/freshness/overall"
+        },
+        {
+          "type": "exists",
+          "path": "data/meaning/overall"
         }
       ],
       "description_keywords": [

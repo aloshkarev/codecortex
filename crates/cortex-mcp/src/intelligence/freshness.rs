@@ -112,6 +112,140 @@ pub fn combine_graph_vector_labels(
     combine_graph_vector_freshness(graph, vector, repo_path)
 }
 
+/// Which index modality a freshness meaning describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreshnessModality {
+    Graph,
+    Vector,
+    Overall,
+}
+
+/// Graph / vector / overall labels with combine warnings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModalityFreshnessSnapshot {
+    pub graph: String,
+    pub vector: String,
+    pub overall: String,
+    pub warnings: Vec<String>,
+}
+
+/// Repair commands split by modality.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ModalityRepairCommands {
+    pub graph: Vec<String>,
+    pub vector: Vec<String>,
+}
+
+/// Build graph/vector/overall labels using the envelope combine rule.
+pub fn modality_freshness_snapshot(
+    graph_label: &str,
+    vector_label: &str,
+    repo_path: &str,
+) -> ModalityFreshnessSnapshot {
+    let (overall, warnings) = combine_graph_vector_labels(graph_label, vector_label, repo_path);
+    ModalityFreshnessSnapshot {
+        graph: graph_label.to_string(),
+        vector: vector_label.to_string(),
+        overall,
+        warnings,
+    }
+}
+
+/// Human-readable meaning for a freshness label (DEVPLAN-aligned).
+pub fn freshness_meaning(label: &str, modality: FreshnessModality) -> &'static str {
+    match label {
+        "fresh" => match modality {
+            FreshnessModality::Graph => "Graph index includes current file hash / branch state.",
+            FreshnessModality::Vector => {
+                "Vector index includes current file chunks for semantic search."
+            }
+            FreshnessModality::Overall => {
+                "Graph and vector indexes include current repository state."
+            }
+        },
+        "warming" => "Changes are queued or processing.",
+        "stale" => match modality {
+            FreshnessModality::Graph => "Graph index is older than the worktree or branch.",
+            FreshnessModality::Vector => "Vector index is older than the worktree or branch.",
+            FreshnessModality::Overall => {
+                "One or more indexes are older than the worktree or branch."
+            }
+        },
+        "partial" => match modality {
+            FreshnessModality::Overall => {
+                "One modality is fresh while the other is missing or stale; use the fresh modality and disclose the limitation."
+            }
+            FreshnessModality::Graph | FreshnessModality::Vector => {
+                "Index update was incomplete before promotion."
+            }
+        },
+        "none" if modality == FreshnessModality::Vector => {
+            "No vector documents exist for this repository."
+        }
+        "unknown" | "none" => match modality {
+            FreshnessModality::Graph => "Repository not registered or graph backend unavailable.",
+            FreshnessModality::Vector => {
+                "Vector index not registered or vector backend unavailable."
+            }
+            FreshnessModality::Overall => "Repository not registered or backend unavailable.",
+        },
+        _ => "Repository not registered or backend unavailable.",
+    }
+}
+
+/// Overall meaning that never implies graph is unverified when graph is fresh.
+pub fn overall_meaning(snapshot: &ModalityFreshnessSnapshot) -> String {
+    if snapshot.overall == "partial"
+        && snapshot.graph == "fresh"
+        && matches!(snapshot.vector.as_str(), "unknown" | "none")
+    {
+        return "Graph index is fresh but vector index is not available; run vector-index for semantic search.".to_string();
+    }
+    freshness_meaning(&snapshot.overall, FreshnessModality::Overall).to_string()
+}
+
+fn shell_quote_path(value: &str) -> String {
+    if value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':'))
+    {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+/// Targeted repair commands: graph reindex vs vector-index.
+pub fn repair_commands_for_modalities(
+    repo_path: &str,
+    graph_label: &str,
+    vector_label: &str,
+) -> ModalityRepairCommands {
+    let quoted = shell_quote_path(repo_path);
+    let mut graph = Vec::new();
+    let mut vector = Vec::new();
+
+    if matches!(graph_label, "stale" | "partial" | "unknown") {
+        graph.push(format!("cortex index {quoted} --force"));
+        graph.push(format!("cortex index {quoted} --mode incremental-diff"));
+    }
+    if matches!(vector_label, "none" | "unknown" | "stale" | "partial") {
+        vector.push(format!("cortex vector-index {quoted}"));
+    }
+    if graph_label == "fresh" && vector_label == "fresh" {
+        graph.push(format!("cortex watch {quoted}"));
+    }
+
+    ModalityRepairCommands { graph, vector }
+}
+
+/// Flat repair command list (graph commands first, then vector).
+pub fn flattened_repair_commands(commands: &ModalityRepairCommands) -> Vec<String> {
+    let mut all = commands.graph.clone();
+    all.extend(commands.vector.iter().cloned());
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +314,57 @@ mod tests {
         let (label, warnings) = combine_graph_vector_labels("stale", "unknown", "/repo");
         assert_eq!(label, "stale");
         assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn snapshot_splits_graph_vector_overall_for_fresh_graph_unknown_vector() {
+        let snapshot = modality_freshness_snapshot("fresh", "unknown", "/repo");
+        assert_eq!(snapshot.graph, "fresh");
+        assert_eq!(snapshot.vector, "unknown");
+        assert_eq!(snapshot.overall, "partial");
+        assert!(!snapshot.warnings.is_empty());
+    }
+
+    #[test]
+    fn unknown_meaning_matches_devplan_not_unverified_graph() {
+        let meaning = freshness_meaning("unknown", FreshnessModality::Overall);
+        assert!(meaning.contains("not registered or backend unavailable"));
+        assert!(!meaning.to_ascii_lowercase().contains("could not prove"));
+
+        let snapshot = modality_freshness_snapshot("fresh", "unknown", "/repo");
+        let overall = overall_meaning(&snapshot);
+        assert!(overall.contains("Graph index is fresh"));
+        assert!(!overall.to_ascii_lowercase().contains("could not prove"));
+    }
+
+    #[test]
+    fn graph_unknown_meaning_does_not_imply_vector_unverified() {
+        let meaning = freshness_meaning("unknown", FreshnessModality::Graph);
+        assert!(meaning.contains("not registered or graph backend unavailable"));
+    }
+
+    #[test]
+    fn repair_commands_target_graph_vs_vector() {
+        let stale_graph = repair_commands_for_modalities("/repo", "stale", "fresh");
+        assert!(stale_graph
+            .graph
+            .iter()
+            .any(|c| c.contains("cortex index")));
+        assert!(stale_graph.vector.is_empty());
+
+        let missing_vector = repair_commands_for_modalities("/repo", "fresh", "unknown");
+        assert!(missing_vector.graph.is_empty());
+        assert!(missing_vector
+            .vector
+            .iter()
+            .any(|c| c.contains("cortex vector-index")));
+    }
+
+    #[test]
+    fn flattened_repair_commands_merge_modalities() {
+        let cmds = repair_commands_for_modalities("/repo", "stale", "unknown");
+        let flat = flattened_repair_commands(&cmds);
+        assert!(flat.iter().any(|c| c.contains("cortex index")));
+        assert!(flat.iter().any(|c| c.contains("cortex vector-index")));
     }
 }
