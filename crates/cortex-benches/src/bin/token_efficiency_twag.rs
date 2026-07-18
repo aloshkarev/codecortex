@@ -2,6 +2,7 @@
 //!
 //! Writes `target/token-efficiency-twag.json`. Gated by `CORTEX_TEST_TWAG=1`.
 
+use cortex_benches::{TWAG_BENCH_ENV, reject_stale_freshness};
 use cortex_core::tokens::{count_tokens, estimate_baseline_from_sample};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -216,8 +217,8 @@ fn bounded_payload(
 }
 
 fn main() {
-    if std::env::var("CORTEX_TEST_TWAG").ok().as_deref() != Some("1") {
-        eprintln!("Set CORTEX_TEST_TWAG=1 to run token-efficiency-twag benchmark");
+    if std::env::var(TWAG_BENCH_ENV).ok().as_deref() != Some("1") {
+        eprintln!("Set {TWAG_BENCH_ENV}=1 to run token-efficiency-twag benchmark");
         std::process::exit(2);
     }
 
@@ -228,10 +229,18 @@ fn main() {
     }
 
     let mut session = McpSession::start();
-    let _ = session.call(
-        "set_current_project",
-        json!({"path": repo.display().to_string()}),
-    );
+    let repo_s = repo.display().to_string();
+    let _ = session.call("set_current_project", json!({"path": repo_s}));
+
+    let status = session.call("index_status", json!({"repository": repo_s}));
+    let freshness = status
+        .get("freshness")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    if let Err(msg) = reject_stale_freshness(freshness, "token-efficiency-twag") {
+        eprintln!("{msg}");
+        std::process::exit(2);
+    }
 
     let mut files = Vec::new();
     let mut total_full = 0usize;
