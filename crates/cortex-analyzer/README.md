@@ -18,6 +18,15 @@
 | MCP | `analyze_architecture` (graph tier; freshness-gated — not a definitive health grade when stale/partial/unknown) |
 | Library | `ArchitectureAnalyzer::from_context(...).analyze(...)` |
 
+Report includes:
+
+- Martin package metrics per module: Ca, Ce, I, A, D
+- **Zone classification**: `main_sequence`, `zone_of_pain` (stable+concrete), `zone_of_uselessness` (unstable+abstract)
+- **Summary scorecard**: means, zone counts, cycle/unstable counts
+- Cohesion via real field-access LCOM when available, else **call-graph overlap**
+- LOC-weighted Maintainability Index (Halstead + cyclomatic + LOC)
+- Hotspots prioritized when token budget truncates module rows
+
 `project_metrics` MCP remains daemon/index orchestration metrics — not architecture scores.
 
 ## Recent updates

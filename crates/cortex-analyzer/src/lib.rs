@@ -79,8 +79,8 @@ pub mod symbol_resolve;
 
 pub use analyzer::{AnalyzePathFilters, Analyzer};
 pub use architecture::{
-    ArchitectureAnalyzer, ArchitectureHotspots, ArchitectureQualityReport,
-    ModuleArchitectureMetrics,
+    ArchitectureAnalyzer, ArchitectureHotspots, ArchitectureQualityReport, ArchitectureSummary,
+    ArchitectureZone, ModuleArchitectureMetrics,
 };
 pub use clones::{CloneCandidate, FunctionBody, find_clone_pairs, tokenize_body};
 pub use code_smells::{

@@ -193,18 +193,8 @@ impl CouplingAnalyzer {
             }
         }
 
-        // Approximate cohesion inputs: callee module as "field" access target.
-        // Architecture reports should warn that this is an approximation.
-        for (func, callees) in &context.symbols().callees {
-            for callee in callees {
-                if let Some(locations) = context.symbols().definitions.get(callee) {
-                    for loc in locations {
-                        let module = extract_module_from_path(&loc.file_path);
-                        analyzer.add_field_access(func, &module);
-                    }
-                }
-            }
-        }
+        // Do not invent field-access edges from callees — that made LCOM misleading.
+        // ArchitectureAnalyzer computes call-based cohesion separately.
 
         for type_def in &context.symbols().type_definitions {
             let module = extract_module_from_path(&type_def.file_path);
@@ -212,6 +202,14 @@ impl CouplingAnalyzer {
         }
 
         analyzer
+    }
+
+    /// Return `(total_types, abstract_types)` registered for a module.
+    pub fn type_counts_for(&self, module: &str) -> (usize, usize) {
+        (
+            self.type_counts.get(module).copied().unwrap_or(0),
+            self.abstract_type_counts.get(module).copied().unwrap_or(0),
+        )
     }
 
     /// Calculate coupling metrics for a module
@@ -355,7 +353,10 @@ impl CouplingAnalyzer {
         }
     }
 
-    /// Get all modules with high coupling (instability > 0.7 or < 0.3)
+    /// Get all modules with high instability (I > 0.7).
+    ///
+    /// Previously also flagged highly stable modules (I < 0.3); those are not
+    /// "unstable" and are surfaced separately via architecture zones (zone of pain).
     pub fn find_unstable_modules(&self) -> Vec<(String, f64)> {
         let mut unstable = Vec::new();
 
@@ -368,7 +369,7 @@ impl CouplingAnalyzer {
 
         for module in all_modules {
             let metrics = self.analyze_coupling(&module);
-            if metrics.instability > 0.7 || (metrics.instability < 0.3 && metrics.ca > 0) {
+            if metrics.instability > 0.7 {
                 unstable.push((module, metrics.instability));
             }
         }

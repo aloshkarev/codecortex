@@ -9,8 +9,36 @@ use serde::{Deserialize, Serialize};
 use crate::context::ProjectAnalysisContext;
 use crate::coupling::{CouplingAnalyzer, extract_module_from_path};
 use crate::metrics::{
-    cognitive_complexity, cyclomatic_complexity, maintainability_index_from_source,
+    cognitive_complexity, cyclomatic_complexity, maintainability_index_from_source, metric_loc,
 };
+
+/// Martin main-sequence zone classification for a module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchitectureZone {
+    /// Near the ideal line A + I ≈ 1.
+    MainSequence,
+    /// Concrete and stable (hard to change, widely depended on) — high D risk.
+    ZoneOfPain,
+    /// Abstract and unstable (generalizations that still churn) — high D risk.
+    ZoneOfUselessness,
+}
+
+impl ArchitectureZone {
+    /// Classify from abstractness and instability.
+    ///
+    /// Thresholds: pain if A < 0.3 and I < 0.3; uselessness if A > 0.7 and I > 0.7;
+    /// otherwise main sequence (including ideal unstable-concrete / stable-abstract).
+    pub fn classify(abstractness: f64, instability: f64) -> Self {
+        if abstractness < 0.3 && instability < 0.3 {
+            Self::ZoneOfPain
+        } else if abstractness > 0.7 && instability > 0.7 {
+            Self::ZoneOfUselessness
+        } else {
+            Self::MainSequence
+        }
+    }
+}
 
 /// Per-module architecture metrics row.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,11 +49,17 @@ pub struct ModuleArchitectureMetrics {
     pub instability: f64,
     pub abstractness: f64,
     pub distance: f64,
+    pub zone: ArchitectureZone,
+    pub type_count: usize,
+    pub abstract_type_count: usize,
     pub cohesion_score: Option<f64>,
     pub lcom: Option<f64>,
+    /// How cohesion was derived (`call_graph` or `field_access`).
+    pub cohesion_basis: Option<String>,
     pub maintainability_index: Option<f64>,
     pub avg_cyclomatic: Option<f64>,
     pub avg_cognitive: Option<f64>,
+    pub sampled_loc: Option<usize>,
 }
 
 /// Ranked hotspot lists for agent prioritization.
@@ -33,15 +67,35 @@ pub struct ModuleArchitectureMetrics {
 pub struct ArchitectureHotspots {
     /// Modules farthest from the main sequence (high D).
     pub high_distance: Vec<String>,
-    /// High afferent coupling with high instability (rigid dependency risk).
+    /// Concrete + stable modules with inbound dependents (zone of pain).
+    pub zone_of_pain: Vec<String>,
+    /// Abstract + unstable modules (zone of uselessness).
+    pub zone_of_uselessness: Vec<String>,
+    /// High afferent coupling with high instability (odd / risky mix).
     pub rigid_dependency_risk: Vec<String>,
     /// Lowest maintainability index modules.
     pub low_maintainability: Vec<String>,
 }
 
+/// Aggregate scorecard for agent-facing summaries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchitectureSummary {
+    pub module_count: usize,
+    pub mean_distance: f64,
+    pub mean_instability: f64,
+    pub mean_abstractness: f64,
+    pub mean_maintainability_index: Option<f64>,
+    pub zone_of_pain_count: usize,
+    pub zone_of_uselessness_count: usize,
+    pub main_sequence_count: usize,
+    pub cycle_count: usize,
+    pub unstable_module_count: usize,
+}
+
 /// Bounded architecture / quantitative quality report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchitectureQualityReport {
+    pub summary: ArchitectureSummary,
     pub modules: Vec<ModuleArchitectureMetrics>,
     pub hotspots: ArchitectureHotspots,
     pub system_coupling_score: f64,
@@ -71,9 +125,7 @@ impl ArchitectureAnalyzer {
         top_n: usize,
         budget_tokens: usize,
     ) -> ArchitectureQualityReport {
-        let mut warnings = vec![
-            "Cohesion field-access is approximated from callee module targets when building from graph context.".to_string(),
-        ];
+        let mut warnings = Vec::new();
 
         let max_modules = top_n
             .max(1)
@@ -86,48 +138,52 @@ impl ArchitectureAnalyzer {
             .filter(|m| path_allowed(m, include_path_prefixes))
             .collect();
 
-        // Group function definitions by module for MI sampling.
-        let mut files_by_module: HashMap<String, HashSet<String>> = HashMap::new();
+        // Prefer sampling files that define the most symbols in each module.
+        let mut files_by_module: HashMap<String, HashMap<String, usize>> = HashMap::new();
         for locs in self.context.symbols().definitions.values() {
             for loc in locs {
                 let module = extract_module_from_path(&loc.file_path);
                 if !path_allowed(&module, include_path_prefixes) {
                     continue;
                 }
-                files_by_module
+                *files_by_module
                     .entry(module)
                     .or_default()
-                    .insert(loc.file_path.clone());
+                    .entry(loc.file_path.clone())
+                    .or_default() += 1;
             }
         }
 
         let mut modules: Vec<ModuleArchitectureMetrics> = Vec::new();
         let mut files_read = 0usize;
-        const MAX_FILES: usize = 50;
+        const MAX_FILES: usize = 80;
 
         for module in &all_modules {
             let coupling = self.coupling.analyze_coupling(module);
+            let (type_count, abstract_type_count) = self.coupling.type_counts_for(module);
+            let zone = ArchitectureZone::classify(coupling.abstractness, coupling.instability);
 
-            // Cohesion: collect methods/fields heuristically from definitions in module.
             let (methods, fields) = methods_and_fields_for_module(&self.context, module);
-            let cohesion = if methods.is_empty() {
-                None
-            } else {
-                Some(self.coupling.analyze_cohesion(module, &methods, &fields))
-            };
+            let (cohesion_score, lcom, cohesion_basis) =
+                compute_module_cohesion(&self.context, module, &methods, &fields, &self.coupling);
 
-            let mut mi_sum = 0.0;
+            let mut mi_weighted = 0.0;
+            let mut weight_sum = 0.0;
             let mut cc_sum = 0.0;
             let mut cog_sum = 0.0;
             let mut mi_count = 0usize;
+            let mut sampled_loc = 0usize;
 
-            if let Some(files) = files_by_module.get(module) {
-                for file in files.iter().take(5) {
+            if let Some(file_weights) = files_by_module.get(module) {
+                let mut ranked: Vec<(&String, usize)> =
+                    file_weights.iter().map(|(p, c)| (p, *c)).collect();
+                ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+
+                for (file, _) in ranked.into_iter().take(8) {
                     if files_read >= MAX_FILES {
                         break;
                     }
                     let path = Path::new(file);
-                    // Resolve relative to repository when needed.
                     let resolved = if path.is_absolute() {
                         path.to_path_buf()
                     } else {
@@ -135,15 +191,18 @@ impl ArchitectureAnalyzer {
                     };
                     if let Ok(source) = fs::read_to_string(&resolved) {
                         files_read += 1;
-                        // Cap source size for safety.
                         let snippet = if source.len() > 64_000 {
                             &source[..64_000]
                         } else {
                             &source
                         };
-                        mi_sum += maintainability_index_from_source(snippet);
+                        let loc = metric_loc(snippet);
+                        let weight = loc.max(1) as f64;
+                        mi_weighted += maintainability_index_from_source(snippet) * weight;
+                        weight_sum += weight;
                         cc_sum += f64::from(cyclomatic_complexity(snippet));
                         cog_sum += f64::from(cognitive_complexity(snippet));
+                        sampled_loc = sampled_loc.saturating_add(loc);
                         mi_count += 1;
                     }
                 }
@@ -151,7 +210,7 @@ impl ArchitectureAnalyzer {
 
             let (maintainability_index, avg_cyclomatic, avg_cognitive) = if mi_count > 0 {
                 (
-                    Some(mi_sum / mi_count as f64),
+                    Some(mi_weighted / weight_sum),
                     Some(cc_sum / mi_count as f64),
                     Some(cog_sum / mi_count as f64),
                 )
@@ -166,11 +225,20 @@ impl ArchitectureAnalyzer {
                 instability: coupling.instability,
                 abstractness: coupling.abstractness,
                 distance: coupling.distance,
-                cohesion_score: cohesion.as_ref().map(|c| c.cohesion_score),
-                lcom: cohesion.as_ref().map(|c| c.lcom),
+                zone,
+                type_count,
+                abstract_type_count,
+                cohesion_score,
+                lcom,
+                cohesion_basis,
                 maintainability_index,
                 avg_cyclomatic,
                 avg_cognitive,
+                sampled_loc: if sampled_loc > 0 {
+                    Some(sampled_loc)
+                } else {
+                    None
+                },
             });
         }
 
@@ -184,24 +252,54 @@ impl ArchitectureAnalyzer {
                 "No source files readable for Maintainability Index; MI fields are null.".into(),
             );
         }
-
-        // Sort by distance descending for hotspot selection, then truncate.
-        modules.sort_by(|a, b| {
-            b.distance
-                .partial_cmp(&a.distance)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        if modules.iter().any(|m| m.cohesion_basis.as_deref() == Some("call_graph")) {
+            warnings.push(
+                "Cohesion uses intra-module call overlap when field-access edges are unavailable."
+                    .into(),
+            );
+        }
 
         let hotspots = build_hotspots(&modules, top_n.max(1));
+        let hotspot_set: HashSet<&str> = hotspots
+            .high_distance
+            .iter()
+            .chain(hotspots.zone_of_pain.iter())
+            .chain(hotspots.zone_of_uselessness.iter())
+            .chain(hotspots.rigid_dependency_risk.iter())
+            .chain(hotspots.low_maintainability.iter())
+            .map(String::as_str)
+            .collect();
+
+        // Prefer hotspot modules when truncating for budget.
+        modules.sort_by(|a, b| {
+            let a_hot = hotspot_set.contains(a.module.as_str());
+            let b_hot = hotspot_set.contains(b.module.as_str());
+            b_hot.cmp(&a_hot).then_with(|| {
+                b.distance
+                    .partial_cmp(&a.distance)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        });
 
         if modules.len() > max_modules {
             modules.truncate(max_modules);
             warnings.push(format!(
-                "Module rows capped at {max_modules} by budget_tokens/top_n."
+                "Module rows capped at {max_modules} by budget_tokens/top_n (hotspots retained first)."
             ));
         }
 
-        let circular_dependencies = self.coupling.find_circular_dependencies();
+        let circular_dependencies: Vec<Vec<String>> = self
+            .coupling
+            .find_circular_dependencies()
+            .into_iter()
+            .filter(|cycle| {
+                cycle
+                    .iter()
+                    .any(|m| path_allowed(m, include_path_prefixes))
+            })
+            .take(50)
+            .collect();
+
         let unstable_modules: Vec<String> = self
             .coupling
             .find_unstable_modules()
@@ -210,7 +308,10 @@ impl ArchitectureAnalyzer {
             .filter(|m| path_allowed(m, include_path_prefixes))
             .collect();
 
+        let summary = build_summary(&modules, circular_dependencies.len(), unstable_modules.len());
+
         ArchitectureQualityReport {
+            summary,
             modules,
             hotspots,
             system_coupling_score: self.coupling.system_coupling_score(),
@@ -227,8 +328,6 @@ impl ArchitectureAnalyzer {
     }
 
     fn coupling_modules(&self) -> Vec<String> {
-        // Recompute module set via analyzing empty+deps by probing find_unstable + circular roots.
-        // CouplingAnalyzer doesn't expose keys; rebuild from context.
         let mut set: HashSet<String> = HashSet::new();
         for (m, deps) in &self.context.symbols().module_dependencies {
             set.insert(m.clone());
@@ -249,7 +348,9 @@ fn path_allowed(module: &str, prefixes: &[String]) -> bool {
     if prefixes.is_empty() {
         return true;
     }
-    prefixes.iter().any(|p| module.starts_with(p.as_str()) || module.contains(p.as_str()))
+    prefixes
+        .iter()
+        .any(|p| module.starts_with(p.as_str()) || module.contains(p.as_str()))
 }
 
 fn methods_and_fields_for_module(
@@ -266,7 +367,9 @@ fn methods_and_fields_for_module(
             let kind = loc.kind.to_ascii_uppercase();
             if kind.contains("FUNCTION") || kind.contains("METHOD") {
                 methods.push(name.clone());
-            } else if kind.contains("FIELD") || kind.contains("PROPERTY") || kind.contains("VARIABLE")
+            } else if kind.contains("FIELD")
+                || kind.contains("PROPERTY")
+                || kind.contains("VARIABLE")
             {
                 fields.push(name.clone());
             }
@@ -279,16 +382,96 @@ fn methods_and_fields_for_module(
     (methods, fields)
 }
 
+/// Prefer real field-access LCOM; otherwise call-overlap cohesion within the module.
+fn compute_module_cohesion(
+    context: &ProjectAnalysisContext,
+    module: &str,
+    methods: &[String],
+    fields: &[String],
+    coupling: &CouplingAnalyzer,
+) -> (Option<f64>, Option<f64>, Option<String>) {
+    if methods.len() < 2 {
+        return (None, None, None);
+    }
+
+    if !fields.is_empty() {
+        // Only use field LCOM when the analyzer actually recorded field accesses.
+        let metrics = coupling.analyze_cohesion(module, methods, fields);
+        if metrics.shared_field_methods > 0 || metrics.lcom < 1.0 {
+            return (
+                Some(metrics.cohesion_score),
+                Some(metrics.lcom),
+                Some("field_access".into()),
+            );
+        }
+    }
+
+    // Call-graph cohesion: methods that share callees (especially intra-module) are cohesive.
+    let method_callees: Vec<HashSet<String>> = methods
+        .iter()
+        .map(|m| {
+            context
+                .symbols()
+                .callees
+                .get(m)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+
+    let mut shared = 0usize;
+    let mut non_shared = 0usize;
+    for i in 0..methods.len() {
+        for j in (i + 1)..methods.len() {
+            if method_callees[i].is_empty() && method_callees[j].is_empty() {
+                non_shared += 1;
+                continue;
+            }
+            if method_callees[i]
+                .intersection(&method_callees[j])
+                .next()
+                .is_some()
+            {
+                shared += 1;
+            } else {
+                non_shared += 1;
+            }
+        }
+    }
+    let total = shared + non_shared;
+    if total == 0 {
+        return (None, None, None);
+    }
+    let lcom = non_shared as f64 / total as f64;
+    (Some(1.0 - lcom), Some(lcom), Some("call_graph".into()))
+}
+
 fn build_hotspots(modules: &[ModuleArchitectureMetrics], top_n: usize) -> ArchitectureHotspots {
     let mut high_distance: Vec<(String, f64)> = modules
         .iter()
+        .filter(|m| m.distance >= 0.3)
         .map(|m| (m.module.clone(), m.distance))
         .collect();
     high_distance.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
+    let mut pain: Vec<(String, f64)> = modules
+        .iter()
+        .filter(|m| m.zone == ArchitectureZone::ZoneOfPain && m.ca > 0)
+        .map(|m| (m.module.clone(), m.ca as f64 * (1.0 - m.instability) * (1.0 + m.distance)))
+        .collect();
+    pain.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut useless: Vec<(String, f64)> = modules
+        .iter()
+        .filter(|m| m.zone == ArchitectureZone::ZoneOfUselessness)
+        .map(|m| (m.module.clone(), m.instability * m.abstractness))
+        .collect();
+    useless.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    // Widely depended-on modules that are still unstable — dependency risk.
     let mut rigid: Vec<(String, f64)> = modules
         .iter()
-        .filter(|m| m.ca >= 5 && m.instability >= 0.5)
+        .filter(|m| m.ca >= 3 && m.instability >= 0.5)
         .map(|m| (m.module.clone(), m.ca as f64 * m.instability))
         .collect();
     rigid.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -305,8 +488,69 @@ fn build_hotspots(modules: &[ModuleArchitectureMetrics], top_n: usize) -> Archit
             .take(top_n)
             .map(|(m, _)| m)
             .collect(),
+        zone_of_pain: pain.into_iter().take(top_n).map(|(m, _)| m).collect(),
+        zone_of_uselessness: useless.into_iter().take(top_n).map(|(m, _)| m).collect(),
         rigid_dependency_risk: rigid.into_iter().take(top_n).map(|(m, _)| m).collect(),
         low_maintainability: low_mi.into_iter().take(top_n).map(|(m, _)| m).collect(),
+    }
+}
+
+fn build_summary(
+    modules: &[ModuleArchitectureMetrics],
+    cycle_count: usize,
+    unstable_module_count: usize,
+) -> ArchitectureSummary {
+    let n = modules.len();
+    if n == 0 {
+        return ArchitectureSummary {
+            module_count: 0,
+            mean_distance: 0.0,
+            mean_instability: 0.0,
+            mean_abstractness: 0.0,
+            mean_maintainability_index: None,
+            zone_of_pain_count: 0,
+            zone_of_uselessness_count: 0,
+            main_sequence_count: 0,
+            cycle_count,
+            unstable_module_count,
+        };
+    }
+    let mean_distance = modules.iter().map(|m| m.distance).sum::<f64>() / n as f64;
+    let mean_instability = modules.iter().map(|m| m.instability).sum::<f64>() / n as f64;
+    let mean_abstractness = modules.iter().map(|m| m.abstractness).sum::<f64>() / n as f64;
+    let mi_vals: Vec<f64> = modules
+        .iter()
+        .filter_map(|m| m.maintainability_index)
+        .collect();
+    let mean_mi = if mi_vals.is_empty() {
+        None
+    } else {
+        Some(mi_vals.iter().sum::<f64>() / mi_vals.len() as f64)
+    };
+    let zone_of_pain_count = modules
+        .iter()
+        .filter(|m| m.zone == ArchitectureZone::ZoneOfPain)
+        .count();
+    let zone_of_uselessness_count = modules
+        .iter()
+        .filter(|m| m.zone == ArchitectureZone::ZoneOfUselessness)
+        .count();
+    let main_sequence_count = modules
+        .iter()
+        .filter(|m| m.zone == ArchitectureZone::MainSequence)
+        .count();
+
+    ArchitectureSummary {
+        module_count: n,
+        mean_distance,
+        mean_instability,
+        mean_abstractness,
+        mean_maintainability_index: mean_mi,
+        zone_of_pain_count,
+        zone_of_uselessness_count,
+        main_sequence_count,
+        cycle_count,
+        unstable_module_count,
     }
 }
 
@@ -360,12 +604,117 @@ mod tests {
             .find(|m| m.module == "src/core")
             .expect("core module");
         assert!((core.abstractness - 1.0).abs() < f64::EPSILON);
+        assert_eq!(core.zone, ArchitectureZone::MainSequence); // A=1,I=0
         let leaf = report
             .modules
             .iter()
             .find(|m| m.module == "src/leaf")
             .expect("leaf module");
         assert!((leaf.abstractness - 0.0).abs() < f64::EPSILON);
-        assert!(!report.warnings.is_empty());
+        assert!(report.summary.module_count >= 2);
+    }
+
+    #[test]
+    fn zone_of_pain_detected_for_stable_concrete() {
+        let mut module_dependencies: HashMap<String, HashSet<String>> = HashMap::new();
+        module_dependencies.insert("a".into(), HashSet::from(["pain".into()]));
+        module_dependencies.insert("b".into(), HashSet::from(["pain".into()]));
+        module_dependencies.insert("c".into(), HashSet::from(["pain".into()]));
+
+        let type_definitions = vec![TypeDefInfo {
+            name: "PainStruct".into(),
+            file_path: "pain/mod.rs".into(),
+            line_number: 1,
+            kind: "STRUCT".into(),
+        }];
+
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            module_dependencies,
+            type_definitions,
+            ..Default::default()
+        });
+
+        let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 20, 4000);
+        let pain = report
+            .modules
+            .iter()
+            .find(|m| m.module == "pain")
+            .expect("pain");
+        assert_eq!(pain.zone, ArchitectureZone::ZoneOfPain);
+        assert!(report.hotspots.zone_of_pain.contains(&"pain".to_string()));
+        assert!(report.summary.zone_of_pain_count >= 1);
+    }
+
+    #[test]
+    fn zone_classify_helpers() {
+        assert_eq!(
+            ArchitectureZone::classify(0.0, 0.0),
+            ArchitectureZone::ZoneOfPain
+        );
+        assert_eq!(
+            ArchitectureZone::classify(1.0, 1.0),
+            ArchitectureZone::ZoneOfUselessness
+        );
+        assert_eq!(
+            ArchitectureZone::classify(1.0, 0.0),
+            ArchitectureZone::MainSequence
+        );
+        assert_eq!(
+            ArchitectureZone::classify(0.0, 1.0),
+            ArchitectureZone::MainSequence
+        );
+    }
+
+    #[test]
+    fn call_graph_cohesion_scores_shared_callees() {
+        let mut callees: HashMap<String, HashSet<String>> = HashMap::new();
+        callees.insert("m1".into(), HashSet::from(["helper".into()]));
+        callees.insert("m2".into(), HashSet::from(["helper".into()]));
+        callees.insert("m3".into(), HashSet::from(["other".into()]));
+
+        let mut definitions: HashMap<String, Vec<SymbolLocation>> = HashMap::new();
+        for name in ["m1", "m2", "m3", "helper", "other"] {
+            definitions.insert(
+                name.into(),
+                vec![SymbolLocation {
+                    file_path: "mod/x.rs".into(),
+                    line_number: 1,
+                    kind: "FUNCTION".into(),
+                }],
+            );
+        }
+
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            callees,
+            definitions,
+            ..Default::default()
+        });
+        let coupling = CouplingAnalyzer::from_context(&context);
+        let methods = vec!["m1".into(), "m2".into(), "m3".into()];
+        let (score, lcom, basis) =
+            compute_module_cohesion(&context, "mod", &methods, &[], &coupling);
+        assert_eq!(basis.as_deref(), Some("call_graph"));
+        assert!(score.unwrap() > 0.0);
+        assert!(lcom.unwrap() < 1.0);
+    }
+
+    #[test]
+    fn circular_deps_respect_path_filter() {
+        let mut module_dependencies: HashMap<String, HashSet<String>> = HashMap::new();
+        module_dependencies.insert("keep/a".into(), HashSet::from(["keep/b".into()]));
+        module_dependencies.insert("keep/b".into(), HashSet::from(["keep/a".into()]));
+        module_dependencies.insert("other/x".into(), HashSet::from(["other/y".into()]));
+        module_dependencies.insert("other/y".into(), HashSet::from(["other/x".into()]));
+
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            module_dependencies,
+            ..Default::default()
+        });
+        let report =
+            ArchitectureAnalyzer::from_context(context).analyze(&[String::from("keep")], 20, 4000);
+        assert!(!report.circular_dependencies.is_empty());
+        for cycle in &report.circular_dependencies {
+            assert!(cycle.iter().any(|m| m.starts_with("keep")));
+        }
     }
 }

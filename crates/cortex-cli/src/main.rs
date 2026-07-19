@@ -2975,6 +2975,7 @@ async fn run_analyze_architecture(
         "top_n": top_n,
         "budget_tokens": budget_tokens,
         "include_paths": include_paths,
+        "summary": report.summary,
         "system_coupling_score": report.system_coupling_score,
         "duplication_pct": report.duplication_pct,
         "circular_dependencies": report.circular_dependencies,
