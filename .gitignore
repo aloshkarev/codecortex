@@ -25,4 +25,4 @@ reference/
 scripts/__pycache__/
 result
 .grok
-.superpowers
+.superpowers.worktrees
