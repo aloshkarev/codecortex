@@ -95,6 +95,7 @@ Compact category map: [references/mcp-tool-matrix.md](references/mcp-tool-matrix
 | blast radius or impact | `get_impact_graph` | `analyze_code_relationships` | depth-bounded graph |
 | path from A to B | `search_logic_flow` | `analyze_code_relationships` | `call_chain` for one direct path |
 | dead code or complexity | `find_dead_code`, `calculate_cyclomatic_complexity` | `analyze_code_relationships` | strict filters first |
+| architecture / coupling / MI | `analyze_architecture` | `calculate_cyclomatic_complexity` | Martin Ca/Ce/I/A/D + MI; graph tier; freshness-gated |
 | patterns or architecture role | `find_patterns` | `find_code` | confidence threshold |
 | refactor suggestions for symbol | `analyze_refactoring` | complexity + dead code | combine hotspots |
 | symbol definition | `go_to_definition` | `get_signature` | graph index required |

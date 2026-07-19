@@ -21,7 +21,7 @@ It combines graph indexing, static analysis, optional vector retrieval, and an M
 ## Core capabilities
 
 - repository indexing into FalkorDB (sole graph backend; configure via `falkordb_uri`, `falkordb_graph`, `falkordb_password`)
-- structural analysis (callers, callees, chains, dependencies, dead code, complexity, smells, refactoring)
+- structural analysis (callers, callees, chains, dependencies, dead code, complexity, smells, refactoring, architecture metrics)
 - project and branch-aware operations
 - navigation (`goto`, `usages`, `info`) on indexed graph data
 - cross-project operations (`--all-projects`, `--project`, cross-project analyze/search tools)
@@ -63,6 +63,7 @@ cortex vector-index /path/to/repo   # optional — required for semantic/hybrid 
 # Query and analyze
 cortex find name GraphClient
 cortex analyze callers authenticate
+cortex analyze architecture crates/cortex-analyzer --top-n 20
 cortex query "MATCH (n:CodeNode) RETURN count(n) AS c"
 ```
 
@@ -78,7 +79,7 @@ chmod +x ~/.local/bin/cortex
 
 - repository: `index`, `list`, `delete`, `stats`, `watch`, `unwatch`
 - search/query: `find`, `query`, `skeleton`, `signature`, `goto`, `usages`, `info`
-- analyze: `callers`, `callees`, `chain`, `hierarchy`, `deps`, `dead-code`, `complexity`, `overrides`, `smells`, `refactoring`, `branch-diff`, `review`, `similar`, `shared-deps`, `compare-api`
+- analyze: `callers`, `callees`, `chain`, `hierarchy`, `deps`, `dead-code`, `complexity`, `overrides`, `smells`, `refactoring`, `architecture`, `branch-diff`, `review`, `similar`, `shared-deps`, `compare-api`
 - vector: `vector-index`, `search`
 - project: `project ...`
 - mcp: `mcp start`, `mcp tools`
