@@ -77,12 +77,12 @@ use cortex_a2a::{A2aHub, SpawnSessionRequest, services::build_structured_a2a_pro
 #[cfg(feature = "rich-formats")]
 // comfy_table imports moved to output.rs (used only by table formatting)
 use cortex_analyzer::{
-    AnalyzePathFilters, Analyzer, ApiSurfaceComparison, CodeSmell, CrossProjectAnalyzer,
-    NavigationEngine, ProjectAnalysisContext, RefactoringEngine, RefactoringRecommendation,
-    ReviewAnalyzer, ReviewFileInput, ReviewInput, ReviewLineRange, Severity, SmellConfig,
-    SmellDetector, UsageKind, detect_dead_code, detect_dead_code_with_context,
-    detect_duplicate_code, detect_duplicate_code_with_context, detect_feature_envy,
-    detect_feature_envy_with_context, detect_inappropriate_intimacy,
+    AnalyzePathFilters, Analyzer, ApiSurfaceComparison, ArchitectureAnalyzer, CodeSmell,
+    CrossProjectAnalyzer, NavigationEngine, ProjectAnalysisContext, RefactoringEngine,
+    RefactoringRecommendation, ReviewAnalyzer, ReviewFileInput, ReviewInput, ReviewLineRange,
+    Severity, SmellConfig, SmellDetector, UsageKind, detect_dead_code,
+    detect_dead_code_with_context, detect_duplicate_code, detect_duplicate_code_with_context,
+    detect_feature_envy, detect_feature_envy_with_context, detect_inappropriate_intimacy,
     detect_inappropriate_intimacy_with_context, detect_shotgun_surgery,
     detect_shotgun_surgery_with_context,
 };
@@ -668,6 +668,23 @@ enum AnalyzeCommand {
         /// Exit non-zero if finding severity >= threshold
         #[arg(long = "fail-on")]
         fail_on: Option<String>,
+        #[command(flatten)]
+        filters: AnalyzeFilterArgs,
+    },
+    /// Architecture and quantitative quality metrics (Martin Ca/Ce/I/A/D, MI, cycles)
+    Architecture {
+        /// Repository or subdirectory path (default: cwd / project root context)
+        #[arg(default_value = ".")]
+        path: String,
+        /// Maximum module rows to return
+        #[arg(long, default_value_t = 20)]
+        top_n: usize,
+        /// Soft token budget for capping report size
+        #[arg(long, default_value_t = 6000)]
+        budget_tokens: usize,
+        /// Minimum instability to highlight unstable modules (informational filter on hotspot list)
+        #[arg(long)]
+        min_instability: Option<f64>,
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
     },
@@ -2669,6 +2686,26 @@ async fn run_analyze(
     format: OutputFormat,
     scope: &ProjectScope,
 ) -> anyhow::Result<()> {
+    if let AnalyzeCommand::Architecture {
+        path,
+        top_n,
+        budget_tokens,
+        min_instability,
+        filters,
+    } = &command
+    {
+        return run_analyze_architecture(
+            config,
+            path,
+            *top_n,
+            *budget_tokens,
+            *min_instability,
+            &filters.to_filters(),
+            format,
+        )
+        .await;
+    }
+
     if let AnalyzeCommand::Smells {
         path,
         min_severity,
@@ -2890,6 +2927,64 @@ struct SmellScanResult {
     files_skipped: usize,
     read_errors: usize,
     smells: Vec<CodeSmell>,
+}
+
+async fn run_analyze_architecture(
+    config: &CortexConfig,
+    path: &str,
+    top_n: usize,
+    budget_tokens: usize,
+    min_instability: Option<f64>,
+    filters: &AnalyzePathFilters,
+    format: OutputFormat,
+) -> anyhow::Result<()> {
+    filters.validate()?;
+    let context = build_project_context(config).await?;
+    let include_paths = if filters.include_paths.is_empty() {
+        if path == "." {
+            Vec::new()
+        } else {
+            vec![path.to_string()]
+        }
+    } else {
+        filters.include_paths.clone()
+    };
+
+    let mut report = ArchitectureAnalyzer::from_context(context).analyze(
+        &include_paths,
+        top_n.max(1),
+        budget_tokens.max(1),
+    );
+
+    if let Some(min_i) = min_instability {
+        report
+            .unstable_modules
+            .retain(|m| {
+                report
+                    .modules
+                    .iter()
+                    .find(|row| &row.module == m)
+                    .map(|row| row.instability >= min_i)
+                    .unwrap_or(true)
+            });
+    }
+
+    let output = serde_json::json!({
+        "path": path,
+        "top_n": top_n,
+        "budget_tokens": budget_tokens,
+        "include_paths": include_paths,
+        "system_coupling_score": report.system_coupling_score,
+        "duplication_pct": report.duplication_pct,
+        "circular_dependencies": report.circular_dependencies,
+        "unstable_modules": report.unstable_modules,
+        "hotspots": report.hotspots,
+        "modules": report.modules,
+        "warnings": report.warnings,
+        "suggested_next_tools": report.suggested_next_tools,
+    });
+    print_formatted(format, &output)?;
+    Ok(())
 }
 
 async fn run_analyze_smells(

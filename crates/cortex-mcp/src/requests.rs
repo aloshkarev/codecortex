@@ -230,6 +230,22 @@ pub struct ComplexityReq {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ArchitectureReq {
+    /// Repository path (canonical scope); omit for cwd/default project
+    pub repo_path: Option<String>,
+    /// Optional branch override for ProjectAnalysisContext
+    pub branch: Option<String>,
+    /// Include only modules with these path prefixes
+    pub include_paths: Option<Vec<String>>,
+    /// Soft token budget for capping module rows
+    pub budget_tokens: Option<u64>,
+    /// Maximum module / hotspot rows (default 20)
+    pub top_n: Option<u64>,
+    /// Optional minimum instability filter for unstable_modules list
+    pub min_instability: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct JobStatusReq {
     pub id: String,
 }
