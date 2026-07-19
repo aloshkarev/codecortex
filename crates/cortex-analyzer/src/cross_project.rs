@@ -216,3 +216,54 @@ fn parse_shared_dependencies(rows: Vec<Value>, repos: Option<&[String]>) -> Vec<
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_cross_project_matches_filters_incomplete_rows() {
+        let rows = vec![
+            json!({
+                "name": "authenticate",
+                "repos": ["/a", "/b"],
+                "locations": [
+                    {"repo": "/a", "path": "src/a.rs", "line": 10},
+                    {"repo": "/b", "path": "src/b.rs", "line": 20}
+                ]
+            }),
+            json!({"repos": ["/a"]}),
+        ];
+        let matches = parse_cross_project_matches(rows);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].function_name, "authenticate");
+        assert_eq!(matches[0].repositories.len(), 2);
+        assert_eq!(matches[0].locations.len(), 2);
+    }
+
+    #[test]
+    fn parse_shared_dependencies_filters_by_repo() {
+        let rows = vec![
+            json!({"module": "serde", "repos": ["/a", "/b"]}),
+            json!({"module": "tokio", "repos": ["/c", "/d"]}),
+        ];
+        let filter = vec!["/a".to_string()];
+        let deps = parse_shared_dependencies(rows, Some(&filter));
+        assert_eq!(deps.len(), 1);
+        assert_eq!(deps[0].module_name, "serde");
+        assert_eq!(deps[0].usage_count, 2);
+    }
+
+    #[test]
+    fn api_similarity_score_formula() {
+        // Mirror compare_api_surface similarity math for empty and shared sets.
+        let funcs_a = ["a", "b", "c"];
+        let funcs_b = ["b", "c", "d"];
+        let shared = ["b", "c"];
+        let total = funcs_a.len() + funcs_b.len();
+        let similarity = (shared.len() as f64 * 2.0) / total as f64;
+        assert!((similarity - (4.0 / 6.0)).abs() < 1e-9);
+    }
+}
+

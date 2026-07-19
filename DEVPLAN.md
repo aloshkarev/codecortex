@@ -129,8 +129,8 @@ Available today from the codebase and docs:
 | Vector retrieval | `cortex-vector` with Lance/JSON stores, embedding providers, hybrid search APIs | Need chunk policy, stale-vector eviction, embedding failure fallback, and budgeted reranking |
 | Watcher | Smart debouncing, event filters, branch detection, registry, backpressure | Need always-on daemon SLOs and branch/worktree-aware invalidation |
 | MCP | Stdio, HTTP+SSE, WebSocket, shared handler, graph/vector/project/watch/memory tools | Need token-budget contracts, tool-cost classes, stricter schemas, and operational observability |
-| Agent context | `get_context_capsule`, `get_skeleton`, `get_signature`, navigation, impact, branch diff, PR review | Need context packs optimized for code generation and patch planning, not only search |
-| Measurement | Token/time/rework A/B measurement kit | Need automated dashboards, task taxonomy, and CI acceptance thresholds for token savings |
+| Agent context | `get_context_capsule`, `get_skeleton`, `get_signature`, navigation, impact, branch diff, PR review, **architecture quality scorecard** (`analyze_architecture` / `cortex analyze architecture`) | Need context packs optimized for code generation and patch planning, not only search |
+| Measurement | Token/time/rework A/B measurement kit; **Martin Ca/Ce/I/A/D + Maintainability Index shipped in analyzer** | Need automated dashboards, task taxonomy, and CI acceptance thresholds for token savings; deferred: SQALE remediation costs, Newman modularity |
 | Testing | Unit, integration, language matrix, contract tests, Nix build/release flows | Need large-repo benchmarks, stale-index tests, and agent workflow regression suites |
 
 ## MCP Trust Audit — Phases A–C (completed)

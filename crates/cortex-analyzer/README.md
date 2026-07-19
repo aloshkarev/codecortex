@@ -6,10 +6,22 @@
 
 - Relationship queries (`callers`, `callees`, `chain`, `deps`, `hierarchy`, `overrides`)
 - Quality queries (`dead_code`, `complexity`)
+- **Architecture metrics** (`ArchitectureAnalyzer` / `ArchitectureQualityReport`): Martin Ca/Ce/I/A/D, LCOM, Maintainability Index (Halstead + cyclomatic + LOC), circular dependencies, hotspots
 - Smell detection and refactoring suggestions
 - Path filter support used by CLI and MCP
 
+## Surfaces
+
+| Surface | Command / tool |
+| --- | --- |
+| CLI | `cortex analyze architecture` |
+| MCP | `analyze_architecture` (graph tier; freshness-gated — not a definitive health grade when stale/partial/unknown) |
+| Library | `ArchitectureAnalyzer::from_context(...).analyze(...)` |
+
+`project_metrics` MCP remains daemon/index orchestration metrics — not architecture scores.
+
 ## Recent updates
+  - architecture quality scorecard with real abstractness (traits/interfaces), Halstead volume, Maintainability Index
   - added `ProjectAnalysisContext` and project symbol index for context-aware analysis
   - added context-aware smell paths (`*_with_context`) to reduce per-file false positives
   - added project-wide duplication path support
