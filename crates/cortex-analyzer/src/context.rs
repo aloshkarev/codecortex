@@ -12,6 +12,15 @@ pub struct SymbolLocation {
     pub kind: String,
 }
 
+/// Type-level definition used for abstractness / architecture metrics.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TypeDefInfo {
+    pub name: String,
+    pub file_path: String,
+    pub line_number: u32,
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ProjectSymbolIndex {
     pub definitions: HashMap<String, Vec<SymbolLocation>>,
@@ -22,6 +31,8 @@ pub struct ProjectSymbolIndex {
     pub module_dependencies: HashMap<String, HashSet<String>>,
     pub all_functions: HashSet<String>,
     pub all_types: HashSet<String>,
+    /// Type definitions with path and kind (for abstractness / architecture metrics).
+    pub type_definitions: Vec<TypeDefInfo>,
 }
 
 impl ProjectSymbolIndex {
@@ -148,9 +159,30 @@ impl ProjectAnalysisContext {
             let Some(name) = row.get("name").and_then(|v| v.as_str()) else {
                 continue;
             };
-            if !name.is_empty() {
-                index.all_types.insert(name.to_string());
+            if name.is_empty() {
+                continue;
             }
+            index.all_types.insert(name.to_string());
+            let file_path = row
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let line_number = row
+                .get("line")
+                .and_then(|v| v.as_u64())
+                .map_or(0, |n| n as u32);
+            let kind = row
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            index.type_definitions.push(TypeDefInfo {
+                name: name.to_string(),
+                file_path,
+                line_number,
+                kind,
+            });
         }
 
         let call_rows = query_calls(graph, repository_path, branch).await?;

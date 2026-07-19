@@ -63,12 +63,14 @@
 //! ```
 
 mod analyzer;
+pub mod architecture;
 pub mod clones;
 pub mod code_smells;
 pub mod context;
 pub mod coupling;
 pub mod cross_project;
 pub mod duplication;
+pub mod metrics;
 pub mod navigation;
 pub mod refactoring;
 pub mod review;
@@ -76,21 +78,28 @@ pub mod smells;
 pub mod symbol_resolve;
 
 pub use analyzer::{AnalyzePathFilters, Analyzer};
+pub use architecture::{
+    ArchitectureAnalyzer, ArchitectureHotspots, ArchitectureQualityReport,
+    ModuleArchitectureMetrics,
+};
 pub use clones::{CloneCandidate, FunctionBody, find_clone_pairs, tokenize_body};
 pub use code_smells::{
     CodeSmell, FunctionMetrics, MAX_REVIEW_GRAPH_IMPACT_SYMBOLS, MAX_SMELL_SOURCE_BYTES, Severity,
     SmellCategory, SmellConfig, SmellDetector, SmellType,
 };
-pub use context::{ProjectAnalysisContext, ProjectSymbolIndex, SymbolLocation};
+pub use context::{ProjectAnalysisContext, ProjectSymbolIndex, SymbolLocation, TypeDefInfo};
 pub use coupling::{
     CohesionMetrics, CohesionType, CouplingAnalyzer, CouplingMetrics, CouplingRelation,
-    CouplingType,
+    CouplingType, extract_module_from_path, is_abstract_kind,
 };
 pub use cross_project::{
     ApiSurfaceComparison, CrossProjectAnalyzer, CrossProjectLocation, CrossProjectMatch,
     SharedDependency,
 };
 pub use duplication::{CodeLocation, DuplicateBlock, DuplicationConfig, DuplicationDetector};
+pub use metrics::{
+    HalsteadMetrics, compute_halstead, maintainability_index, maintainability_index_from_source,
+};
 pub use navigation::{
     BranchStructuralDiff, DefinitionConfidence, DefinitionResult, ImpactEntry, ModifiedSymbolEntry,
     NavigationEngine, QuickInfo, QuickInfoMetrics, StructuralDiffSummary, SymbolDiffEntry,
