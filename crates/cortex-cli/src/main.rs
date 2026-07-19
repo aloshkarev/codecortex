@@ -2896,7 +2896,8 @@ async fn run_analyze(
         AnalyzeCommand::Smells { .. }
         | AnalyzeCommand::Refactoring { .. }
         | AnalyzeCommand::BranchDiff { .. }
-        | AnalyzeCommand::Review { .. } => unreachable!(),
+        | AnalyzeCommand::Review { .. }
+        | AnalyzeCommand::Architecture { .. } => unreachable!(),
     };
     print_formatted(format, &out)?;
     Ok(())
