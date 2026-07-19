@@ -1567,6 +1567,7 @@ impl CortexHandler {
             "repo_path": repo_scope,
             "allow_high_confidence_claims": allow_high_confidence_claims,
             "claims": guard.claims.label(),
+            "summary": report.summary,
             "system_coupling_score": report.system_coupling_score,
             "duplication_pct": report.duplication_pct,
             "circular_dependencies": report.circular_dependencies,
