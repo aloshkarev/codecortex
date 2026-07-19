@@ -93,6 +93,7 @@ const TOOL_NAMES: &[&str] = &[
     "find_shared_dependencies",
     "compare_api_surface",
     "calculate_cyclomatic_complexity",
+    "analyze_architecture",
     "vector_index_repository",
     "vector_index_file",
     "vector_search",
@@ -185,6 +186,7 @@ const TOOL_METADATA: &[ToolMetadata] = &[
     expensive("find_shared_dependencies", IndexTier::Graph, false),
     expensive("compare_api_surface", IndexTier::Graph, false),
     expensive("calculate_cyclomatic_complexity", IndexTier::Graph, false),
+    expensive("analyze_architecture", IndexTier::Graph, false),
     bg(
         "vector_index_repository",
         IndexTier::None,
@@ -583,6 +585,21 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
             preconditions: vec!["Graph index fresh; for clones, reindex with detection on.".to_string()],
             follow_ups: vec!["calculate_cyclomatic_complexity".to_string(), "analyze_refactoring".to_string()],
             example: serde_json::json!({"include_paths": ["src"], "limit": 100}),
+        },
+        "analyze_architecture" | "calculate_cyclomatic_complexity" => ToolGuidance {
+            name: name.to_string(),
+            summary: "Quantitative architecture and complexity metrics.".to_string(),
+            use_cases: vec![
+                "Martin package metrics (Ca/Ce/I/A/D), circular deps, MI hotspots.".to_string(),
+                "Rank complex functions or modules before refactoring.".to_string(),
+            ],
+            avoid_when: vec![
+                "Do not treat scores as a definitive health grade when freshness is not trustworthy.".to_string(),
+                "project_metrics is for daemon/index ops, not architecture scores.".to_string(),
+            ],
+            preconditions: vec!["Graph index required; prefer include_paths and budget_tokens.".to_string()],
+            follow_ups: vec!["get_patch_context".to_string(), "find_dead_code".to_string()],
+            example: serde_json::json!({"include_paths": ["crates/cortex-analyzer"], "top_n": 20, "budget_tokens": 6000}),
         },
         "execute_cypher_query" => ToolGuidance {
             name: name.to_string(),

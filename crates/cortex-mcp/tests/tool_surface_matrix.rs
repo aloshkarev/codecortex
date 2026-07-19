@@ -4,7 +4,7 @@ use cortex_mcp::{
 };
 use std::collections::{BTreeSet, HashSet};
 
-const EXPECTED_TOOL_COUNT: usize = 85;
+const EXPECTED_TOOL_COUNT: usize = 86;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CoverageKind {
@@ -132,6 +132,10 @@ const FULL_SURFACE_PROFILES: &[CoverageProfile] = &[
     },
     CoverageProfile {
         tool: "calculate_cyclomatic_complexity",
+        kind: CoverageKind::RequiresIndexedGraph,
+    },
+    CoverageProfile {
+        tool: "analyze_architecture",
         kind: CoverageKind::RequiresIndexedGraph,
     },
     CoverageProfile {

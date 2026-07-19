@@ -20,7 +20,7 @@
 //! |----------|-------|
 //! | Code Retrieval | get_context_capsule, find_code, get_skeleton, get_signature |
 //! | Impact Analysis | get_impact_graph, search_logic_flow, find_dead_code |
-//! | Code Quality | calculate_cyclomatic_complexity, find_tests, analyze_refactoring, find_patterns |
+//! | Code Quality | calculate_cyclomatic_complexity, analyze_architecture, find_tests, analyze_refactoring, find_patterns |
 //! | Diagnostics | diagnose, check_health, index_status, explain_result |
 //! | Memory System | save_observation, get_session_context, search_memory |
 //! | Project Management | list/add/remove/set/get projects, list_branches, refresh |

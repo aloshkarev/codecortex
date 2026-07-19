@@ -1495,6 +1495,99 @@ impl CortexHandler {
     }
 
     #[tool(
+        description = "Compute architecture and quantitative quality metrics (Martin Ca/Ce/I/A/D, LCOM, Maintainability Index, circular deps, hotspots). Use for architecture health, modularity, coupling/cohesion, or package metrics. Requires graph index. Does not claim a definitive health grade when freshness is not trustworthy. Distinct from project_metrics (daemon/index ops)."
+    )]
+    async fn analyze_architecture(
+        &self,
+        Parameters(req): Parameters<ArchitectureReq>,
+    ) -> Result<CallToolResult, McpError> {
+        let started = Instant::now();
+        let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
+        let client = self.graph_client().await?;
+        let include_paths = req.include_paths.clone().unwrap_or_default();
+        let scope_paths = if include_paths.is_empty() {
+            vec![repo_scope.clone()]
+        } else {
+            include_paths.clone()
+        };
+        let (freshness_label, mut warnings) =
+            crate::intelligence::repo_envelope_freshness(&client, &repo_scope, &scope_paths)
+                .await
+                .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+        let guard = crate::intelligence::apply_high_confidence_freshness_guard(
+            &freshness_label,
+            "analyze_architecture",
+        );
+        warnings.extend(guard.warnings.iter().cloned());
+        let allow_high_confidence_claims =
+            matches!(guard.claims, crate::intelligence::HighConfidenceClaims::Allowed);
+        if !allow_high_confidence_claims {
+            warnings.push(
+                "Architecture metrics are informational only while index freshness is not trustworthy; do not treat distance/MI as a definitive health grade.".into(),
+            );
+        }
+
+        let branch = match req.branch.as_deref() {
+            Some(b) => Some(b.to_string()),
+            None => cortex_core::GitOperations::new(std::path::Path::new(&repo_scope))
+                .get_current_branch()
+                .ok(),
+        };
+
+        let context = cortex_analyzer::ProjectAnalysisContext::build(
+            client.clone(),
+            repo_scope.clone(),
+            branch,
+        )
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let top_n = req.top_n.unwrap_or(20).clamp(1, 200) as usize;
+        let budget = req.budget_tokens.unwrap_or(6000).clamp(500, 50_000) as usize;
+        let mut report =
+            cortex_analyzer::ArchitectureAnalyzer::from_context(context).analyze(
+                &include_paths,
+                top_n,
+                budget,
+            );
+
+        if let Some(min_i) = req.min_instability {
+            report.unstable_modules.retain(|m| {
+                report
+                    .modules
+                    .iter()
+                    .find(|row| &row.module == m)
+                    .map(|row| row.instability >= min_i)
+                    .unwrap_or(true)
+            });
+        }
+        warnings.extend(report.warnings.iter().cloned());
+
+        let payload = json!({
+            "repo_path": repo_scope,
+            "allow_high_confidence_claims": allow_high_confidence_claims,
+            "claims": guard.claims.label(),
+            "system_coupling_score": report.system_coupling_score,
+            "duplication_pct": report.duplication_pct,
+            "circular_dependencies": report.circular_dependencies,
+            "unstable_modules": report.unstable_modules,
+            "hotspots": report.hotspots,
+            "modules": report.modules,
+            "suggested_next_tools": report.suggested_next_tools,
+            "top_n": top_n,
+            "budget_tokens": budget,
+        });
+
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("analyze_architecture")
+            .cost_class("expensive")
+            .freshness(crate::intelligence::parse_freshness_label(&freshness_label))
+            .partial(guard.partial)
+            .warnings(warnings)
+            .success(payload))
+    }
+
+    #[tool(
         description = "Index all code files in a repository into vector storage for semantic search. Use when the user wants to enable natural-language code search (vector_search) or before asking 'code related to X'. Returns indexed_documents, scanned_files, skipped_files."
     )]
     async fn vector_index_repository(
