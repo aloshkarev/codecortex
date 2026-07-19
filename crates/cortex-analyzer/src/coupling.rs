@@ -139,6 +139,10 @@ pub struct CouplingAnalyzer {
     dependents: HashMap<String, HashSet<String>>,
     /// Method-to-field access map for cohesion analysis
     method_field_access: HashMap<String, HashSet<String>>,
+    /// Per-module total type count (class/struct/trait/interface/enum)
+    type_counts: HashMap<String, usize>,
+    /// Per-module abstract type count (trait/interface/abstract)
+    abstract_type_counts: HashMap<String, usize>,
 }
 
 impl CouplingAnalyzer {
@@ -168,6 +172,17 @@ impl CouplingAnalyzer {
             .insert(field.to_string());
     }
 
+    /// Register a type definition into a module for abstractness (A).
+    pub fn add_type(&mut self, module: &str, kind: &str) {
+        *self.type_counts.entry(module.to_string()).or_default() += 1;
+        if is_abstract_kind(kind) {
+            *self
+                .abstract_type_counts
+                .entry(module.to_string())
+                .or_default() += 1;
+        }
+    }
+
     /// Build a coupling analyzer from project-wide graph-derived context.
     pub fn from_context(context: &ProjectAnalysisContext) -> Self {
         let mut analyzer = Self::new();
@@ -178,6 +193,8 @@ impl CouplingAnalyzer {
             }
         }
 
+        // Approximate cohesion inputs: callee module as "field" access target.
+        // Architecture reports should warn that this is an approximation.
         for (func, callees) in &context.symbols().callees {
             for callee in callees {
                 if let Some(locations) = context.symbols().definitions.get(callee) {
@@ -187,6 +204,11 @@ impl CouplingAnalyzer {
                     }
                 }
             }
+        }
+
+        for type_def in &context.symbols().type_definitions {
+            let module = extract_module_from_path(&type_def.file_path);
+            analyzer.add_type(&module, &type_def.kind);
         }
 
         analyzer
@@ -206,7 +228,13 @@ impl CouplingAnalyzer {
 
         let relations = self.build_coupling_relations(module, ce);
 
-        let abstractness = 0.0; // Would need abstract class detection
+        let type_total = self.type_counts.get(module).copied().unwrap_or(0);
+        let abstract_count = self.abstract_type_counts.get(module).copied().unwrap_or(0);
+        let abstractness = if type_total > 0 {
+            abstract_count as f64 / type_total as f64
+        } else {
+            0.0
+        };
         let distance = (abstractness + instability - 1.0).abs();
 
         CouplingMetrics {
@@ -429,7 +457,8 @@ impl CouplingAnalyzer {
     }
 }
 
-fn extract_module_from_path(path: &str) -> String {
+/// Extract a module key from a file path (parent directory, or `"root"`).
+pub fn extract_module_from_path(path: &str) -> String {
     let normalized = path.replace('\\', "/");
     if let Some((prefix, _)) = normalized.rsplit_once('/') {
         if prefix.is_empty() {
@@ -440,6 +469,15 @@ fn extract_module_from_path(path: &str) -> String {
     } else {
         "root".to_string()
     }
+}
+
+/// Trait / interface / abstract classifiers count toward abstractness A.
+pub fn is_abstract_kind(kind: &str) -> bool {
+    let upper = kind.to_ascii_uppercase();
+    upper == "TRAIT"
+        || upper == "INTERFACE"
+        || upper.contains("ABSTRACT")
+        || upper == "PROTOCOL"
 }
 
 #[cfg(test)]
@@ -645,5 +683,70 @@ mod tests {
         let analyzer = CouplingAnalyzer::from_context(&context);
         let metrics = analyzer.analyze_coupling("src/a");
         assert!(metrics.ce >= 1, "expected outgoing dependency from context");
+    }
+
+    #[test]
+    fn abstractness_traits_only() {
+        let mut analyzer = CouplingAnalyzer::new();
+        analyzer.add_type("src/api", "TRAIT");
+        analyzer.add_type("src/api", "INTERFACE");
+        let metrics = analyzer.analyze_coupling("src/api");
+        assert!((metrics.abstractness - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn abstractness_structs_only() {
+        let mut analyzer = CouplingAnalyzer::new();
+        analyzer.add_type("src/data", "STRUCT");
+        analyzer.add_type("src/data", "CLASS");
+        analyzer.add_type("src/data", "ENUM");
+        let metrics = analyzer.analyze_coupling("src/data");
+        assert!((metrics.abstractness - 0.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn abstractness_mixed_distance() {
+        let mut analyzer = CouplingAnalyzer::new();
+        // Ideal stable abstract core: high Ca, low Ce, high A → D≈0
+        analyzer.add_dependency("leaf", "core");
+        analyzer.add_dependency("other", "core");
+        analyzer.add_type("core", "TRAIT");
+        analyzer.add_type("core", "TRAIT");
+        let core = analyzer.analyze_coupling("core");
+        assert_eq!(core.ca, 2);
+        assert_eq!(core.ce, 0);
+        assert!((core.instability - 0.0).abs() < f64::EPSILON);
+        assert!((core.abstractness - 1.0).abs() < f64::EPSILON);
+        assert!((core.distance - 0.0).abs() < f64::EPSILON);
+
+        // Zone of pain: concrete + stable (high Ca, low Ce, A=0) → high D
+        analyzer.add_dependency("a", "pain");
+        analyzer.add_dependency("b", "pain");
+        analyzer.add_dependency("c", "pain");
+        analyzer.add_type("pain", "STRUCT");
+        let pain = analyzer.analyze_coupling("pain");
+        assert_eq!(pain.ce, 0);
+        assert!(pain.ca >= 3);
+        assert!((pain.abstractness - 0.0).abs() < f64::EPSILON);
+        assert!((pain.distance - 1.0).abs() < f64::EPSILON);
+
+        // Unstable concrete leaf sits on main sequence (A=0,I=1 → D=0)
+        analyzer.add_dependency("leaf", "x");
+        analyzer.add_dependency("leaf", "y");
+        analyzer.add_type("leaf", "STRUCT");
+        let leaf = analyzer.analyze_coupling("leaf");
+        assert!(leaf.instability > 0.5);
+        assert!((leaf.abstractness - 0.0).abs() < f64::EPSILON);
+        assert!(leaf.distance < 0.5);
+    }
+
+    #[test]
+    fn is_abstract_kind_helpers() {
+        assert!(is_abstract_kind("TRAIT"));
+        assert!(is_abstract_kind("Interface"));
+        assert!(is_abstract_kind("ABSTRACT_CLASS"));
+        assert!(is_abstract_kind("Protocol"));
+        assert!(!is_abstract_kind("STRUCT"));
+        assert!(!is_abstract_kind("CLASS"));
     }
 }
