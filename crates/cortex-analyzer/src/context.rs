@@ -5,6 +5,9 @@ use cortex_core::Result;
 use cortex_graph::GraphClient;
 use serde::{Deserialize, Serialize};
 
+use crate::coupling::{module_key_from_path, repo_relative_path};
+use crate::symbol_resolve::type_definition_kind_cypher_predicate;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SymbolLocation {
     pub file_path: String,
@@ -33,6 +36,8 @@ pub struct ProjectSymbolIndex {
     pub all_types: HashSet<String>,
     /// Type definitions with path and kind (for abstractness / architecture metrics).
     pub type_definitions: Vec<TypeDefInfo>,
+    /// Method/function name → fields accessed (from FIELD_ACCESS edges) for LCOM.
+    pub field_accesses: HashMap<String, HashSet<String>>,
 }
 
 impl ProjectSymbolIndex {
@@ -113,6 +118,20 @@ impl ProjectAnalysisContext {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_symbols_for_tests_with_repo(
+        symbols: ProjectSymbolIndex,
+        repository_path: impl Into<String>,
+        branch: Option<String>,
+    ) -> Self {
+        Self {
+            graph: None,
+            repository_path: repository_path.into(),
+            branch,
+            symbols: Arc::new(symbols),
+        }
+    }
+
     async fn load_symbol_index(
         graph: &GraphClient,
         repository_path: &str,
@@ -125,11 +144,11 @@ impl ProjectAnalysisContext {
             let Some(name) = row.get("name").and_then(|v| v.as_str()) else {
                 continue;
             };
-            let file_path = row
+            let raw_path = row
                 .get("path")
                 .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
+                .unwrap_or_default();
+            let file_path = repo_relative_path(raw_path, repository_path);
             let line_number = row
                 .get("line")
                 .and_then(|v| v.as_u64())
@@ -163,11 +182,11 @@ impl ProjectAnalysisContext {
                 continue;
             }
             index.all_types.insert(name.to_string());
-            let file_path = row
+            let raw_path = row
                 .get("path")
                 .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
+                .unwrap_or_default();
+            let file_path = repo_relative_path(raw_path, repository_path);
             let line_number = row
                 .get("line")
                 .and_then(|v| v.as_u64())
@@ -185,6 +204,8 @@ impl ProjectAnalysisContext {
             });
         }
 
+        // One CALLS scan: name maps for cohesion + path pairs for module Ca/Ce.
+        // (A second full CALLS scan was too expensive on large monorepos.)
         let call_rows = query_calls(graph, repository_path, branch).await?;
         for row in call_rows {
             let Some(caller_name) = row.get("caller_name").and_then(|v| v.as_str()) else {
@@ -204,6 +225,16 @@ impl ProjectAnalysisContext {
                 .entry(caller_name.to_string())
                 .or_default()
                 .insert(callee_name.to_string());
+
+            // Primary module deps: cross-module CALLS via paths (IMPORTS often empty).
+            if let (Some(from_path), Some(to_path)) = (
+                row.get("from_path").and_then(|v| v.as_str()),
+                row.get("to_path").and_then(|v| v.as_str()),
+            ) {
+                if !from_path.is_empty() && !to_path.is_empty() && from_path != to_path {
+                    record_module_dep_from_paths(&mut index, from_path, to_path, repository_path);
+                }
+            }
         }
 
         let import_rows = query_imports(graph, repository_path, branch).await?;
@@ -215,13 +246,15 @@ impl ProjectAnalysisContext {
                 continue;
             };
 
+            let rel_path = repo_relative_path(file_path, repository_path);
             index
                 .imports
-                .entry(file_path.to_string())
+                .entry(rel_path)
                 .or_default()
                 .push(module_name.to_string());
         }
 
+        // Secondary: Module-[:IMPORTS]->Module when present.
         let module_rows = query_module_dependencies(graph, repository_path, branch).await?;
         for row in module_rows {
             let Some(from_module) = row.get("from_module").and_then(|v| v.as_str()) else {
@@ -230,6 +263,9 @@ impl ProjectAnalysisContext {
             let Some(to_module) = row.get("to_module").and_then(|v| v.as_str()) else {
                 continue;
             };
+            if from_module.is_empty() || to_module.is_empty() || from_module == to_module {
+                continue;
+            }
 
             index
                 .module_dependencies
@@ -243,8 +279,55 @@ impl ProjectAnalysisContext {
                 .insert(from_module.to_string());
         }
 
+        let field_rows = query_field_accesses(graph, repository_path, branch).await?;
+        for row in field_rows {
+            let Some(method_name) = row.get("method_name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(field_name) = row.get("field_name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if method_name.is_empty() || field_name.is_empty() {
+                continue;
+            }
+            index
+                .field_accesses
+                .entry(method_name.to_string())
+                .or_default()
+                .insert(field_name.to_string());
+        }
+
         Ok(index)
     }
+}
+
+/// Record a cross-module dependency derived from caller/callee file paths.
+///
+/// Paths may be absolute graph paths; they are normalized to repo-relative module keys.
+pub(crate) fn record_module_dep_from_paths(
+    index: &mut ProjectSymbolIndex,
+    from_path: &str,
+    to_path: &str,
+    repository_path: &str,
+) {
+    if from_path.is_empty() || to_path.is_empty() {
+        return;
+    }
+    let from_mod = module_key_from_path(from_path, repository_path);
+    let to_mod = module_key_from_path(to_path, repository_path);
+    if from_mod == to_mod {
+        return;
+    }
+    index
+        .module_dependencies
+        .entry(from_mod.clone())
+        .or_default()
+        .insert(to_mod.clone());
+    index
+        .module_dependents
+        .entry(to_mod)
+        .or_default()
+        .insert(from_mod);
 }
 
 async fn query_definitions(
@@ -284,21 +367,27 @@ async fn query_type_definitions(
     repository_path: &str,
     branch: Option<&str>,
 ) -> Result<Vec<serde_json::Value>> {
-    let cypher_no_branch = "MATCH (t:CodeNode)
+    // Graph stores kind as PascalCase via format!("{:?}", EntityKind); accept dual-case.
+    let kind_pred = type_definition_kind_cypher_predicate("t");
+    let cypher_no_branch = format!(
+        "MATCH (t:CodeNode)
          WHERE t.repository_path = $repo
-           AND t.kind IN ['CLASS', 'STRUCT', 'TRAIT', 'INTERFACE', 'ENUM']
-         RETURN t.name AS name, t.path AS path, t.line_number AS line, t.kind AS kind";
-    let cypher_with_branch = "MATCH (t:CodeNode)
+           AND {kind_pred}
+         RETURN t.name AS name, t.path AS path, t.line_number AS line, t.kind AS kind"
+    );
+    let cypher_with_branch = format!(
+        "MATCH (t:CodeNode)
          WHERE t.repository_path = $repo
            AND t.branch = $branch
-           AND t.kind IN ['CLASS', 'STRUCT', 'TRAIT', 'INTERFACE', 'ENUM']
-         RETURN t.name AS name, t.path AS path, t.line_number AS line, t.kind AS kind";
+           AND {kind_pred}
+         RETURN t.name AS name, t.path AS path, t.line_number AS line, t.kind AS kind"
+    );
 
     match branch {
         Some(br) => {
             graph
                 .query_with_params(
-                    cypher_with_branch,
+                    &cypher_with_branch,
                     vec![
                         ("repo", repository_path.to_string()),
                         ("branch", br.to_string()),
@@ -308,7 +397,7 @@ async fn query_type_definitions(
         }
         None => {
             graph
-                .query_with_param(cypher_no_branch, "repo", repository_path)
+                .query_with_param(&cypher_no_branch, "repo", repository_path)
                 .await
         }
     }
@@ -319,14 +408,17 @@ async fn query_calls(
     repository_path: &str,
     branch: Option<&str>,
 ) -> Result<Vec<serde_json::Value>> {
+    // Include paths so module Ca/Ce can be derived without a second CALLS scan.
     let cypher_no_branch = "MATCH (caller:Function)-[:CALLS]->(callee:Function)
          WHERE caller.repository_path = $repo
-         RETURN caller.name AS caller_name, callee.name AS callee_name";
+         RETURN caller.name AS caller_name, callee.name AS callee_name,
+                caller.path AS from_path, callee.path AS to_path";
     let cypher_with_branch = "MATCH (caller:Function)-[:CALLS]->(callee:Function)
          WHERE caller.repository_path = $repo
            AND caller.branch = $branch
            AND callee.branch = $branch
-         RETURN caller.name AS caller_name, callee.name AS callee_name";
+         RETURN caller.name AS caller_name, callee.name AS callee_name,
+                caller.path AS from_path, callee.path AS to_path";
 
     match branch {
         Some(br) => {
@@ -409,5 +501,95 @@ async fn query_module_dependencies(
                 .query_with_param(cypher_no_branch, "repo", repository_path)
                 .await
         }
+    }
+}
+
+async fn query_field_accesses(
+    graph: &GraphClient,
+    repository_path: &str,
+    branch: Option<&str>,
+) -> Result<Vec<serde_json::Value>> {
+    let cypher_no_branch = "MATCH (method:CodeNode)-[:FIELD_ACCESS]->(field:CodeNode)
+         WHERE method.repository_path = $repo
+         RETURN method.name AS method_name, field.name AS field_name";
+    let cypher_with_branch = "MATCH (method:CodeNode)-[:FIELD_ACCESS]->(field:CodeNode)
+         WHERE method.repository_path = $repo
+           AND method.branch = $branch
+           AND field.branch = $branch
+         RETURN method.name AS method_name, field.name AS field_name";
+
+    match branch {
+        Some(br) => {
+            graph
+                .query_with_params(
+                    cypher_with_branch,
+                    vec![
+                        ("repo", repository_path.to_string()),
+                        ("branch", br.to_string()),
+                    ],
+                )
+                .await
+        }
+        None => {
+            graph
+                .query_with_param(cypher_no_branch, "repo", repository_path)
+                .await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_module_dep_from_absolute_paths() {
+        let repo = "/run/media/alex/artefacts/projects/open/codecortex";
+        let mut index = ProjectSymbolIndex::default();
+        record_module_dep_from_paths(
+            &mut index,
+            &format!("{repo}/crates/cortex-analyzer/src/a.rs"),
+            &format!("{repo}/crates/cortex-core/src/b.rs"),
+            repo,
+        );
+        let from = "crates/cortex-analyzer/src";
+        let to = "crates/cortex-core/src";
+        assert!(
+            index
+                .module_dependencies
+                .get(from)
+                .is_some_and(|s| s.contains(to)),
+            "expected dep {from} -> {to}, got {:?}",
+            index.module_dependencies
+        );
+        assert!(
+            index
+                .module_dependents
+                .get(to)
+                .is_some_and(|s| s.contains(from))
+        );
+    }
+
+    #[test]
+    fn record_module_dep_skips_same_module() {
+        let mut index = ProjectSymbolIndex::default();
+        record_module_dep_from_paths(
+            &mut index,
+            "crates/foo/src/a.rs",
+            "crates/foo/src/b.rs",
+            "/repo",
+        );
+        assert!(index.module_dependencies.is_empty());
+    }
+
+    #[test]
+    fn extract_module_after_repo_relative() {
+        use crate::coupling::extract_module_from_path;
+        let repo = "/data/proj";
+        let abs = "/data/proj/crates/x/src/lib.rs";
+        let rel = repo_relative_path(abs, repo);
+        assert_eq!(rel, "crates/x/src/lib.rs");
+        assert_eq!(extract_module_from_path(&rel), "crates/x/src");
+        assert_eq!(module_key_from_path(abs, repo), "crates/x/src");
     }
 }

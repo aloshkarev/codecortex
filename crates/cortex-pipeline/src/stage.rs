@@ -73,9 +73,14 @@ pub struct ExtractStage {
     extensions: Vec<String>,
     /// Maximum file size to process (bytes)
     max_file_size: usize,
+    /// Maximum files to extract from a directory walk (remaining files are skipped with warnings)
+    max_files: usize,
 }
 
 impl ExtractStage {
+    /// Default cap on files processed per directory input.
+    pub const DEFAULT_MAX_FILES: usize = 50_000;
+
     /// Create a new Extract stage
     pub fn new() -> Self {
         Self {
@@ -103,6 +108,7 @@ impl ExtractStage {
                 "zsh".to_string(),
             ],
             max_file_size: 10 * 1024 * 1024, // 10MB
+            max_files: Self::DEFAULT_MAX_FILES,
         }
     }
 
@@ -115,6 +121,12 @@ impl ExtractStage {
     /// Set maximum file size
     pub fn with_max_file_size(mut self, size: usize) -> Self {
         self.max_file_size = size;
+        self
+    }
+
+    /// Cap how many files a directory walk will load into memory (default [`Self::DEFAULT_MAX_FILES`]).
+    pub fn with_max_files(mut self, max_files: usize) -> Self {
+        self.max_files = max_files;
         self
     }
 }
@@ -218,11 +230,26 @@ impl ExtractStage {
         let mut entities = Vec::new();
         let mut skipped = 0;
         let mut warnings = Vec::new();
+        let mut files_seen = 0usize;
+        let mut capped = false;
 
         for entry in walkdir::WalkDir::new(path).into_iter() {
             match entry {
                 Ok(entry) => {
                     if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    files_seen += 1;
+                    if self.max_files == 0 || files_seen > self.max_files {
+                        skipped += 1;
+                        if !capped {
+                            capped = true;
+                            warnings.push(format!(
+                                "directory walk hit max_files={} under {}; further files skipped",
+                                self.max_files,
+                                path.display()
+                            ));
+                        }
                         continue;
                     }
                     match self.extract_file(entry.path()) {
@@ -1293,6 +1320,29 @@ mod tests {
         assert!(entities.is_empty());
         assert_eq!(skipped, 1);
         assert!(warnings.iter().any(|warning| warning.contains("extension")));
+    }
+
+    #[test]
+    fn extract_directory_respects_max_files_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..5 {
+            std::fs::write(dir.path().join(format!("f{i}.rs")), "fn main() {}")
+                .expect("write file");
+        }
+
+        let stage = ExtractStage::new().with_max_files(2);
+        let (entities, skipped, warnings) = stage
+            .extract_directory(dir.path())
+            .expect("directory extract");
+
+        assert_eq!(entities.len(), 2);
+        assert!(skipped >= 3);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("max_files")),
+            "expected max_files warning, got {warnings:?}"
+        );
     }
 
     #[test]

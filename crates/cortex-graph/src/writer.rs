@@ -1,12 +1,12 @@
-use crate::{EdgeWriteProfile, GraphClient};
+use crate::{BulkEdgeResult, EdgeWriteProfile, GraphClient};
 use cortex_core::{CodeEdge, CodeNode, Result};
 use tokio::task::JoinSet;
+use tracing::warn;
 
 /// Writes graph entities in configured batches.
 ///
-/// On Memgraph, each chunk is persisted with `UNWIND` bulk upserts. On backends
-/// without a bulk implementation yet, the graph client keeps a compatible
-/// per-entity fallback.
+/// Each chunk is persisted with FalkorDB `UNWIND` bulk upserts (sharded across
+/// the write pool when configured).
 #[derive(Clone)]
 pub struct NodeWriter {
     client: GraphClient,
@@ -57,8 +57,8 @@ impl NodeWriter {
         Ok(())
     }
 
-    /// Returns total Bolt write executions for this batch (see [`GraphClient::bulk_upsert_edges`]).
-    pub async fn write_edges(&self, edges: &[CodeEdge]) -> Result<u64> {
+    /// Bulk-write edges; returns attempted/applied/bolt metrics (see [`BulkEdgeResult`]).
+    pub async fn write_edges(&self, edges: &[CodeEdge]) -> Result<BulkEdgeResult> {
         self.write_edges_profiled(edges, None).await
     }
 
@@ -67,15 +67,26 @@ impl NodeWriter {
         &self,
         edges: &[CodeEdge],
         mut profile: Option<&mut EdgeWriteProfile>,
-    ) -> Result<u64> {
+    ) -> Result<BulkEdgeResult> {
         let chunk_size = self.batch_size.max(1);
-        let mut bolt = 0u64;
+        let mut total = BulkEdgeResult::default();
         for chunk in edges.chunks(chunk_size) {
-            bolt += self
+            let r = self
                 .client
                 .bulk_upsert_edges_profiled(chunk, profile.as_deref_mut())
                 .await?;
+            total.attempted += r.attempted;
+            total.applied += r.applied;
+            total.bolt_executions += r.bolt_executions;
         }
-        Ok(bolt)
+        if total.applied < total.attempted {
+            warn!(
+                attempted = total.attempted,
+                applied = total.applied,
+                skipped = total.attempted - total.applied,
+                "NodeWriter::write_edges: some edges were not applied"
+            );
+        }
+        Ok(total)
     }
 }

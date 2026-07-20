@@ -27,7 +27,8 @@ use crate::{FeatureFlags, ToolCard, tool_metadata_for};
 use cortex_analyzer::{
     AnalyzePathFilters, Analyzer, CrossProjectAnalyzer, NavigationEngine, ResolveOutcome,
     ResolveSymbolInput, ReviewAnalyzer, ReviewFileInput, ReviewInput, ReviewLineRange, Severity,
-    SymbolResolver, callable_kinds_cypher_list, normalize_repo_relative_file, normalize_repo_scope,
+    SmellDetector, SymbolResolver, callable_kinds_cypher_list, normalize_repo_relative_file,
+    normalize_repo_scope,
 };
 use cortex_core::{
     CortexConfig, GitOperations, IndexFreshness, ProjectProfile, ProjectStatus, SearchKind,
@@ -1484,7 +1485,12 @@ impl CortexHandler {
             req.exclude_globs.clone(),
         )
         .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let rows = Analyzer::new(self.graph_client().await?)
+        // Must scope by repository_path — unscoped top-N mixes multi-repo graphs and
+        // dominates rankings with unrelated projects sharing the same FalkorDB.
+        let analyzer = self
+            .scoped_analyzer_for_filters(req.include_paths.clone())
+            .await?;
+        let rows = analyzer
             .complexity_with_filters(req.top_n.unwrap_or(20) as usize, Some(&filters))
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
@@ -1542,8 +1548,17 @@ impl CortexHandler {
         .await
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
 
-        let top_n = req.top_n.unwrap_or(20).clamp(1, 200) as usize;
-        let budget = req.budget_tokens.unwrap_or(6000).clamp(500, 50_000) as usize;
+        // 0 = full project (no module-row cap). Defaults keep agent payloads moderate.
+        let top_n = match req.top_n {
+            None => 20usize,
+            Some(0) => 0,
+            Some(n) => (n as usize).clamp(1, 50_000),
+        };
+        let budget = match req.budget_tokens {
+            None => 6000usize,
+            Some(0) => 0,
+            Some(n) => (n as usize).clamp(500, 2_000_000),
+        };
         let mut report =
             cortex_analyzer::ArchitectureAnalyzer::from_context(context).analyze(
                 &include_paths,
@@ -1586,6 +1601,143 @@ impl CortexHandler {
             .partial(guard.partial)
             .warnings(warnings)
             .success(payload))
+    }
+
+    #[tool(
+        description = "Detect code smells in source files (long methods, deep nesting, god class signals, magic numbers, etc.). Use before refactoring or quality reviews. Optional graph context improves dead-code and feature-envy style checks. Distinct from find_dead_code (graph-only) and analyze_architecture (module metrics)."
+    )]
+    async fn analyze_code_smells(
+        &self,
+        Parameters(req): Parameters<AnalyzeCodeSmellsReq>,
+    ) -> Result<CallToolResult, McpError> {
+        let started = Instant::now();
+        let path = req
+            .path
+            .clone()
+            .or_else(|| {
+                self.projects
+                    .get_current_project()
+                    .map(|p| p.path.display().to_string())
+            })
+            .unwrap_or_else(|| ".".to_string());
+        let root = PathBuf::from(&path);
+        if !root.exists() {
+            return Ok(EnvelopeBuilder::new(started).error(
+                "INVALID_ARGUMENT",
+                format!("path does not exist: {path}"),
+                None,
+            ));
+        }
+        let min_sev = parse_mcp_severity(req.min_severity.as_deref().unwrap_or("info"));
+        let max_files = req.max_files.unwrap_or(200).clamp(1, 5000) as usize;
+        let limit = req.limit.unwrap_or(200) as usize;
+        let filters = build_analyze_filters(
+            req.include_paths.clone(),
+            req.include_files.clone(),
+            req.include_globs.clone(),
+            req.exclude_paths.clone(),
+            req.exclude_files.clone(),
+            req.exclude_globs.clone(),
+        )
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        let detector = SmellDetector::new();
+        let mut smells = Vec::new();
+        let mut files_scanned = 0usize;
+        let mut files_skipped = 0usize;
+        let mut read_errors = 0usize;
+
+        for file in walk_source_files(&root, max_files, &filters) {
+            let meta = match fs::metadata(&file) {
+                Ok(m) => m,
+                Err(_) => {
+                    read_errors += 1;
+                    continue;
+                }
+            };
+            if meta.len() > 1_500_000 {
+                files_skipped += 1;
+                continue;
+            }
+            match fs::read_to_string(&file) {
+                Ok(source) => {
+                    files_scanned += 1;
+                    let fp = file.display().to_string();
+                    smells.extend(detector.detect(&source, &fp));
+                }
+                Err(_) => read_errors += 1,
+            }
+        }
+
+        smells.retain(|s| s.severity >= min_sev);
+        smells.sort_by(|a, b| {
+            b.severity
+                .cmp(&a.severity)
+                .then_with(|| a.file_path.cmp(&b.file_path))
+                .then_with(|| a.line_number.cmp(&b.line_number))
+        });
+        let total = smells.len();
+        if limit > 0 && smells.len() > limit {
+            smells.truncate(limit);
+        }
+
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("analyze_code_smells")
+            .cost_class("expensive")
+            .success(json!({
+                "path": path,
+                "files_scanned": files_scanned,
+                "files_skipped": files_skipped,
+                "read_errors": read_errors,
+                "total_smells": total,
+                "returned_smells": smells.len(),
+                "smells": smells,
+                "suggested_next_tools": ["analyze_refactoring", "analyze_architecture", "get_patch_context"],
+            })))
+    }
+
+    #[tool(
+        description = "Find method/function overrides for a symbol (thin alias of analyze_code_relationships query_type=overrides). Requires graph index."
+    )]
+    async fn find_overrides(
+        &self,
+        Parameters(req): Parameters<RelationshipAliasReq>,
+    ) -> Result<CallToolResult, McpError> {
+        self.analyze_code_relationships(Parameters(alias_to_relationship("overrides", req)))
+            .await
+    }
+
+    #[tool(
+        description = "Show class/type hierarchy for a symbol (thin alias of analyze_code_relationships query_type=class_hierarchy). Requires graph index."
+    )]
+    async fn class_hierarchy(
+        &self,
+        Parameters(req): Parameters<RelationshipAliasReq>,
+    ) -> Result<CallToolResult, McpError> {
+        self.analyze_code_relationships(Parameters(alias_to_relationship("class_hierarchy", req)))
+            .await
+    }
+
+    #[tool(
+        description = "List module/package dependencies for a module key or path (thin alias of analyze_code_relationships query_type=module_deps). Requires graph index."
+    )]
+    async fn module_dependencies(
+        &self,
+        Parameters(req): Parameters<RelationshipAliasReq>,
+    ) -> Result<CallToolResult, McpError> {
+        self.analyze_code_relationships(Parameters(alias_to_relationship("module_deps", req)))
+            .await
+    }
+
+    #[tool(
+        description = "Find call chain between two symbols (thin alias of analyze_code_relationships query_type=call_chain). Pass target and target2. Requires graph index."
+    )]
+    async fn find_call_chain(
+        &self,
+        Parameters(req): Parameters<RelationshipAliasReq>,
+    ) -> Result<CallToolResult, McpError> {
+        self.analyze_code_relationships(Parameters(alias_to_relationship("call_chain", req)))
+            .await
     }
 
     #[tool(
@@ -2072,7 +2224,9 @@ impl CortexHandler {
         let started = Instant::now();
         let default_b = mcp_scaled_budget(4000, 512, 8000);
         let budget = req.budget_tokens.unwrap_or(default_b).clamp(512, 8000);
-        let analyzer = Analyzer::new(self.graph_client().await?);
+        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
+        let mut analyzer = Analyzer::new(self.graph_client().await?);
+        analyzer = analyzer.with_repository_scope(repo_path.clone(), None);
         let tests = analyzer
             .find_tests_for(&req.symbol)
             .await
@@ -2093,7 +2247,6 @@ impl CortexHandler {
             .unwrap_or_default();
         let run_commands = synthesize_test_run_commands(&limited, &langs);
         let estimated_tokens = limited.len() * 96 + 128;
-        let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let (freshness, freshness_warnings) =
             self.agent_envelope_freshness(&repo_path, &test_paths).await;
         let payload = json!({
@@ -4132,12 +4285,80 @@ Impact: get_impact_graph on {tops}.
             .collect();
 
         let mut agent_pack: Option<AgentPackInstallResult> = None;
+        // Editor autoconfig: update / status / detect_editors
+        if action == "detect_editors" || action == "status" {
+            let status = crate::editor_config::workspace_editor_status(
+                &repo_path,
+                std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+            );
+            return Ok(EnvelopeBuilder::new(started)
+                .audit_tool("manage_codecortex")
+                .cost_class("bounded")
+                .success(json!({
+                    "action": action,
+                    "editor_status": status,
+                    "suggested_next_tools": ["manage_codecortex"],
+                })));
+        }
+        if action == "update" {
+            let targets = req.targets.clone().unwrap_or_else(|| {
+                vec!["cursor".to_string(), "hermes".to_string()]
+            });
+            let cfg = crate::editor_config::configure_editors(
+                crate::editor_config::EditorConfigureOptions {
+                    repo_path: repo_path.clone(),
+                    targets: targets.clone(),
+                    mode: crate::editor_config::EditorConfigureMode::Update,
+                    home: std::env::var_os("HOME").map(PathBuf::from),
+                    command: None,
+                    backup: true,
+                    include_safe_defaults: false,
+                },
+            );
+            let mut pack_result = None;
+            if req.install_agent_pack.unwrap_or(true) {
+                let pack_override = req.agent_pack_root.as_deref().map(PathBuf::from);
+                if let Some(root) = resolve_agent_pack(&repo_path, pack_override.as_deref()) {
+                    let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &root);
+                    opts.overwrite = true;
+                    opts.non_interactive = true;
+                    opts.targets = Some(targets);
+                    opts.install_mcp = false;
+                    opts.install_cursor_mcp = false;
+                    pack_result = install_agent_pack(opts).ok();
+                }
+            }
+            return Ok(EnvelopeBuilder::new(started)
+                .audit_tool("manage_codecortex")
+                .cost_class("bounded")
+                .success(json!({
+                    "action": "update",
+                    "editor_config": cfg,
+                    "agent_pack": pack_result,
+                })));
+        }
+
         if action == "bootstrap" && req.install_agent_pack.unwrap_or(true) {
             let pack_override = req.agent_pack_root.as_deref().map(PathBuf::from);
             if let Some(root) = resolve_agent_pack(&repo_path, pack_override.as_deref()) {
                 let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &root);
                 opts.profile = project_profile.clone();
-                opts.targets = Some(vec!["cursor".to_string(), "grok".to_string()]);
+                let targets = req.targets.clone().unwrap_or_else(|| {
+                    vec!["cursor".to_string(), "grok".to_string()]
+                });
+                // Also run editor MCP writers (Hermes YAML / Cursor merge)
+                let _editor = crate::editor_config::configure_editors(
+                    crate::editor_config::EditorConfigureOptions {
+                        repo_path: repo_path.clone(),
+                        targets: targets.clone(),
+                        mode: crate::editor_config::EditorConfigureMode::Install,
+                        home: std::env::var_os("HOME").map(PathBuf::from),
+                        command: None,
+                        backup: false,
+                        include_safe_defaults: true,
+                    },
+                );
+                opts.targets = Some(targets);
                 match install_agent_pack(opts) {
                     Ok(result) => {
                         next_steps.push(format!(
@@ -4951,27 +5172,36 @@ agents = [{}]
         let mut tests = Vec::new();
         let mut seen = std::collections::HashSet::new();
 
-        // Strategy 1: Look for TESTS relationships
-        let rel_query = format!(
-            "MATCH (t:Function)-[:TESTS]->(s {{name:'{}'}}) \
-             WHERE t.path STARTS WITH '{}' \
-             RETURN t.name, t.path, t.source, t.line_number LIMIT {}",
-            escape_cypher(&req.symbol),
-            escape_cypher(&repo_path),
-            max_results
-        );
+        // Scope via repository_path (canonical graph key), not path STARTS WITH —
+        // node.path may be repo-relative while repo_path is absolute.
+        // Prefer parameterized queries over string-escaped Cypher.
 
-        if let Ok(results) = client.raw_query(&rel_query).await {
+        // Strategy 1: Look for TESTS relationships
+        // LIMIT is interpolated (clamped integer); symbol/repo stay parameterized.
+        if let Ok(results) = client
+            .query_with_params(
+                &format!(
+                    "MATCH (t:Function)-[:TESTS]->(s {{name: $symbol}})
+                     WHERE t.repository_path = $repo
+                     RETURN t.name AS name, t.path AS path, t.source AS source, t.line_number AS line
+                     LIMIT {max_results}"
+                ),
+                vec![
+                    ("symbol", req.symbol.clone()),
+                    ("repo", repo_path.clone()),
+                ],
+            )
+            .await
+        {
             for row in results {
-                if let (Some(name), Some(path), source, line) = (
-                    row.get("t.name").and_then(|v| v.as_str()),
-                    row.get("t.path").and_then(|v| v.as_str()),
-                    row.get("t.source").and_then(|v| v.as_str()),
-                    row.get("t.line_number").and_then(|v| v.as_i64()),
+                if let (Some(name), Some(path)) = (
+                    row.get("name").and_then(|v| v.as_str()),
+                    row.get("path").and_then(|v| v.as_str()),
                 ) {
+                    let source = row.get("source").and_then(|v| v.as_str());
+                    let line = row.get("line").and_then(|v| v.as_i64());
                     let key = format!("{}:{}", path, name);
-                    if !seen.contains(&key) {
-                        seen.insert(key);
+                    if seen.insert(key) {
                         tests.push(json!({
                             "name": name,
                             "path": path,
@@ -4996,28 +5226,34 @@ agents = [{}]
             if tests.len() >= max_results {
                 break;
             }
-
-            let name_query = format!(
-                "MATCH (t:Function) \
-                 WHERE t.name CONTAINS '{}' AND t.path STARTS WITH '{}' \
-                 AND (t.path CONTAINS 'test' OR t.path CONTAINS 'tests' OR t.path CONTAINS '_test' OR t.path CONTAINS 'spec') \
-                 RETURN t.name, t.path, t.source, t.line_number LIMIT {}",
-                escape_cypher(&pattern),
-                escape_cypher(&repo_path),
-                max_results - tests.len()
-            );
-
-            if let Ok(results) = client.raw_query(&name_query).await {
+            let remaining = max_results - tests.len();
+            if let Ok(results) = client
+                .query_with_params(
+                    &format!(
+                        "MATCH (t:Function)
+                         WHERE t.name CONTAINS $pattern
+                           AND t.repository_path = $repo
+                           AND (t.path CONTAINS 'test' OR t.path CONTAINS 'tests'
+                                OR t.path CONTAINS '_test' OR t.path CONTAINS 'spec')
+                         RETURN t.name AS name, t.path AS path, t.source AS source, t.line_number AS line
+                         LIMIT {remaining}"
+                    ),
+                    vec![
+                        ("pattern", pattern),
+                        ("repo", repo_path.clone()),
+                    ],
+                )
+                .await
+            {
                 for row in results {
-                    if let (Some(name), Some(path), source, line) = (
-                        row.get("t.name").and_then(|v| v.as_str()),
-                        row.get("t.path").and_then(|v| v.as_str()),
-                        row.get("t.source").and_then(|v| v.as_str()),
-                        row.get("t.line_number").and_then(|v| v.as_i64()),
+                    if let (Some(name), Some(path)) = (
+                        row.get("name").and_then(|v| v.as_str()),
+                        row.get("path").and_then(|v| v.as_str()),
                     ) {
+                        let source = row.get("source").and_then(|v| v.as_str());
+                        let line = row.get("line").and_then(|v| v.as_i64());
                         let key = format!("{}:{}", path, name);
-                        if !seen.contains(&key) {
-                            seen.insert(key);
+                        if seen.insert(key) {
                             tests.push(json!({
                                 "name": name,
                                 "path": path,
@@ -5034,28 +5270,33 @@ agents = [{}]
 
         // Strategy 3: Integration tests (if enabled)
         if include_integration && tests.len() < max_results {
-            let int_query = format!(
-                "MATCH (t:Function) \
-                 WHERE t.path CONTAINS 'integration' AND t.path STARTS WITH '{}' \
-                 AND (t.name CONTAINS '{}' OR t.source CONTAINS '{}') \
-                 RETURN t.name, t.path, t.source, t.line_number LIMIT {}",
-                escape_cypher(&repo_path),
-                escape_cypher(&req.symbol),
-                escape_cypher(&req.symbol),
-                max_results - tests.len()
-            );
-
-            if let Ok(results) = client.raw_query(&int_query).await {
+            let remaining = max_results - tests.len();
+            if let Ok(results) = client
+                .query_with_params(
+                    &format!(
+                        "MATCH (t:Function)
+                         WHERE t.repository_path = $repo
+                           AND t.path CONTAINS 'integration'
+                           AND (t.name CONTAINS $symbol OR t.source CONTAINS $symbol)
+                         RETURN t.name AS name, t.path AS path, t.source AS source, t.line_number AS line
+                         LIMIT {remaining}"
+                    ),
+                    vec![
+                        ("repo", repo_path.clone()),
+                        ("symbol", req.symbol.clone()),
+                    ],
+                )
+                .await
+            {
                 for row in results {
-                    if let (Some(name), Some(path), source, line) = (
-                        row.get("t.name").and_then(|v| v.as_str()),
-                        row.get("t.path").and_then(|v| v.as_str()),
-                        row.get("t.source").and_then(|v| v.as_str()),
-                        row.get("t.line_number").and_then(|v| v.as_i64()),
+                    if let (Some(name), Some(path)) = (
+                        row.get("name").and_then(|v| v.as_str()),
+                        row.get("path").and_then(|v| v.as_str()),
                     ) {
+                        let source = row.get("source").and_then(|v| v.as_str());
+                        let line = row.get("line").and_then(|v| v.as_i64());
                         let key = format!("{}:{}", path, name);
-                        if !seen.contains(&key) {
-                            seen.insert(key);
+                        if seen.insert(key) {
                             tests.push(json!({
                                 "name": name,
                                 "path": path,
@@ -6913,6 +7154,68 @@ pub(crate) fn build_analyze_filters(
     Ok(filters)
 }
 
+fn parse_mcp_severity(input: &str) -> Severity {
+    match input.trim().to_ascii_lowercase().as_str() {
+        "critical" | "crit" => Severity::Critical,
+        "error" | "err" | "high" => Severity::Error,
+        "warning" | "warn" | "medium" => Severity::Warning,
+        "low" | "info" => Severity::Info,
+        _ => Severity::Info,
+    }
+}
+
+fn alias_to_relationship(query_type: &str, req: RelationshipAliasReq) -> RelationshipReq {
+    RelationshipReq {
+        query_type: query_type.to_string(),
+        target: req.target,
+        target2: req.target2,
+        depth: req.depth,
+        include_paths: req.include_paths,
+        include_files: req.include_files,
+        include_globs: req.include_globs,
+        exclude_paths: req.exclude_paths,
+        exclude_files: req.exclude_files,
+        exclude_globs: req.exclude_globs,
+        limit: req.limit,
+    }
+}
+
+fn walk_source_files(
+    root: &Path,
+    max_files: usize,
+    filters: &AnalyzePathFilters,
+) -> Vec<PathBuf> {
+    const EXTS: &[&str] = &[
+        "rs", "py", "go", "ts", "tsx", "js", "jsx", "java", "kt", "kts", "c", "h", "cpp", "cc",
+        "hpp", "rb", "php", "swift", "cs",
+    ];
+    let mut out = Vec::new();
+    let walker = walkdir::WalkDir::new(root).into_iter().filter_map(|e| e.ok());
+    for entry in walker {
+        if out.len() >= max_files {
+            break;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !EXTS.contains(&ext.as_str()) {
+            continue;
+        }
+        let path_str = path.to_string_lossy();
+        if !filters.matches_path(path_str.as_ref()) {
+            continue;
+        }
+        out.push(path.to_path_buf());
+    }
+    out
+}
+
 fn parse_review_severity(input: Option<&str>) -> Severity {
     match input.unwrap_or("warning").to_ascii_lowercase().as_str() {
         "critical" => Severity::Critical,
@@ -7746,6 +8049,7 @@ mod tests {
                 enable_watch: None,
                 watch_paths: None,
                 auto_repair: None,
+                targets: None,
             }))
             .await
             .expect("tool response");
@@ -7771,6 +8075,7 @@ mod tests {
                 enable_watch: None,
                 watch_paths: None,
                 auto_repair: None,
+                targets: None,
             }))
             .await
             .expect("tool response");

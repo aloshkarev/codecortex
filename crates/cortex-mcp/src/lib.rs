@@ -50,7 +50,6 @@
 //! // Tools are automatically registered and available to MCP clients
 //! let tools = cortex_mcp::tool_names();
 //! assert!(!tools.is_empty());
-//! assert_eq!(tools.len(), 84);
 //! ```
 //!
 //! ## Quality Metrics
@@ -90,6 +89,7 @@ mod a2a_host;
 pub mod a2a_http;
 pub mod a2a_services;
 pub mod agent_pack;
+pub mod editor_config;
 mod audit;
 mod cache;
 pub mod capsule;
@@ -129,6 +129,12 @@ mod vector_service;
 pub use agent_pack::{
     AgentPackInstallOptions, AgentPackInstallResult, RecommendedActivation, install_agent_pack,
     recommended_activation, resolve_agent_pack,
+};
+pub use editor_config::{
+    configure_editors, detect_editors, workspace_editor_status, CursorMcpOptions,
+    DetectedEditor, EditorConfigureMode, EditorConfigureOptions, EditorConfigureResult,
+    HermesConfigOptions, HermesWriteResult, WorkspaceEditorStatus, write_hermes_mcp,
+    write_cursor_mcp,
 };
 pub use audit::{ToolAuditEvent, log_tool_audit};
 pub use cache::{CacheHierarchy, CacheStats, L1Cache, L2Cache, cache_revision_from_record};

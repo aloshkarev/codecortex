@@ -57,7 +57,42 @@ pub fn query_param_to_cypher_scalar(param: &GraphParam) -> String {
     }
 }
 
-/// Build FalkorDB `CYPHER` prefix params and optionally rewrite `UNWIND $batch` to an inline list.
+/// True when `c` can continue a Cypher parameter name after `$name`.
+fn is_param_name_continuation(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Replace `$key` with `literal` only at parameter-name word boundaries.
+///
+/// Prevents `$id` from matching inside `$ids` (naive `str::replace` would corrupt the longer name).
+pub fn replace_param_placeholder(cypher: &str, key: &str, literal: &str) -> String {
+    let needle = format!("${key}");
+    if key.is_empty() || !cypher.contains(&needle) {
+        return cypher.to_string();
+    }
+    let mut out = String::with_capacity(cypher.len().saturating_add(literal.len()));
+    let mut rest = cypher;
+    while let Some(idx) = rest.find(&needle) {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + needle.len()..];
+        let continues = after
+            .chars()
+            .next()
+            .is_some_and(is_param_name_continuation);
+        if continues {
+            // Keep `$` and resume after it so a longer name (e.g. `$ids`) can match later.
+            out.push('$');
+            rest = &rest[idx + 1..];
+        } else {
+            out.push_str(literal);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Build FalkorDB `CYPHER` prefix params and optionally rewrite list/map `$params` to inline literals.
 pub fn prepare_cypher_query(
     cypher: &str,
     params: HashMap<String, GraphParam>,
@@ -66,12 +101,20 @@ pub fn prepare_cypher_query(
     let mut string_params = HashMap::new();
     let mut inlined_keys = Vec::new();
 
-    for (key, value) in &params {
-        if let GraphParam::List(_) = value {
-            let placeholder = format!("${key}");
-            if cypher.contains(&placeholder) {
-                let literal = query_param_to_cypher_literal(value);
-                cypher = cypher.replace(&placeholder, &literal);
+    // Longer names first so `$ids` is rewritten before a shorter `$id` (extra safety).
+    let mut list_map: Vec<(&String, &GraphParam)> = params
+        .iter()
+        .filter(|(_, v)| matches!(v, GraphParam::List(_) | GraphParam::Map(_)))
+        .collect();
+    list_map.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()));
+
+    for (key, value) in list_map {
+        let placeholder = format!("${key}");
+        if cypher.contains(&placeholder) {
+            let literal = query_param_to_cypher_literal(value);
+            let next = replace_param_placeholder(&cypher, key, &literal);
+            if next != cypher {
+                cypher = next;
                 inlined_keys.push(key.clone());
             }
         }
@@ -138,6 +181,77 @@ mod tests {
         assert!(cypher.contains("id: 'n1'"));
         assert!(cypher.contains("name: 'main'"));
         assert!(!cypher.contains("$batch"));
+        assert!(remaining.is_empty());
+    }
+
+    #[test]
+    fn shorter_param_does_not_replace_inside_longer_name() {
+        let mut params = HashMap::new();
+        params.insert(
+            "id".to_string(),
+            GraphParam::List(vec![GraphParam::String("solo".to_string())]),
+        );
+        let (cypher, remaining) =
+            prepare_cypher_query("UNWIND $ids AS x MATCH (n {id: $id}) RETURN n", params);
+        assert!(
+            cypher.contains("$ids"),
+            "shorter $id must not clobber $ids: {cypher}"
+        );
+        assert!(
+            cypher.contains("MATCH (n {id: ['solo']})"),
+            "standalone $id should be inlined: {cypher}"
+        );
+        // `$id` was inlined; `$ids` remains (not a provided list param).
+        assert!(
+            replace_param_placeholder(&cypher, "id", "X") == cypher,
+            "no bare $id left to replace: {cypher}"
+        );
+        assert!(remaining.is_empty());
+    }
+
+    #[test]
+    fn both_id_and_ids_inline_without_corruption() {
+        let mut params = HashMap::new();
+        params.insert(
+            "id".to_string(),
+            GraphParam::List(vec![GraphParam::String("one".to_string())]),
+        );
+        params.insert(
+            "ids".to_string(),
+            GraphParam::List(vec![
+                GraphParam::String("a".to_string()),
+                GraphParam::String("b".to_string()),
+            ]),
+        );
+        let (cypher, remaining) =
+            prepare_cypher_query("UNWIND $ids AS x RETURN $id AS y", params);
+        assert!(
+            cypher.contains("UNWIND ['a', 'b'] AS x"),
+            "ids list: {cypher}"
+        );
+        assert!(cypher.contains("RETURN ['one'] AS y"), "id list: {cypher}");
+        assert!(!cypher.contains("$id"), "{cypher}");
+        assert!(!cypher.contains("$ids"), "{cypher}");
+        assert!(remaining.is_empty());
+    }
+
+    #[test]
+    fn replace_param_placeholder_word_boundary_unit() {
+        let s = replace_param_placeholder("UNWIND $ids AS x RETURN $id", "id", "X");
+        assert_eq!(s, "UNWIND $ids AS x RETURN X");
+        let s2 = replace_param_placeholder("$id $id2 $id", "id", "Z");
+        assert_eq!(s2, "Z $id2 Z");
+    }
+
+    #[test]
+    fn map_param_inlined_with_word_boundary() {
+        let mut map = HashMap::new();
+        map.insert("k".to_string(), GraphParam::Int(1));
+        let mut params = HashMap::new();
+        params.insert("cfg".to_string(), GraphParam::Map(map));
+        let (cypher, remaining) = prepare_cypher_query("RETURN $cfg AS c, $cfgs AS d", params);
+        assert!(cypher.contains("RETURN {k: 1} AS c"), "{cypher}");
+        assert!(cypher.contains("$cfgs"), "must not clobber $cfgs: {cypher}");
         assert!(remaining.is_empty());
     }
 }

@@ -23,7 +23,7 @@ This crate contains benchmarks for critical performance paths in CodeCortex:
 
 ## Performance budgets
 
-`perf_budget.json` holds p95 nanosecond budgets for `performance_scenarios` (CI gate via `make perf-regression`). Update budgets only when scenario semantics change or after measured regression on shared runners.
+`perf_budget.json` holds **p95** nanosecond budgets for `performance_scenarios` (CI gate via `make perf-regression`). `scripts/measurement/check_perf_regression.py` reads Criterion `sample.json` p95 (falls back to estimates median if samples are missing). Update budgets only when scenario semantics change or after measured regression on shared runners.
 
 ```bash
 make perf-regression
@@ -31,6 +31,10 @@ make perf-regression
 cargo bench -p cortex-benches --bench performance_scenarios -- --sample-size 10
 python3 scripts/measurement/check_perf_regression.py --strict
 ```
+
+## Hermetic cache benches
+
+`CacheHierarchy` defaults to `~/.cortex/cache` for L2. Hierarchy benches (`cache_benchmark`, `scenario_cache/hierarchy_put_get_500`) use a **tempdir** L2 root so CI/local runs never pollute the user cache. The `l2_hit` scenario clears L1 inside each Criterion iteration (hierarchy promotes L2→L1 on hit).
 
 ## Freshness-sensitive paths
 
@@ -43,7 +47,7 @@ Benchmarks that depend on indexed repository state are env-gated and reject **st
 
 `performance_scenarios` uses in-memory fixtures (no graph) but mirrors MCP tools whose production results are freshness-sensitive (`get_context_capsule`, `get_impact_graph`, tool cache revision).
 
-Shared helpers: `cortex_benches::bench_guards`.
+Shared helpers: `cortex_benches::bench_guards`. See also `AGENTS.md` for agent contracts.
 
 ## Running Benchmarks
 

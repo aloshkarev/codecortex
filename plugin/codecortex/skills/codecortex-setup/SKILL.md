@@ -43,13 +43,32 @@ Read `codecortex://guide/agent-pack-bootstrap`.
 ## After setup
 
 Run profile-driven autoconfig for agents/skills/hooks/rules:
-`cortex workspace bootstrap` (CLI) or MCP `workspace_setup` / `manage_codecortex(bootstrap)` — uses get_project_profile to populate .ai-sync.toml + render guidance.
+
+```bash
+cortex workspace bootstrap
+# or selective:
+cortex workspace bootstrap --targets cursor,hermes
+```
+
+MCP: `manage_codecortex(action=bootstrap|update|status|detect_editors)`.
+
+### Update (keep MCP command/args + pack current)
+
+```bash
+cortex workspace update --targets cursor,hermes
+cortex workspace status
+cortex doctor
+```
+
+- **Cursor:** merges `.cursor/mcp.json` `mcpServers.codecortex` (preserves sibling servers).
+- **Hermes:** upserts `mcp_servers.codecortex` in `~/.hermes/config.yaml` (YAML — not Codex JSON).
 
 Point the user to packaged capabilities:
 
 | Need | Skill / agent |
 | --- | --- |
 | Analysis | `codecortex` skill / `codecortex-analyzer` agent |
+| Hermes MCP | `codecortex-hermes` |
 | Index repair | `codecortex-indexing` / `codecortex-indexer` |
 | Patch plan | `codecortex-workflows` / `codecortex-patch-planner` |
 | PR review | `codecortex-workflows` / `codecortex-pr-reviewer` |
@@ -58,6 +77,9 @@ Plugin root: `${CLAUDE_PLUGIN_ROOT}` when installed via Claude Code plugin.
 
 ## Editor users
 
-Run `cortex workspace bootstrap [--targets cursor,zed,grok,hermes,codex,gemini,claude,cli]` (recommended for full support) or use editor-specific install.sh (e.g. cursor/, grok/) from this plugin for additional assets (legacy). See docs/INTEGRATION.md for details.
+1. Detect: `cortex workspace status` (confidence + evidence).
+2. Bootstrap: `cortex workspace bootstrap [--targets …]` — Hermes only when detected or explicit.
+3. Update: `cortex workspace update --targets cursor,hermes`.
+4. Hermes: see skill `codecortex-hermes` (`~/.hermes/config.yaml` `mcp_servers`).
 
 **Sync:** Run `plugin/codecortex/scripts/sync-from-docs.sh` after changing canonical docs in the repo.

@@ -22,6 +22,33 @@ pub fn api_base_from_agent_card_url(agent_card_url: &str) -> String {
     }
 }
 
+/// Normalize A2A HTTP base path (config `server.base_path`, default `/a2a/v1`).
+pub fn normalize_a2a_base_path(base_path: &str) -> &str {
+    let trimmed = base_path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/a2a/v1"
+    } else {
+        trimmed
+    }
+}
+
+/// Build `{origin}{base_path}/message:send` and `{origin}{base_path}/tasks/{id}` roots.
+pub fn a2a_message_send_url(origin: &str, base_path: &str) -> String {
+    format!(
+        "{}{}/message:send",
+        origin.trim_end_matches('/'),
+        normalize_a2a_base_path(base_path)
+    )
+}
+
+pub fn a2a_task_url(origin: &str, base_path: &str, task_id: &str) -> String {
+    format!(
+        "{}{}/tasks/{task_id}",
+        origin.trim_end_matches('/'),
+        normalize_a2a_base_path(base_path)
+    )
+}
+
 pub fn terminal_state(state: &TaskStateWire) -> bool {
     matches!(
         state,
@@ -79,14 +106,18 @@ fn decode_part_data(
 }
 
 /// POST `message:send`, poll `tasks/{id}` until terminal, decode replies.
+///
+/// `a2a_base_path` must match the remote agent's HTTP mount (same as
+/// `A2aConfig.server.base_path`, typically `/a2a/v1`).
 pub async fn send_and_collect_replies(
     client: &Client,
     base_url: &str,
     envelope: &A2aEnvelope,
     timeout: Duration,
+    a2a_base_path: &str,
 ) -> Result<Vec<A2aEnvelope>> {
     let base = base_url.trim_end_matches('/');
-    let send_url = format!("{base}/a2a/v1/message:send");
+    let send_url = a2a_message_send_url(base, a2a_base_path);
 
     let body = SendMessageRequestWire {
         message: envelope_to_message(envelope),
@@ -115,7 +146,7 @@ pub async fn send_and_collect_replies(
         .or_else(|| send_resp.message.as_ref().and_then(|m| m.task_id.clone()))
         .context("SendMessageResponse missing task id")?;
 
-    let get_url = format!("{base}/a2a/v1/tasks/{task_id}");
+    let get_url = a2a_task_url(base, a2a_base_path, &task_id);
     let deadline = Instant::now() + timeout;
 
     loop {
@@ -159,6 +190,22 @@ mod tests {
                 "http://127.0.0.1:3001/.well-known/agents/patch-planner.json"
             ),
             "http://127.0.0.1:3001"
+        );
+    }
+
+    #[test]
+    fn a2a_urls_respect_custom_base_path() {
+        assert_eq!(
+            a2a_message_send_url("http://127.0.0.1:9", "/a2a/v1"),
+            "http://127.0.0.1:9/a2a/v1/message:send"
+        );
+        assert_eq!(
+            a2a_message_send_url("http://127.0.0.1:9", "/custom/a2a"),
+            "http://127.0.0.1:9/custom/a2a/message:send"
+        );
+        assert_eq!(
+            a2a_task_url("http://127.0.0.1:9", "", "tid"),
+            "http://127.0.0.1:9/a2a/v1/tasks/tid"
         );
     }
 

@@ -131,6 +131,8 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
         edges,
         imports,
         calls,
+        has_error: false,
+        error_node_count: 0,
     }
 }
 

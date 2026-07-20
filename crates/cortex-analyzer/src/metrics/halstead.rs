@@ -50,83 +50,99 @@ pub fn compute_halstead(source: &str) -> HalsteadMetrics {
 fn tokenize(source: &str) -> (Vec<String>, Vec<String>) {
     let mut operators = Vec::new();
     let mut operands = Vec::new();
-    let bytes = source.as_bytes();
-    let mut i = 0usize;
+    // Walk by char boundaries so UTF-8 source (box drawing, comments, etc.) never panics.
+    let chars: Vec<(usize, char)> = source.char_indices().collect();
+    let mut idx = 0usize;
 
-    while i < bytes.len() {
-        let c = bytes[i] as char;
+    while idx < chars.len() {
+        let (byte_i, c) = chars[idx];
 
         // Skip whitespace
         if c.is_whitespace() {
-            i += 1;
+            idx += 1;
             continue;
         }
 
         // Skip line comments
-        if c == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
+        if c == '/' && chars.get(idx + 1).is_some_and(|(_, n)| *n == '/') {
+            idx += 2;
+            while idx < chars.len() && chars[idx].1 != '\n' {
+                idx += 1;
             }
             continue;
         }
         // Skip block comments
-        if c == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
+        if c == '/' && chars.get(idx + 1).is_some_and(|(_, n)| *n == '*') {
+            idx += 2;
+            while idx + 1 < chars.len()
+                && !(chars[idx].1 == '*' && chars[idx + 1].1 == '/')
+            {
+                idx += 1;
             }
-            i = i.saturating_add(2);
+            idx = idx.saturating_add(2).min(chars.len());
             continue;
         }
 
         // String / char literals → single operand
         if c == '"' || c == '\'' {
             let quote = c;
-            let start = i;
-            i += 1;
-            while i < bytes.len() {
-                let ch = bytes[i] as char;
+            let start = byte_i;
+            idx += 1;
+            while idx < chars.len() {
+                let ch = chars[idx].1;
                 if ch == '\\' {
-                    i = i.saturating_add(2);
+                    idx = idx.saturating_add(2).min(chars.len());
                     continue;
                 }
                 if ch == quote {
-                    i += 1;
+                    idx += 1;
                     break;
                 }
-                i += 1;
+                idx += 1;
             }
-            operands.push(source[start..i.min(source.len())].to_string());
+            let end = chars
+                .get(idx)
+                .map(|(b, _)| *b)
+                .unwrap_or(source.len());
+            operands.push(source[start..end].to_string());
             continue;
         }
 
-        // Multi-char operators
-        if let Some((op, len)) = match_multi_op(&source[i..]) {
+        // Multi-char operators (ASCII only; safe on char boundary)
+        if let Some((op, len)) = match_multi_op(&source[byte_i..]) {
             operators.push(op.to_string());
-            i += len;
+            // Advance by `len` bytes worth of chars (ops are pure ASCII).
+            let target = byte_i + len;
+            while idx < chars.len() && chars[idx].0 < target {
+                idx += 1;
+            }
             continue;
         }
 
         // Single-char operators / punctuation
         if is_single_op(c) {
             operators.push(c.to_string());
-            i += 1;
+            idx += 1;
             continue;
         }
 
         // Identifiers / numbers → operands
         if c.is_ascii_alphanumeric() || c == '_' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() {
-                let ch = bytes[i] as char;
+            let start = byte_i;
+            idx += 1;
+            while idx < chars.len() {
+                let ch = chars[idx].1;
                 if ch.is_ascii_alphanumeric() || ch == '_' {
-                    i += 1;
+                    idx += 1;
                 } else {
                     break;
                 }
             }
-            let tok = &source[start..i];
+            let end = chars
+                .get(idx)
+                .map(|(b, _)| *b)
+                .unwrap_or(source.len());
+            let tok = &source[start..end];
             if is_keyword_operator(tok) {
                 operators.push(tok.to_string());
             } else {
@@ -135,7 +151,8 @@ fn tokenize(source: &str) -> (Vec<String>, Vec<String>) {
             continue;
         }
 
-        i += 1;
+        // Non-ASCII / unknown: skip whole char (never mid-codepoint).
+        idx += 1;
     }
 
     (operators, operands)
@@ -248,5 +265,14 @@ mod tests {
         let with_comment = compute_halstead("x = 1; // hello world foo bar");
         let without = compute_halstead("x = 1;");
         assert_eq!(with_comment.volume, without.volume);
+    }
+
+    #[test]
+    fn utf8_box_drawing_does_not_panic() {
+        // Live monorepo sources contain multi-byte glyphs (tables, docs, comments).
+        let src = "fn main() {\n    let s = \"═══\";\n    // ───\n    x = 1;\n}\n";
+        let m = compute_halstead(src);
+        assert!(m.length > 0);
+        assert!(m.volume.is_finite());
     }
 }

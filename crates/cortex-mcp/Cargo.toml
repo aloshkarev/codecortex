@@ -32,11 +32,13 @@ rusqlite = { version = "0.38", features = ["bundled"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yml.workspace = true
 thiserror.workspace = true
 tokio-stream = "0.1"
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+walkdir.workspace = true
 
 [dev-dependencies]
 async-trait = { workspace = true }

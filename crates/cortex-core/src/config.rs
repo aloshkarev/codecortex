@@ -463,28 +463,43 @@ impl CortexConfig {
     }
 
     /// Load configuration from TOML at [`Self::config_path`], or defaults if missing.
+    ///
+    /// Indexer throughput fields are seeded from the active [`IndexingProfile`]
+    /// (`indexing_profile` TOML key or `CORTEX_INDEX_PROFILE`). Keys that are **explicitly
+    /// present** in the TOML file then re-overlay the profile so per-field tuning is not
+    /// discarded on every load.
     pub fn load() -> Result<Self> {
         let path = Self::config_path();
-        let mut config = if path.exists() {
-            let raw = std::fs::read_to_string(&path)?;
-            let value: toml::Value =
-                toml::from_str(&raw).map_err(|e| CortexError::Config(e.to_string()))?;
-            let mut legacy_keys = Vec::new();
-            collect_legacy_config_keys(&value, &mut legacy_keys);
-            if !legacy_keys.is_empty() {
-                legacy_keys.sort();
-                legacy_keys.dedup();
-                return Err(legacy_config_error(&legacy_keys));
-            }
-            value
-                .try_into()
-                .map_err(|e: toml::de::Error| CortexError::Config(e.to_string()))?
-        } else {
-            Self::default()
-        };
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(&path)?;
+        Self::from_toml_str(&raw)
+    }
+
+    /// Parse config from a TOML string (same rules as [`Self::load`]).
+    pub fn from_toml_str(raw: &str) -> Result<Self> {
+        let value: toml::Value =
+            toml::from_str(raw).map_err(|e| CortexError::Config(e.to_string()))?;
+        let mut legacy_keys = Vec::new();
+        collect_legacy_config_keys(&value, &mut legacy_keys);
+        if !legacy_keys.is_empty() {
+            legacy_keys.sort();
+            legacy_keys.dedup();
+            return Err(legacy_config_error(&legacy_keys));
+        }
+
+        let mut config: Self = value
+            .clone()
+            .try_into()
+            .map_err(|e: toml::de::Error| CortexError::Config(e.to_string()))?;
 
         let profile = config.resolved_indexing_profile();
         config.apply_indexing_profile(profile);
+
+        if let Some(table) = value.as_table() {
+            overlay_explicit_indexing_fields(&mut config, table);
+        }
 
         Ok(config)
     }
@@ -677,6 +692,67 @@ fn expand_tilde(path: &Path) -> PathBuf {
         PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".to_string()))
     } else {
         path.to_path_buf()
+    }
+}
+
+/// Fields managed by [`CortexConfig::apply_indexing_profile`]. When the key appears in TOML,
+/// restore the deserialized value after profile application so explicit overrides stick.
+fn overlay_explicit_indexing_fields(
+    config: &mut CortexConfig,
+    table: &toml::map::Map<String, toml::Value>,
+) {
+    if let Some(n) = table.get("max_batch_size").and_then(|v| v.as_integer())
+        && n >= 0
+    {
+        config.max_batch_size = n as usize;
+    }
+    if table.contains_key("falkordb_unwind_batch_max") {
+        config.falkordb_unwind_batch_max = table
+            .get("falkordb_unwind_batch_max")
+            .and_then(|v| v.as_integer())
+            .filter(|n| *n >= 0)
+            .map(|n| n as usize);
+    }
+    if table.contains_key("graph_node_source_max_bytes") {
+        config.graph_node_source_max_bytes = table
+            .get("graph_node_source_max_bytes")
+            .and_then(|v| v.as_integer())
+            .filter(|n| *n >= 0)
+            .map(|n| n as usize);
+    }
+    if table.contains_key("indexer_parse_threads") {
+        config.indexer_parse_threads = table
+            .get("indexer_parse_threads")
+            .and_then(|v| v.as_integer())
+            .filter(|n| *n >= 0)
+            .map(|n| n as usize);
+    }
+    if let Some(n) = table
+        .get("indexer_parse_pipeline_depth")
+        .and_then(|v| v.as_integer())
+        && n >= 0
+    {
+        config.indexer_parse_pipeline_depth = n as usize;
+    }
+    if let Some(n) = table
+        .get("indexer_parse_batch_size")
+        .and_then(|v| v.as_integer())
+        && n >= 0
+    {
+        config.indexer_parse_batch_size = n as usize;
+    }
+    if let Some(n) = table
+        .get("falkordb_write_pool_size")
+        .and_then(|v| v.as_integer())
+        && n >= 0
+    {
+        config.falkordb_write_pool_size = n as usize;
+    }
+    if let Some(b) = table
+        .get("index_force_delete_branch_before_parse")
+        .and_then(|v| v.as_bool())
+    {
+        config.index_force_delete_branch_before_parse = b;
     }
 }
 
@@ -931,5 +1007,48 @@ memgraph_write_pool_size = 4
         config.pool_max_connections = 5;
         config.pool_min_idle = 10;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn from_toml_profile_only_applies_conservative_defaults() {
+        let cfg = CortexConfig::from_toml_str(
+            r#"
+indexing_profile = "conservative"
+"#,
+        )
+        .expect("parse");
+        let expected = indexing_settings(IndexingProfile::Conservative);
+        assert_eq!(cfg.indexing_profile, "conservative");
+        assert_eq!(cfg.max_batch_size, expected.max_batch_size);
+        assert_eq!(cfg.indexer_parse_batch_size, expected.indexer_parse_batch_size);
+        assert_eq!(cfg.falkordb_write_pool_size, expected.falkordb_write_pool_size);
+        assert_eq!(
+            cfg.indexer_parse_pipeline_depth,
+            expected.indexer_parse_pipeline_depth
+        );
+    }
+
+    #[test]
+    fn from_toml_explicit_indexer_fields_survive_profile_apply() {
+        let cfg = CortexConfig::from_toml_str(
+            r#"
+indexing_profile = "highspeed"
+max_batch_size = 111
+falkordb_write_pool_size = 3
+indexer_parse_batch_size = 42
+index_force_delete_branch_before_parse = false
+"#,
+        )
+        .expect("parse");
+        assert_eq!(cfg.max_batch_size, 111);
+        assert_eq!(cfg.falkordb_write_pool_size, 3);
+        assert_eq!(cfg.indexer_parse_batch_size, 42);
+        assert!(!cfg.index_force_delete_branch_before_parse);
+        // Unspecified profile-managed field still comes from highspeed.
+        let hs = indexing_settings(IndexingProfile::Highspeed);
+        assert_eq!(
+            cfg.indexer_parse_pipeline_depth,
+            hs.indexer_parse_pipeline_depth
+        );
     }
 }

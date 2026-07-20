@@ -4,6 +4,8 @@ use crate::envelope::A2aEnvelope;
 use crate::runtime::{RoleContext, RoleGateway};
 use crate::services::blackboard_from_envelope;
 use anyhow::Result;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 pub struct WorkflowEngine;
 
@@ -24,22 +26,58 @@ impl WorkflowEngine {
         Ok(replies)
     }
 
-    /// Dispatch multiple envelopes (sequential collection; hub uses true parallel dispatch).
+    /// Dispatch multiple envelopes **concurrently** (JoinSet).
+    ///
+    /// Returns one reply batch per input envelope, in **input order** (not completion order).
+    /// Role concurrency is still gated by `RoleGateway`'s `max_parallel_roles` semaphore.
     pub async fn send_parallel<F>(
-        gateway: &RoleGateway,
+        gateway: RoleGateway,
         record: F,
         envelopes: Vec<A2aEnvelope>,
-        ctx: &RoleContext,
+        ctx: RoleContext,
     ) -> Result<Vec<Vec<A2aEnvelope>>>
     where
-        F: FnMut(A2aEnvelope),
+        F: FnMut(A2aEnvelope) + Send + 'static,
     {
-        let mut out = Vec::with_capacity(envelopes.len());
-        let mut record = record;
-        for envelope in envelopes {
-            out.push(Self::send_and_collect(gateway, &mut record, envelope, ctx).await?);
+        if envelopes.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(out)
+        let record = Arc::new(Mutex::new(record));
+        let n = envelopes.len();
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, envelope) in envelopes.into_iter().enumerate() {
+            let gateway = gateway.clone();
+            let ctx = ctx.clone();
+            let record = record.clone();
+            set.spawn(async move {
+                {
+                    let mut rec = record.lock().await;
+                    rec(envelope.clone());
+                }
+                let replies = gateway.dispatch_sync(envelope, &ctx).await?;
+                {
+                    let mut rec = record.lock().await;
+                    for reply in &replies {
+                        rec(reply.clone());
+                    }
+                }
+                for reply in &replies {
+                    if let Some(w) = ctx.blackboard.as_deref() {
+                        let _ = blackboard_from_envelope(Some(w), &ctx.session_id, reply).await;
+                    }
+                }
+                Ok::<(usize, Vec<A2aEnvelope>), anyhow::Error>((idx, replies))
+            });
+        }
+        let mut slots: Vec<Option<Vec<A2aEnvelope>>> = (0..n).map(|_| None).collect();
+        while let Some(joined) = set.join_next().await {
+            let (idx, replies) = joined??;
+            slots[idx] = Some(replies);
+        }
+        Ok(slots
+            .into_iter()
+            .map(|s| s.expect("every index filled"))
+            .collect())
     }
 
     async fn record_replies<F>(record: &mut F, ctx: &RoleContext, replies: &[A2aEnvelope])

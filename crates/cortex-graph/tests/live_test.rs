@@ -428,7 +428,7 @@ async fn live_resolve_call_targets_chunked() {
         .await
         .expect("chunked resolve");
     assert!(
-        chunked <= ids.len().saturating_mul(2),
+        chunked.resolved <= ids.len().saturating_mul(2),
         "chunked resolve count should be bounded"
     );
 }
@@ -447,9 +447,12 @@ async fn live_resolve_call_targets() {
         .resolve_call_targets(&fixture.display().to_string(), None, &[])
         .await
         .expect("resolve_call_targets");
-    println!("resolved call targets: {resolved}");
+    println!(
+        "resolved call targets: resolved={} ambiguous={} unresolved={}",
+        resolved.resolved, resolved.ambiguous, resolved.unresolved
+    );
     assert!(
-        resolved <= 10_000,
+        resolved.resolved <= 10_000,
         "resolved count should be a sane non-negative number"
     );
 }

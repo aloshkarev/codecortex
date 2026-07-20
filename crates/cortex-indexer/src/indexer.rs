@@ -5,7 +5,7 @@ use crate::incremental::{IndexChangePlan, IndexRunMode};
 use cortex_core::index_scope::normalize_root;
 use cortex_core::{
     CodeEdge, CodeNode, CortexError, CortexIgnoreOptions, CortexIgnoreWalker, EdgeKind, EntityKind,
-    IndexedFile, Repository, Result, default_global_cortexignore_path,
+    IndexedFile, Language, Repository, Result, default_global_cortexignore_path,
     ensure_cortexignore_template,
 };
 use cortex_graph::{
@@ -315,6 +315,12 @@ pub struct IndexReport {
     pub compile_commands_loaded: usize,
     /// Number of include paths detected
     pub include_paths_count: usize,
+    /// Files whose tree-sitter parse reported ERROR nodes
+    #[serde(default)]
+    pub parse_error_files: usize,
+    /// Total ERROR/missing node count across parses (best-effort)
+    #[serde(default)]
+    pub parse_error_nodes: usize,
     /// Time taken for indexing
     pub duration_secs: f64,
     /// Whether indexing timed out
@@ -473,6 +479,8 @@ struct ParseBatchContext {
     repository_path: String,
     parse_rayon_pool: Option<Arc<rayon::ThreadPool>>,
     metadata_hits: Arc<AtomicUsize>,
+    parse_error_files: Arc<AtomicUsize>,
+    parse_error_nodes: Arc<AtomicUsize>,
     index_start: Instant,
     timeout: Option<Duration>,
     timed_out: Arc<AtomicBool>,
@@ -521,25 +529,135 @@ impl ParseBatchContext {
             return Ok(None);
         }
 
-        let parser = self.parser_registry.parser_for_path(path)?;
-
-        let _defines: HashMap<String, Option<String>> = self
-            .compile_cmd_index
-            .get(path)
-            .map(|cmd| cmd.defines())
-            .unwrap_or_default();
-
-        let parsed = parser.parse(&source, path)?;
-
-        let language = cortex_core::Language::from_path(path)
+        // Content sniff so C++ `.h` headers use the C++ grammar.
+        let language = cortex_core::Language::from_path_with_source(path, &source)
+            .or_else(|| cortex_core::Language::from_path(path))
             .ok_or_else(|| CortexError::UnsupportedLanguage(path.display().to_string()))?;
+
+        // Optional light ifdef strip for C/C++ when compile_commands defines exist.
+        let source_for_parse = if matches!(language, Language::C | Language::Cpp) {
+            if let Some(cmd) = lookup_compile_command(self.compile_cmd_index.as_ref(), path) {
+                let defs = cmd.defines();
+                if !defs.is_empty() {
+                    crate::c_preprocess::strip_inactive_ifdefs(&source, &defs)
+                } else {
+                    source.clone()
+                }
+            } else {
+                source.clone()
+            }
+        } else {
+            source.clone()
+        };
+
+        let parser = self
+            .parser_registry
+            .parser_for_path_with_source(path, Some(&source_for_parse))?;
+
+        let parsed = parser.parse(&source_for_parse, path)?;
+        if parsed.has_error {
+            self.parse_error_files.fetch_add(1, Ordering::Relaxed);
+            self.parse_error_nodes
+                .fetch_add(parsed.error_node_count as usize, Ordering::Relaxed);
+        }
+
+        let mut nodes = parsed.nodes;
+        let edges = parsed.edges;
+        // Stamp compile_commands metadata onto the File node (no full preprocess).
+        if let Some(cmd) = lookup_compile_command(self.compile_cmd_index.as_ref(), path) {
+            stamp_file_compile_props(&mut nodes, path, cmd, parsed.has_error);
+        } else if parsed.has_error {
+            stamp_file_error_flag(&mut nodes, path, true);
+        }
+
         Ok(Some(IndexedFile {
             path: path.display().to_string(),
             language,
             content_hash: hash,
-            nodes: parsed.nodes,
-            edges: parsed.edges,
+            nodes,
+            edges,
         }))
+    }
+}
+
+fn lookup_compile_command<'a>(
+    index: &'a HashMap<PathBuf, crate::build_detector::CompileCommand>,
+    path: &Path,
+) -> Option<&'a crate::build_detector::CompileCommand> {
+    let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if let Some(cmd) = index.get(&canon).or_else(|| index.get(path)) {
+        return Some(cmd);
+    }
+    // Fallback: match by resolved path equality (keys may be non-canonical).
+    index.values().find(|cmd| {
+        let resolved = cmd.resolved_file_path();
+        let rcanon = resolved.canonicalize().unwrap_or(resolved);
+        rcanon == canon || cmd.file == path
+    })
+}
+
+fn stamp_file_compile_props(
+    nodes: &mut [CodeNode],
+    path: &Path,
+    cmd: &crate::build_detector::CompileCommand,
+    has_error: bool,
+) {
+    let path_str = path.display().to_string();
+    let defines = cmd.defines();
+    let includes = cmd.resolved_include_paths();
+    let def_str = defines
+        .iter()
+        .map(|(k, v)| match v {
+            Some(val) => format!("{k}={val}"),
+            None => k.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let inc_str = includes
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(":");
+    for node in nodes.iter_mut() {
+        if node.kind == EntityKind::File
+            && node
+                .path
+                .as_deref()
+                .map(|p| p == path_str || p.ends_with(&path_str))
+                .unwrap_or(false)
+        {
+            if !def_str.is_empty() {
+                node.properties
+                    .insert("compile_defines".into(), def_str.clone());
+            }
+            if !inc_str.is_empty() {
+                node.properties
+                    .insert("compile_include_paths".into(), inc_str.clone());
+            }
+            if has_error {
+                node.properties
+                    .insert("parse_has_error".into(), "true".into());
+            }
+        }
+    }
+}
+
+fn stamp_file_error_flag(nodes: &mut [CodeNode], path: &Path, has_error: bool) {
+    if !has_error {
+        return;
+    }
+    let path_str = path.display().to_string();
+    for node in nodes.iter_mut() {
+        if node.kind == EntityKind::File
+            && node
+                .path
+                .as_deref()
+                .map(|p| p == path_str || p.ends_with(&path_str))
+                .unwrap_or(false)
+        {
+            node.properties
+                .insert("parse_has_error".into(), "true".into());
+        }
     }
 }
 
@@ -822,6 +940,8 @@ impl Indexer {
                     build_systems: vec![],
                     compile_commands_loaded: 0,
                     include_paths_count: 0,
+                    parse_error_files: 0,
+                    parse_error_nodes: 0,
                     duration_secs: start.elapsed().as_secs_f64(),
                     timed_out: false,
                     branch: Some(br.clone()),
@@ -930,10 +1050,20 @@ impl Indexer {
             files
         };
 
-        if change_plan.mode == IndexRunMode::Incremental
+        // Only infer deletions when discovery is a complete repo scan. Partial
+        // sets (explicit changed_files, include_files, max_files truncation)
+        // would otherwise treat every other cached path as deleted and wipe the graph.
+        // Complete Full / force scans also infer: force rewrites existing files but
+        // does not remove graph/cache entries for paths gone from the tree.
+        let discovery_is_complete_repo_scan = change_plan.changed_files.is_empty()
+            && config.include_files.is_empty()
+            && !change_plan.truncated;
+        let should_infer_deletions = discovery_is_complete_repo_scan
             && change_plan.deleted_files.is_empty()
-            && !force
-        {
+            && (change_plan.mode == IndexRunMode::Incremental
+                || change_plan.mode == IndexRunMode::Full
+                || force);
+        if should_infer_deletions {
             let discovered: HashSet<String> =
                 files.iter().map(|p| p.display().to_string()).collect();
             match detect_hash_cache_deletions(
@@ -946,7 +1076,7 @@ impl Indexer {
                     info!(
                         target: "cortex_indexer::metrics",
                         deleted_from_cache = cache_deletions.len(),
-                        "hash-cache incremental: detected files removed since last index"
+                        "hash-cache: detected files removed since last index"
                     );
                     change_plan.deleted_files = cache_deletions;
                 }
@@ -959,15 +1089,19 @@ impl Indexer {
             }
         }
 
-        // Build compile command index for C/C++ files (owned for parse worker threads).
+        // Build compile command index for C/C++ files (canonical + resolved keys).
         let compile_cmd_index: Arc<HashMap<PathBuf, crate::build_detector::CompileCommand>> =
-            Arc::new(
-                project_config
-                    .compile_commands
-                    .iter()
-                    .map(|cmd| (cmd.file.clone(), cmd.clone()))
-                    .collect(),
-            );
+            Arc::new({
+                let mut map = HashMap::new();
+                for cmd in &project_config.compile_commands {
+                    let resolved = cmd.resolved_file_path();
+                    let canon = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
+                    map.insert(canon, cmd.clone());
+                    map.insert(resolved, cmd.clone());
+                    map.insert(cmd.file.clone(), cmd.clone());
+                }
+                map
+            });
 
         // Small repos: inline node writes beat spill + deferred replay (PERF-102).
         // Inline force+branch must delete the previous branch graph *before* parse — post-parse
@@ -1064,6 +1198,8 @@ impl Indexer {
         }
 
         let metadata_hits = Arc::new(AtomicUsize::new(0));
+        let parse_error_files = Arc::new(AtomicUsize::new(0));
+        let parse_error_nodes = Arc::new(AtomicUsize::new(0));
         let parse_ctx = Arc::new(ParseBatchContext {
             cache: self.cache.clone(),
             parser_registry: self.parser_registry.clone(),
@@ -1074,6 +1210,8 @@ impl Indexer {
             repository_path: repository_path.clone(),
             parse_rayon_pool: self.parse_rayon_pool.clone(),
             metadata_hits: Arc::clone(&metadata_hits),
+            parse_error_files: Arc::clone(&parse_error_files),
+            parse_error_nodes: Arc::clone(&parse_error_nodes),
             index_start: start,
             timeout: timeout_duration,
             timed_out: Arc::clone(&timed_out),
@@ -1226,46 +1364,47 @@ impl Indexer {
 
         let mut phase_incremental_cleanup_secs = 0.0;
 
-        if !timed_out && change_plan.mode == IndexRunMode::Incremental {
+        // Apply explicit or inferred deletions on any complete-scan path (Incremental,
+        // Full, or force). Partial plans only reach here with explicit deleted_files.
+        if !timed_out && !change_plan.deleted_files.is_empty() {
             let t_ic = Instant::now();
             let del_paths: Vec<String> = change_plan
                 .deleted_files
                 .iter()
                 .map(|p| p.display().to_string())
                 .collect();
-            if !del_paths.is_empty() {
-                deleted_files += self
-                    .client
-                    .delete_file_nodes_batch(&repository_path, branch.as_deref(), &del_paths)
+            deleted_files += self
+                .client
+                .delete_file_nodes_batch(&repository_path, branch.as_deref(), &del_paths)
+                .await?;
+            for path_text in &del_paths {
+                upsert_file_tombstone(
+                    &self.client,
+                    &repository_path,
+                    branch.as_deref(),
+                    path_text,
+                    commit_hash.as_deref(),
+                    "deleted",
+                )
+                .await?;
+                tombstoned_files += 1;
+            }
+            if let Some(hook) = &config.deleted_paths_hook {
+                let evicted = hook
+                    .on_deleted_paths(&repository_path, branch.as_deref(), &del_paths)
                     .await?;
-                for path_text in &del_paths {
-                    upsert_file_tombstone(
-                        &self.client,
-                        &repository_path,
-                        branch.as_deref(),
-                        path_text,
-                        commit_hash.as_deref(),
-                        "deleted",
-                    )
-                    .await?;
-                    tombstoned_files += 1;
-                }
-                if let Some(hook) = &config.deleted_paths_hook {
-                    let evicted = hook
-                        .on_deleted_paths(&repository_path, branch.as_deref(), &del_paths)
-                        .await?;
-                    if evicted > 0 {
-                        info!(
-                            target: "cortex_indexer::metrics",
-                            evicted_vector_chunks = evicted,
-                            deleted_paths = del_paths.len(),
-                            "evicted vector chunks for deleted paths"
-                        );
-                    }
+                if evicted > 0 {
+                    info!(
+                        target: "cortex_indexer::metrics",
+                        evicted_vector_chunks = evicted,
+                        deleted_paths = del_paths.len(),
+                        "evicted vector chunks for deleted paths"
+                    );
                 }
             }
             phase_incremental_cleanup_secs = t_ic.elapsed().as_secs_f64();
-        } else if defer_node_writes
+        }
+        if defer_node_writes
             && !timed_out
             && !branch_deleted_before_parse
             && let Some(br) = branch.as_deref()
@@ -1322,68 +1461,117 @@ impl Indexer {
 
         rss_log("after_nodes");
 
-        if let Some(acc) = reach_acc.as_ref() {
-            let reach_index = crate::reach::compute_reach_index(
-                acc,
-                config.index_reach_depth,
-                config.index_reach_max_ids,
-            );
-            crate::reach::write_reach_to_graph(&self.client, &reach_index, write_chunk).await?;
-            info!(
-                target: "cortex_indexer::metrics",
-                phase = "reach_index",
-                symbols = reach_index.entries.len(),
-                depth = config.index_reach_depth,
-                "reach index written"
-            );
-        }
+        let mut call_targets_upserted = 0usize;
+        let mut phase_call_targets_secs = 0.0;
+        let mut edges_written = 0u64;
+        let mut edge_flush_bolt_executions = 0u64;
+        let mut phase_edge_flush_secs = 0.0;
+        let mut edge_spill_read_secs = 0.0;
+        let mut edge_spill_bolt_secs = 0.0;
+        let mut edge_spill_bolt_by_rel_type: Vec<EdgeSpillRelTypeTiming> = Vec::new();
+        let mut resolved_calls = 0usize;
+        let mut phase_resolve_call_targets_secs = 0.0;
+        let mut phase_resolve_type_references_secs = 0.0;
+        let mut phase_resolve_field_accesses_secs = 0.0;
 
-        if let Some(acc) = clone_acc.as_ref() {
-            let pairs = crate::clones::compute_clone_pairs(acc);
-            let replace_clones =
-                force || change_plan.mode != crate::incremental::IndexRunMode::Incremental;
-            crate::clones::write_clone_edges_to_graph(
-                &self.client,
-                &repository_path,
-                &pairs,
-                write_chunk,
-                replace_clones,
-            )
-            .await?;
-            info!(
-                target: "cortex_indexer::metrics",
-                phase = "clone_index",
-                pairs = pairs.len(),
-                bodies = acc.bodies().len(),
-                "clone edges written"
+        // Timed-out runs already wrote a partial node set; do not materialize
+        // incomplete reach/clones/edges or promote resolution against that subset.
+        if timed_out {
+            warn!(
+                "Indexing timed out — skipping reach/clones/edge materialization and call resolve for {}",
+                repository_path
             );
-        }
-
-        let call_targets = edge_spill.take_call_target_pairs();
-        let call_targets_upserted = call_targets.len();
-        let ct_phase = Instant::now();
-        self.client.bulk_upsert_call_targets(&call_targets).await?;
-        let phase_call_targets_secs = ct_phase.elapsed().as_secs_f64();
-        info!(
-            target: "cortex_indexer::metrics",
-            phase = "call_targets",
-            count = call_targets.len(),
-            elapsed_ms = ct_phase.elapsed().as_millis() as u64,
-            "index phase"
-        );
-
-        let edge_flush_t0 = Instant::now();
-        let profile_edges = index_profile_enabled();
-        let mut edge_bolt_profile = if profile_edges {
-            Some(cortex_graph::EdgeWriteProfile::default())
         } else {
-            None
-        };
-        let (edges_written, edge_flush_bolt_executions, edge_flush_detail) = edge_spill
-            .stream_to_writer(&self.writer, write_chunk, edge_bolt_profile.as_mut())
-            .await?;
-        let phase_edge_flush_secs = edge_flush_t0.elapsed().as_secs_f64();
-        let (edge_spill_read_secs, edge_spill_bolt_secs, edge_spill_bolt_by_rel_type) =
+            if let Some(acc) = reach_acc.as_ref() {
+                let reach_index = crate::reach::compute_reach_index(
+                    acc,
+                    config.index_reach_depth,
+                    config.index_reach_max_ids,
+                );
+                crate::reach::write_reach_to_graph(&self.client, &reach_index, write_chunk)
+                    .await?;
+                info!(
+                    target: "cortex_indexer::metrics",
+                    phase = "reach_index",
+                    symbols = reach_index.entries.len(),
+                    depth = config.index_reach_depth,
+                    "reach index written"
+                );
+            }
+
+            if let Some(acc) = clone_acc.as_ref() {
+                let pairs = crate::clones::compute_clone_pairs(acc);
+                // Always replace SIMILAR_TO when clone detection runs (including incremental).
+                crate::clones::write_clone_edges_to_graph(
+                    &self.client,
+                    &repository_path,
+                    &pairs,
+                    write_chunk,
+                    true,
+                )
+                .await?;
+                info!(
+                    target: "cortex_indexer::metrics",
+                    phase = "clone_index",
+                    pairs = pairs.len(),
+                    bodies = acc.bodies().len(),
+                    "clone edges written"
+                );
+            }
+
+            // Module placeholders for IMPORTS edges: edge UNWIND MATCHes both endpoints, so
+            // missing Module nodes silently drop every import relationship.
+            let module_targets = edge_spill.take_module_target_pairs();
+            if !module_targets.is_empty() {
+                let mut module_nodes = Vec::with_capacity(module_targets.len());
+                for (id, name) in &module_targets {
+                    module_nodes.push(CodeNode {
+                        id: id.clone(),
+                        kind: EntityKind::Module,
+                        name: name.clone(),
+                        path: None,
+                        line_number: None,
+                        lang: None,
+                        source: None,
+                        docstring: None,
+                        properties: HashMap::new(),
+                    });
+                }
+                self.writer.write_nodes(&module_nodes).await?;
+                info!(
+                    target: "cortex_indexer::metrics",
+                    phase = "module_targets",
+                    count = module_targets.len(),
+                    "upserted Module placeholders for IMPORTS edges"
+                );
+            }
+
+            let call_targets = edge_spill.take_call_target_pairs();
+            call_targets_upserted = call_targets.len();
+            let ct_phase = Instant::now();
+            self.client.bulk_upsert_call_targets(&call_targets).await?;
+            phase_call_targets_secs = ct_phase.elapsed().as_secs_f64();
+            info!(
+                target: "cortex_indexer::metrics",
+                phase = "call_targets",
+                count = call_targets.len(),
+                elapsed_ms = ct_phase.elapsed().as_millis() as u64,
+                "index phase"
+            );
+
+            let edge_flush_t0 = Instant::now();
+            let profile_edges = index_profile_enabled();
+            let mut edge_bolt_profile = if profile_edges {
+                Some(cortex_graph::EdgeWriteProfile::default())
+            } else {
+                None
+            };
+            let (written, bolt_execs, edge_flush_detail) = edge_spill
+                .stream_to_writer(&self.writer, write_chunk, edge_bolt_profile.as_mut())
+                .await?;
+            edges_written = written;
+            edge_flush_bolt_executions = bolt_execs;
+            phase_edge_flush_secs = edge_flush_t0.elapsed().as_secs_f64();
             if let Some(detail) = edge_flush_detail {
                 let mut by_rel = edge_bolt_profile
                     .map(|p| {
@@ -1407,68 +1595,111 @@ impl Indexer {
                 if by_rel.is_empty() {
                     by_rel = Vec::new();
                 }
-                (detail.read_secs, detail.bolt_secs, by_rel)
-            } else {
-                (0.0, 0.0, Vec::new())
-            };
-        debug!(
-            target: "cortex_indexer::metrics",
-            phase = "write_edges",
-            edges = edges_written,
-            bolt_executions = edge_flush_bolt_executions,
-            "edge spill flush complete"
-        );
-        rss_log("after_edges");
+                edge_spill_read_secs = detail.read_secs;
+                edge_spill_bolt_secs = detail.bolt_secs;
+                edge_spill_bolt_by_rel_type = by_rel;
+            }
+            debug!(
+                target: "cortex_indexer::metrics",
+                phase = "write_edges",
+                edges = edges_written,
+                bolt_executions = edge_flush_bolt_executions,
+                "edge spill flush complete"
+            );
+            rss_log("after_edges");
 
-        let touched_ct: Vec<String> = call_targets.iter().map(|(id, _)| id.clone()).collect();
-        let r1 = Instant::now();
-        let resolved_calls = self
-            .client
-            .resolve_call_targets(&repository_path, branch.as_deref(), &touched_ct)
-            .await
-            .unwrap_or(0);
-        let phase_resolve_call_targets_secs = r1.elapsed().as_secs_f64();
-        info!(
-            target: "cortex_indexer::metrics",
-            phase = "resolve_call_targets",
-            elapsed_ms = r1.elapsed().as_millis() as u64,
-            "index phase"
-        );
-        let type_resolve = async {
-            let t = Instant::now();
-            let n = self
+            let touched_ct: Vec<String> = call_targets.iter().map(|(id, _)| id.clone()).collect();
+            let r1 = Instant::now();
+            resolved_calls = match self
                 .client
-                .resolve_type_references(&repository_path, branch.as_deref())
+                .resolve_call_targets(&repository_path, branch.as_deref(), &touched_ct)
                 .await
-                .unwrap_or(0);
-            (t.elapsed(), n)
-        };
-        let field_resolve = async {
-            let t = Instant::now();
-            let n = self
-                .client
-                .resolve_field_accesses(&repository_path, branch.as_deref())
-                .await
-                .unwrap_or(0);
-            (t.elapsed(), n)
-        };
-        let ((type_elapsed, _resolved_type_refs), (field_elapsed, _resolved_field_accesses)) =
-            tokio::join!(type_resolve, field_resolve);
-        let phase_resolve_type_references_secs = type_elapsed.as_secs_f64();
-        let phase_resolve_field_accesses_secs = field_elapsed.as_secs_f64();
-        info!(
-            target: "cortex_indexer::metrics",
-            phase = "resolve_type_references",
-            elapsed_ms = type_elapsed.as_millis() as u64,
-            "index phase"
-        );
-        info!(
-            target: "cortex_indexer::metrics",
-            phase = "resolve_field_accesses",
-            elapsed_ms = field_elapsed.as_millis() as u64,
-            "index phase"
-        );
-        rss_log("after_resolve");
+            {
+                Ok(result) => {
+                    if result.ambiguous > 0 || result.unresolved > 0 {
+                        tracing::warn!(
+                            target: "cortex_indexer::metrics",
+                            resolved = result.resolved,
+                            ambiguous = result.ambiguous,
+                            unresolved = result.unresolved,
+                            "resolve_call_targets left some CallTargets unmerged"
+                        );
+                    }
+                    result.resolved
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        target: "cortex_indexer::metrics",
+                        error = %e,
+                        "resolve_call_targets failed; continuing with resolved_calls=0"
+                    );
+                    0
+                }
+            };
+            phase_resolve_call_targets_secs = r1.elapsed().as_secs_f64();
+            info!(
+                target: "cortex_indexer::metrics",
+                phase = "resolve_call_targets",
+                elapsed_ms = r1.elapsed().as_millis() as u64,
+                resolved_calls,
+                "index phase"
+            );
+            let type_resolve = async {
+                let t = Instant::now();
+                let n = match self
+                    .client
+                    .resolve_type_references(&repository_path, branch.as_deref())
+                    .await
+                {
+                    Ok(n) => n,
+                    Err(e) => {
+                        tracing::warn!(
+                            target: "cortex_indexer::metrics",
+                            error = %e,
+                            "resolve_type_references failed"
+                        );
+                        0
+                    }
+                };
+                (t.elapsed(), n)
+            };
+            let field_resolve = async {
+                let t = Instant::now();
+                let n = match self
+                    .client
+                    .resolve_field_accesses(&repository_path, branch.as_deref())
+                    .await
+                {
+                    Ok(n) => n,
+                    Err(e) => {
+                        tracing::warn!(
+                            target: "cortex_indexer::metrics",
+                            error = %e,
+                            "resolve_field_accesses failed"
+                        );
+                        0
+                    }
+                };
+                (t.elapsed(), n)
+            };
+            let ((type_elapsed, _resolved_type_refs), (field_elapsed, _resolved_field_accesses)) =
+                tokio::join!(type_resolve, field_resolve);
+            phase_resolve_type_references_secs = type_elapsed.as_secs_f64();
+            phase_resolve_field_accesses_secs = field_elapsed.as_secs_f64();
+            info!(
+                target: "cortex_indexer::metrics",
+                phase = "resolve_type_references",
+                elapsed_ms = type_elapsed.as_millis() as u64,
+                "index phase"
+            );
+            info!(
+                target: "cortex_indexer::metrics",
+                phase = "resolve_field_accesses",
+                elapsed_ms = field_elapsed.as_millis() as u64,
+                "index phase"
+            );
+            rss_log("after_resolve");
+        }
 
         let build_systems: Vec<String> = project_config
             .build_systems
@@ -1490,8 +1721,17 @@ impl Indexer {
                     symbol_count,
                     start.elapsed().as_millis() as u64,
                 );
-                record.file_hash_watermark = Some(file_hash_watermark_for_run(
+                // Watermark must cover the full branch cache, not only files reparsed
+                // this run — otherwise incremental promotions under-report scope.
+                let watermark_pairs = merge_branch_cache_path_hashes(
+                    self.cache.as_ref(),
+                    &repository_path,
+                    &branch,
                     &cache_pairs,
+                    &change_plan.deleted_files,
+                )?;
+                record.file_hash_watermark = Some(file_hash_watermark_for_run(
+                    &watermark_pairs,
                     &change_plan.deleted_files,
                 ));
                 record.worktree_hash = Some(worktree_hash_from_plan(&change_plan, ch));
@@ -1553,6 +1793,8 @@ impl Indexer {
             build_systems,
             compile_commands_loaded: project_config.compile_commands.len(),
             include_paths_count: project_config.include_paths.len(),
+            parse_error_files: parse_error_files.load(Ordering::Relaxed),
+            parse_error_nodes: parse_error_nodes.load(Ordering::Relaxed),
             duration_secs,
             timed_out,
             branch,
@@ -1681,6 +1923,47 @@ fn detect_hash_cache_deletions(
         deleted.push(PathBuf::from(path_str));
     }
     Ok(deleted)
+}
+
+/// Build complete path→hash pairs for BranchIndex watermark: all non-deleted sled
+/// entries for the branch, overlaid with hashes from this run, minus deleted paths.
+fn merge_branch_cache_path_hashes(
+    cache: &sled::Db,
+    repository_path: &str,
+    branch: &Option<String>,
+    run_pairs: &[(String, String)],
+    deleted: &[PathBuf],
+) -> Result<Vec<(String, String)>> {
+    use crate::incremental::FileIndexStatus;
+    use std::collections::HashMap;
+
+    let prefix = hash_cache_key_prefix(repository_path, branch);
+    let mut map: HashMap<String, String> = HashMap::new();
+    for item in cache.scan_prefix(prefix.as_bytes()) {
+        let (key, value) = item.map_err(|e| CortexError::Io(e.to_string()))?;
+        let key_str = String::from_utf8_lossy(&key);
+        let Some(path_str) = key_str.strip_prefix(&prefix) else {
+            continue;
+        };
+        if let Ok(state) = serde_json::from_slice::<crate::incremental::FileIndexState>(&value) {
+            if state.status == FileIndexStatus::Deleted {
+                continue;
+            }
+            if !state.content_hash.is_empty() {
+                map.insert(path_str.to_string(), state.content_hash);
+            }
+        } else if let Ok(hash) = serde_json::from_slice::<String>(&value) {
+            // Legacy raw-hash sled entries.
+            map.insert(path_str.to_string(), hash);
+        }
+    }
+    for (path, hash) in run_pairs {
+        map.insert(path.clone(), hash.clone());
+    }
+    for path in deleted {
+        map.remove(&path.display().to_string());
+    }
+    Ok(map.into_iter().collect())
 }
 
 async fn clear_branch_file_tombstones(
@@ -2588,6 +2871,157 @@ mod tests {
 
         let deleted = detect_hash_cache_deletions(&cache, repo, &branch, &HashSet::new()).unwrap();
         assert!(deleted.is_empty());
+    }
+
+    /// Mirrors the deletion-inference gate in `index_path_with_config_and_plan`.
+    fn would_infer_deletions(
+        plan: &IndexChangePlan,
+        include_files_empty: bool,
+        force: bool,
+    ) -> bool {
+        let discovery_is_complete = plan.changed_files.is_empty()
+            && include_files_empty
+            && !plan.truncated;
+        discovery_is_complete
+            && plan.deleted_files.is_empty()
+            && (plan.mode == IndexRunMode::Incremental
+                || plan.mode == IndexRunMode::Full
+                || force)
+    }
+
+    #[test]
+    fn partial_discovery_must_not_infer_deletions() {
+        // Gate used in index_path_with_config_and_plan: partial change plans must
+        // not treat non-discovered cache keys as deleted.
+        let partial = IndexChangePlan {
+            mode: IndexRunMode::Incremental,
+            changed_files: vec![PathBuf::from("/repo/src/one.rs")],
+            deleted_files: Vec::new(),
+            truncated: false,
+            ..Default::default()
+        };
+        assert!(!would_infer_deletions(&partial, true, false));
+        assert!(!would_infer_deletions(&partial, true, true));
+
+        let include_scoped = IndexChangePlan {
+            mode: IndexRunMode::Incremental,
+            changed_files: Vec::new(),
+            deleted_files: Vec::new(),
+            truncated: false,
+            ..Default::default()
+        };
+        assert!(!would_infer_deletions(&include_scoped, false, false));
+
+        let truncated = IndexChangePlan {
+            mode: IndexRunMode::Incremental,
+            changed_files: Vec::new(),
+            deleted_files: Vec::new(),
+            truncated: true,
+            ..Default::default()
+        };
+        assert!(!would_infer_deletions(&truncated, true, true));
+
+        let full_scan = IndexChangePlan {
+            mode: IndexRunMode::Incremental,
+            changed_files: Vec::new(),
+            deleted_files: Vec::new(),
+            truncated: false,
+            ..Default::default()
+        };
+        assert!(would_infer_deletions(&full_scan, true, false));
+    }
+
+    #[test]
+    fn full_or_force_complete_discovery_must_infer_deletions() {
+        let full = IndexChangePlan {
+            mode: IndexRunMode::Full,
+            changed_files: Vec::new(),
+            deleted_files: Vec::new(),
+            truncated: false,
+            ..Default::default()
+        };
+        assert!(would_infer_deletions(&full, true, false));
+        assert!(would_infer_deletions(&full, true, true));
+
+        let incremental_force = IndexChangePlan {
+            mode: IndexRunMode::Incremental,
+            changed_files: Vec::new(),
+            deleted_files: Vec::new(),
+            truncated: false,
+            ..Default::default()
+        };
+        assert!(would_infer_deletions(&incremental_force, true, true));
+
+        // Partial discovery must still refuse inference even under force.
+        let partial_force = IndexChangePlan {
+            mode: IndexRunMode::Full,
+            changed_files: vec![PathBuf::from("/repo/src/one.rs")],
+            deleted_files: Vec::new(),
+            truncated: false,
+            ..Default::default()
+        };
+        assert!(!would_infer_deletions(&partial_force, true, true));
+    }
+
+    #[test]
+    fn merge_branch_cache_path_hashes_includes_untouched_entries() {
+        let cache = sled::Config::new().temporary(true).open().unwrap();
+        let repo = "/repo";
+        let branch = Some("main".to_string());
+        let keep = PathBuf::from("/repo/src/keep.rs");
+        let changed = PathBuf::from("/repo/src/changed.rs");
+        let removed = PathBuf::from("/repo/src/removed.rs");
+
+        let keep_state = crate::incremental::FileIndexState::from_content(
+            &keep,
+            "fn keep() {}",
+            repo,
+            Some("main"),
+            "rev1",
+        );
+        let changed_old = crate::incremental::FileIndexState::from_content(
+            &changed,
+            "fn old() {}",
+            repo,
+            Some("main"),
+            "rev1",
+        );
+        let removed_state = crate::incremental::FileIndexState::from_content(
+            &removed,
+            "fn gone() {}",
+            repo,
+            Some("main"),
+            "rev1",
+        );
+        for (path, state) in [
+            (&keep, &keep_state),
+            (&changed, &changed_old),
+            (&removed, &removed_state),
+        ] {
+            cache
+                .insert(
+                    cache_key_for_path(path, repo, &branch).as_bytes(),
+                    serde_json::to_vec(state).unwrap(),
+                )
+                .unwrap();
+        }
+
+        let run_pairs = vec![(changed.display().to_string(), "new-hash".to_string())];
+        let merged = merge_branch_cache_path_hashes(
+            &cache,
+            repo,
+            &branch,
+            &run_pairs,
+            &[removed.clone()],
+        )
+        .unwrap();
+        let map: HashMap<_, _> = merged.into_iter().collect();
+        assert_eq!(map.get(&keep.display().to_string()), Some(&keep_state.content_hash));
+        assert_eq!(
+            map.get(&changed.display().to_string()),
+            Some(&"new-hash".to_string())
+        );
+        assert!(!map.contains_key(&removed.display().to_string()));
     }
 
     #[test]

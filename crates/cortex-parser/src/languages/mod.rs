@@ -1,4 +1,5 @@
 pub mod common;
+pub mod query_cache;
 
 #[cfg(feature = "lang-c")]
 pub mod c;

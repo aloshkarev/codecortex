@@ -2,10 +2,12 @@ use super::common::{
     CallCaptures, DefCaptures, ImportCaptures, ParamCaptures, augment_placeholder_edges, entity_id,
     extract_all, file_id, push_unique_edge,
 };
+use super::query_cache::once_query;
 use crate::parser_impl::ParseResult;
 use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 use tree_sitter::{Query, QueryCursor, StreamingIterator};
 
 const DEF_QUERY: &str = r#"
@@ -13,7 +15,7 @@ const DEF_QUERY: &str = r#"
   name: (identifier) @name) @entity
 
 (method_declaration
-  name: (field_identifier) @name) @entity
+  name: (field_identifier) @name) @method_entity
 
 (type_declaration
   (type_spec
@@ -24,6 +26,20 @@ const DEF_QUERY: &str = r#"
   (type_spec
     name: (type_identifier) @name
     type: (interface_type))) @interface_entity
+
+(const_spec
+  name: (identifier) @name) @const_entity
+
+(var_spec
+  name: (identifier) @name) @var_entity
+
+(type_declaration
+  (type_spec
+    name: (type_identifier) @name
+    type: (type_identifier))) @typealias_entity
+
+(package_clause
+  (package_identifier) @name) @package_entity
 "#;
 
 const CALL_QUERY: &str = r#"
@@ -38,9 +54,13 @@ const CALL_QUERY: &str = r#"
 const IMPORT_QUERY: &str = r#"
 (import_spec
   path: (interpreted_string_literal) @module)
+
+(import_spec
+  path: (raw_string_literal) @module)
 "#;
 
 const PARAM_QUERY: &str = r#"
+; named params (including multi-name: a, b int — each identifier captured)
 (parameter_declaration
   name: (identifier) @param)
 "#;
@@ -64,17 +84,27 @@ const FIELD_ACCESS_QUERY: &str = r#"
 
 pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResult {
     let lang: tree_sitter::Language = tree_sitter_go::LANGUAGE.into();
-
-    let def_q = Query::new(&lang, DEF_QUERY).expect("go def query");
-    let call_q = Query::new(&lang, CALL_QUERY).expect("go call query");
-    let import_q = Query::new(&lang, IMPORT_QUERY).expect("go import query");
-    let param_q = Query::new(&lang, PARAM_QUERY).expect("go param query");
+    static DEF: OnceLock<Query> = OnceLock::new();
+    static CALL: OnceLock<Query> = OnceLock::new();
+    static IMPORT: OnceLock<Query> = OnceLock::new();
+    static PARAM: OnceLock<Query> = OnceLock::new();
+    let def_q = once_query(&DEF, &lang, DEF_QUERY, "go def");
+    let call_q = once_query(&CALL, &lang, CALL_QUERY, "go call");
+    let import_q = once_query(&IMPORT, &lang, IMPORT_QUERY, "go import");
+    let param_q = once_query(&PARAM, &lang, PARAM_QUERY, "go param");
 
     let def_sets = vec![
         DefCaptures {
             entity: def_q.capture_index_for_name("entity").unwrap_or(0),
             name: def_q.capture_index_for_name("name").unwrap_or(1),
             kind: EntityKind::Function,
+        },
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("method_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::Method,
         },
         DefCaptures {
             entity: def_q
@@ -90,6 +120,34 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
             name: def_q.capture_index_for_name("name").unwrap_or(1),
             kind: EntityKind::Interface,
         },
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("const_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::Constant,
+        },
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("var_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::Variable,
+        },
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("typealias_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::TypeAlias,
+        },
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("package_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::Module,
+        },
     ];
 
     let mut result = extract_all(
@@ -97,20 +155,20 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
         path,
         Language::Go,
         tree,
-        &def_q,
+        def_q,
         &def_sets,
-        &call_q,
+        call_q,
         &CallCaptures {
             call: call_q.capture_index_for_name("call").unwrap_or(0),
         },
-        &import_q,
+        import_q,
         &ImportCaptures {
             module: import_q.capture_index_for_name("module").unwrap_or(0),
             method_filter: None,
         },
         None,
         None,
-        Some(&param_q),
+        Some(param_q),
         Some(&ParamCaptures {
             param: param_q.capture_index_for_name("param").unwrap_or(0),
         }),
@@ -138,6 +196,8 @@ mod tests {
     #[test]
     fn test_parse_navigation_edges() {
         let source = r#"
+package models
+
 type User struct {
     ID int
 }
@@ -145,6 +205,10 @@ type User struct {
 func (u User) GetID() int {
     return u.ID
 }
+
+const Max = 10
+var Counter int
+type Alias = User
 "#;
         let tree = parse_go(source);
         let path = Path::new("user.go");
@@ -157,6 +221,37 @@ func (u User) GetID() int {
                 .any(|e| e.kind == EdgeKind::TypeReference)
         );
         assert!(result.edges.iter().any(|e| e.kind == EdgeKind::FieldAccess));
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "GetID" && n.kind == EntityKind::Method)
+        );
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "models" && n.kind == EntityKind::Module)
+        );
+        assert!(result.nodes.iter().any(|n| n.name == "Max" && n.kind == EntityKind::Constant));
+    }
+
+    #[test]
+    fn multi_name_params_extracted() {
+        let source = r#"
+package p
+func sum(a, b int) int { return a + b }
+"#;
+        let tree = parse_go(source);
+        let result = extract(source, Path::new("sum.go"), &tree);
+        let params: Vec<_> = result
+            .nodes
+            .iter()
+            .filter(|n| n.kind == EntityKind::Parameter)
+            .map(|n| n.name.as_str())
+            .collect();
+        assert!(params.contains(&"a"), "missing a: {params:?}");
+        assert!(params.contains(&"b"), "missing b: {params:?}");
     }
 }
 
@@ -207,7 +302,7 @@ fn augment_navigation_edges(
             else {
                 continue;
             };
-            let from = entity_id(&EntityKind::Function, path, &method_name, method_line);
+            let from = entity_id(&EntityKind::Method, path, &method_name, method_line);
             push_unique_edge(
                 &mut result.edges,
                 CodeEdge {

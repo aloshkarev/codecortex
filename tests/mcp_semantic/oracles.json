@@ -102,14 +102,19 @@
     },
     {
       "tool": "recommend_tools",
-      "profile": ["pr", "nightly"],
+      "profile": [
+        "pr",
+        "nightly"
+      ],
       "tier": "none",
       "description_claim": "Smart routing surfaces complexity + M2M A2A contract for complex tasks",
       "args": {
         "task": "complex multi-role consensus review of high blast radius change"
       },
       "assertions": [
-        {"type": "not_error"}
+        {
+          "type": "not_error"
+        }
       ]
     },
     {
@@ -516,7 +521,9 @@
       "description_keywords": [
         "chain"
       ],
-      "allow_status": ["partial"]
+      "allow_status": [
+        "partial"
+      ]
     },
     {
       "tool": "search_logic_flow",
@@ -652,6 +659,42 @@
       ],
       "description_keywords": [
         "complexity"
+      ]
+    },
+    {
+      "tool": "analyze_architecture",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Architecture quality metrics Ca Ce MI circular dependencies hotspots",
+      "args": {
+        "include_paths": [
+          "${REPO}"
+        ],
+        "top_n": 10,
+        "budget_tokens": 4000,
+        "repo_path": "${REPO}"
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        },
+        {
+          "type": "min_length",
+          "path": "data/modules",
+          "min": 0
+        }
+      ],
+      "description_keywords": [
+        "architecture",
+        "metrics",
+        "complexity"
+      ],
+      "allow_status": [
+        "partial",
+        "success"
       ]
     },
     {
@@ -2077,6 +2120,131 @@
       "description_keywords": [
         "peek",
         "buffer"
+      ]
+    },
+    {
+      "tool": "analyze_code_smells",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "none",
+      "description_claim": "Detects code smells in source",
+      "args": {
+        "path": "${REPO}/crates/cortex-mcp/src/tools.rs",
+        "max_files": 5,
+        "limit": 20
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        },
+        {
+          "type": "exists",
+          "path": "data/smells"
+        }
+      ],
+      "description_keywords": [
+        "smell",
+        "refactor"
+      ]
+    },
+    {
+      "tool": "find_overrides",
+      "profile": [
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Finds overrides for a symbol",
+      "args": {
+        "target": "Analyzer",
+        "include_paths": [
+          "crates/cortex-analyzer"
+        ],
+        "limit": 20
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "override",
+        "hierarchy"
+      ]
+    },
+    {
+      "tool": "class_hierarchy",
+      "profile": [
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Shows class hierarchy",
+      "args": {
+        "target": "Analyzer",
+        "include_paths": [
+          "crates/cortex-analyzer"
+        ],
+        "limit": 20
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "hierarchy",
+        "class"
+      ]
+    },
+    {
+      "tool": "module_dependencies",
+      "profile": [
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Lists module dependencies",
+      "args": {
+        "target": "cortex_mcp",
+        "include_paths": [
+          "crates/cortex-mcp"
+        ],
+        "limit": 50
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "module",
+        "depend"
+      ]
+    },
+    {
+      "tool": "find_call_chain",
+      "profile": [
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Finds call chains between symbols",
+      "args": {
+        "target": "tool_names",
+        "target2": "tool_metadata",
+        "include_paths": [
+          "crates/cortex-mcp"
+        ],
+        "depth": 4,
+        "limit": 20
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "call",
+        "chain"
       ]
     }
   ]

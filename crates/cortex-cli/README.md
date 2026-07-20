@@ -2,13 +2,13 @@
 
 `cortex-cli` is the main command-line interface for CodeCortex.
 
-It runs indexing, queries, analysis, project operations, vector workflows, and MCP server startup. Includes `cortex workspace bootstrap` (and `mcp config`) for profile-driven autoconfig (get_project_profile + shared recommended_activation from catalogs for .ai-sync + guidance + pack). Preflights and get_patch_context emphasized for quality.
+It runs indexing, queries, analysis, project operations, vector workflows, and MCP server startup. Includes `cortex workspace bootstrap|update|status` and `mcp config` for profile-driven autoconfig (editor detect + Cursor merge + Hermes `~/.hermes/config.yaml` mcp_servers + recommended_activation for .ai-sync + pack). Preflights and get_patch_context emphasized for quality.
 
 ## Command areas
 
 - repository: `index`, `list`, `delete`, `stats`
 - search/query: `find`, `query`, `skeleton`, `signature`, `goto`, `usages`, `info`
-- analyze: callers/callees/chain/hierarchy/deps/dead-code/complexity/overrides/smells/refactoring/branch-diff/review/similar/shared-deps/compare-api
+- analyze: callers, callees, chain, hierarchy, deps, dead-code, complexity, overrides, smells, refactoring, branch-diff, review, architecture (Martin metrics / MI; `--top-n 0 --budget-tokens 0` = whole project), similar, shared-deps, compare-api
 - vector: `vector-index`, `search`
 - project: `project ...`
 - mcp: `mcp start`, `mcp tools`
@@ -34,11 +34,17 @@ Restore full CLI:
 cargo build -p cortex-cli --features full
 ```
 
+## Agent contract
+
+See [`AGENTS.md`](./AGENTS.md) for scope rules, architecture budgets, live-test env gates, and A2A host contracts.
+
 ## Scope behavior
 
 - Inside a known project: defaults to single-project scope.
 - Outside known projects: `find`/`search` default to all-project scope.
 - Graph `repository_path` keys use `graph_repository_path_for_index` / `canonical_display_path` (aligned with indexer, daemon, and MCP) — not raw cwd strings or `"."`.
+- Single-project `find` and `analyze` apply `Analyzer::with_repository_scope` (property equality), not merely path CONTAINS of the root string.
+- Architecture analysis loads the project-root graph key; subdirectory paths become include filters.
 - Overrides:
   - `--all-projects` to force multi-project mode
   - `--project <path>` to force explicit single-project mode

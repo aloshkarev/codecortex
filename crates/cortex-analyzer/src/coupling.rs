@@ -6,6 +6,7 @@
 //! - **Dependency Graph**: Build and analyze dependency relationships
 
 use crate::context::ProjectAnalysisContext;
+use crate::symbol_resolve::normalize_repo_relative_file;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -193,8 +194,12 @@ impl CouplingAnalyzer {
             }
         }
 
-        // Do not invent field-access edges from callees — that made LCOM misleading.
-        // ArchitectureAnalyzer computes call-based cohesion separately.
+        // Real FIELD_ACCESS edges loaded into the symbol index (not invented from callees).
+        for (method, fields) in &context.symbols().field_accesses {
+            for field in fields {
+                analyzer.add_field_access(method, field);
+            }
+        }
 
         for type_def in &context.symbols().type_definitions {
             let module = extract_module_from_path(&type_def.file_path);
@@ -378,59 +383,98 @@ impl CouplingAnalyzer {
         unstable
     }
 
-    /// Find circular dependencies between modules
+    /// Find circular dependencies between modules.
+    ///
+    /// Uses Tarjan SCCs (O(V+E)). Previous path-enumeration DFS was exponential
+    /// on dense call-derived module graphs and hung on real monorepos.
+    ///
+    /// Each strongly connected component of size ≥ 2 (or a self-loop) is one cycle group.
     pub fn find_circular_dependencies(&self) -> Vec<Vec<String>> {
-        let mut cycles = Vec::new();
-        let all_modules: HashSet<String> = self.dependencies.keys().cloned().collect();
-
-        for start in &all_modules {
-            let mut visited = HashSet::new();
-            let mut path = Vec::new();
-            self.find_cycles_from(start, start, &mut visited, &mut path, &mut cycles);
+        let mut nodes: HashSet<String> = self.dependencies.keys().cloned().collect();
+        for deps in self.dependencies.values() {
+            nodes.extend(deps.iter().cloned());
         }
+        // Also include self-loop-only modules listed only as dependents.
+        nodes.extend(self.dependents.keys().cloned());
 
-        let mut unique_cycles: Vec<Vec<String>> = Vec::new();
-        for cycle in cycles {
-            let mut sorted = cycle.clone();
-            sorted.sort();
-            if !unique_cycles.iter().any(|c| {
-                let mut s = c.clone();
-                s.sort();
-                s == sorted
-            }) {
-                unique_cycles.push(cycle);
+        let mut index = 0usize;
+        let mut stack: Vec<String> = Vec::new();
+        let mut on_stack: HashSet<String> = HashSet::new();
+        let mut indices: HashMap<String, usize> = HashMap::new();
+        let mut lowlink: HashMap<String, usize> = HashMap::new();
+        let mut sccs: Vec<Vec<String>> = Vec::new();
+
+        fn strongconnect(
+            v: &str,
+            deps: &HashMap<String, HashSet<String>>,
+            index: &mut usize,
+            stack: &mut Vec<String>,
+            on_stack: &mut HashSet<String>,
+            indices: &mut HashMap<String, usize>,
+            lowlink: &mut HashMap<String, usize>,
+            sccs: &mut Vec<Vec<String>>,
+        ) {
+            indices.insert(v.to_string(), *index);
+            lowlink.insert(v.to_string(), *index);
+            *index += 1;
+            stack.push(v.to_string());
+            on_stack.insert(v.to_string());
+
+            if let Some(neighbors) = deps.get(v) {
+                for w in neighbors {
+                    if !indices.contains_key(w) {
+                        strongconnect(
+                            w, deps, index, stack, on_stack, indices, lowlink, sccs,
+                        );
+                        let lw = *lowlink.get(w).unwrap_or(&usize::MAX);
+                        let lv = *lowlink.get(v).unwrap_or(&usize::MAX);
+                        lowlink.insert(v.to_string(), lv.min(lw));
+                    } else if on_stack.contains(w) {
+                        let iw = *indices.get(w).unwrap_or(&usize::MAX);
+                        let lv = *lowlink.get(v).unwrap_or(&usize::MAX);
+                        lowlink.insert(v.to_string(), lv.min(iw));
+                    }
+                }
+            }
+
+            if lowlink.get(v) == indices.get(v) {
+                let mut comp = Vec::new();
+                loop {
+                    let w = stack.pop().expect("tarjan stack non-empty");
+                    on_stack.remove(&w);
+                    comp.push(w.clone());
+                    if w == v {
+                        break;
+                    }
+                }
+                let has_self_loop = deps
+                    .get(v)
+                    .is_some_and(|ns| ns.contains(v));
+                if comp.len() > 1 || has_self_loop {
+                    sccs.push(comp);
+                }
             }
         }
 
-        unique_cycles
-    }
-
-    fn find_cycles_from(
-        &self,
-        current: &str,
-        start: &str,
-        visited: &mut HashSet<String>,
-        path: &mut Vec<String>,
-        cycles: &mut Vec<Vec<String>>,
-    ) {
-        if visited.contains(current) {
-            if current == start && path.len() > 1 {
-                cycles.push(path.clone());
-            }
-            return;
-        }
-
-        visited.insert(current.to_string());
-        path.push(current.to_string());
-
-        if let Some(deps) = self.dependencies.get(current) {
-            for dep in deps {
-                self.find_cycles_from(dep, start, visited, path, cycles);
+        let mut ordered: Vec<String> = nodes.into_iter().collect();
+        ordered.sort();
+        for v in &ordered {
+            if !indices.contains_key(v) {
+                strongconnect(
+                    v,
+                    &self.dependencies,
+                    &mut index,
+                    &mut stack,
+                    &mut on_stack,
+                    &mut indices,
+                    &mut lowlink,
+                    &mut sccs,
+                );
             }
         }
 
-        path.pop();
-        visited.remove(current);
+        sccs.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a[0].cmp(&b[0])));
+        sccs
     }
 
     /// Calculate overall system coupling score
@@ -470,6 +514,19 @@ pub fn extract_module_from_path(path: &str) -> String {
     } else {
         "root".to_string()
     }
+}
+
+/// Normalize a graph file path to repository-relative form for module keys / filters.
+///
+/// Graph nodes often store absolute paths; architecture metrics need repo-relative
+/// module keys so path filters and reports stay stable.
+pub fn repo_relative_path(path: &str, repository_path: &str) -> String {
+    normalize_repo_relative_file(repository_path, path)
+}
+
+/// Module key from a (possibly absolute) graph path under `repository_path`.
+pub fn module_key_from_path(path: &str, repository_path: &str) -> String {
+    extract_module_from_path(&repo_relative_path(path, repository_path))
 }
 
 /// Trait / interface / abstract classifiers count toward abstractness A.
@@ -749,5 +806,40 @@ mod tests {
         assert!(is_abstract_kind("Protocol"));
         assert!(!is_abstract_kind("STRUCT"));
         assert!(!is_abstract_kind("CLASS"));
+        // PascalCase graph kinds
+        assert!(is_abstract_kind("Trait"));
+        assert!(!is_abstract_kind("Struct"));
+    }
+
+    #[test]
+    fn repo_relative_path_strips_prefix() {
+        let repo = "/run/media/alex/artefacts/projects/open/codecortex";
+        let abs = format!("{repo}/crates/cortex-analyzer/src/lib.rs");
+        assert_eq!(
+            repo_relative_path(&abs, repo),
+            "crates/cortex-analyzer/src/lib.rs"
+        );
+        assert_eq!(
+            module_key_from_path(&abs, repo),
+            "crates/cortex-analyzer/src"
+        );
+    }
+
+    #[test]
+    fn from_context_wires_field_accesses() {
+        let mut field_accesses: HashMap<String, HashSet<String>> = HashMap::new();
+        field_accesses.insert("m1".into(), HashSet::from(["f1".into()]));
+        field_accesses.insert("m2".into(), HashSet::from(["f1".into()]));
+
+        let context = crate::ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            field_accesses,
+            ..Default::default()
+        });
+        let analyzer = CouplingAnalyzer::from_context(&context);
+        let methods = vec!["m1".into(), "m2".into()];
+        let fields = vec!["f1".into()];
+        let metrics = analyzer.analyze_cohesion("mod", &methods, &fields);
+        assert_eq!(metrics.shared_field_methods, 1);
+        assert!(metrics.lcom < 1.0);
     }
 }

@@ -33,6 +33,9 @@ pub struct ApiSurfaceComparison {
     pub unique_to_a: Vec<String>,
     pub unique_to_b: Vec<String>,
     pub similarity_score: f64,
+    /// Present when one or both repos have no indexed public functions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty_reason: Option<String>,
 }
 
 pub struct CrossProjectAnalyzer {
@@ -45,6 +48,9 @@ impl CrossProjectAnalyzer {
     }
 
     /// Find symbols that exist in multiple repositories.
+    ///
+    /// When `symbol_filter` is set it is applied in the graph query (not only after
+    /// a LIMIT of 100) so common needles like `parse` are not dropped.
     pub async fn find_similar_symbols(
         &self,
         symbol_filter: Option<&str>,
@@ -52,9 +58,10 @@ impl CrossProjectAnalyzer {
     ) -> Result<Vec<CrossProjectMatch>> {
         let builder = CrossProjectQueryBuilder::all();
         let rows = builder
-            .find_similar_across_repos(&self.graph, min_repos)
+            .find_similar_across_repos_filtered(&self.graph, min_repos, symbol_filter)
             .await?;
         let mut matches = parse_cross_project_matches(rows);
+        // Defensive second pass if parser saw stringified FalkorDB collections.
         if let Some(filter) = symbol_filter {
             let needle = filter.to_ascii_lowercase();
             matches.retain(|m| m.function_name.to_ascii_lowercase().contains(&needle));
@@ -100,6 +107,13 @@ impl CrossProjectAnalyzer {
             .filter_map(|v| v.get("function_name").and_then(|n| n.as_str()))
             .map(String::from)
             .collect();
+        // Deduplicate shared names (same name can appear in multiple files).
+        let mut shared_names: Vec<String> = shared_names
+            .into_iter()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        shared_names.sort();
         let shared_set: HashSet<&str> = shared_names.iter().map(|s| s.as_str()).collect();
 
         let unique_a: Vec<String> = funcs_a
@@ -120,6 +134,24 @@ impl CrossProjectAnalyzer {
             0.0
         };
 
+        let empty_reason = if funcs_a.is_empty() && funcs_b.is_empty() {
+            Some(
+                "No public functions found for either repository_path in the graph \
+                 (repo not indexed, wrong path, or no Function nodes)."
+                    .to_string(),
+            )
+        } else if funcs_a.is_empty() {
+            Some(format!(
+                "Repository A has no indexed public functions: {repo_a}"
+            ))
+        } else if funcs_b.is_empty() {
+            Some(format!(
+                "Repository B has no indexed public functions: {repo_b}"
+            ))
+        } else {
+            None
+        };
+
         Ok(ApiSurfaceComparison {
             repo_a: repo_a.to_string(),
             repo_b: repo_b.to_string(),
@@ -127,17 +159,26 @@ impl CrossProjectAnalyzer {
             unique_to_a: unique_a,
             unique_to_b: unique_b,
             similarity_score: similarity,
+            empty_reason,
         })
     }
 
+    /// Functions treated as public for API-surface comparison.
+    ///
+    /// Indexed graphs often store visibility as empty string when signature
+    /// enrichment did not run; treat missing/empty as public so single-repo
+    /// compare-api is useful. Explicit private/protected/internal are excluded.
     async fn get_public_functions(&self, repo: &str) -> Result<Vec<String>> {
         let rows = self
             .graph
             .query_with_param(
                 "MATCH (f:Function {repository_path: $repo})
-                 WHERE f.visibility IS NULL OR f.visibility = 'public' OR f.visibility = 'pub'
-                 RETURN f.name AS name
-                 ORDER BY f.name",
+                 WHERE f.visibility IS NULL
+                    OR f.visibility = ''
+                    OR f.visibility = 'public'
+                    OR f.visibility = 'pub'
+                 RETURN DISTINCT f.name AS name
+                 ORDER BY name",
                 "repo",
                 repo,
             )
@@ -151,18 +192,35 @@ impl CrossProjectAnalyzer {
     }
 }
 
+fn parse_string_list(value: &Value) -> Vec<String> {
+    if let Some(arr) = value.as_array() {
+        return arr
+            .iter()
+            .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+            .collect();
+    }
+    // FalkorDB sometimes serializes list props as a display string: "[/a, /b]".
+    if let Some(s) = value.as_str() {
+        let trimmed = s.trim().trim_start_matches('[').trim_end_matches(']');
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        return trimmed
+            .split(',')
+            .map(|p| p.trim().trim_matches('"').to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+    }
+    Vec::new()
+}
+
 fn parse_cross_project_matches(rows: Vec<Value>) -> Vec<CrossProjectMatch> {
     rows.into_iter()
         .filter_map(|row| {
             let function_name = row.get("name")?.as_str()?.to_string();
             let repositories = row
                 .get("repos")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                        .collect::<Vec<_>>()
-                })
+                .map(parse_string_list)
                 .unwrap_or_default();
             let locations = row
                 .get("locations")
@@ -178,7 +236,10 @@ fn parse_cross_project_matches(rows: Vec<Value>) -> Vec<CrossProjectMatch> {
                         })
                         .collect::<Vec<_>>()
                 })
-                .unwrap_or_default();
+                .unwrap_or_else(|| {
+                    // Stringified location maps — keep empty locations rather than drop the match.
+                    Vec::new()
+                });
             Some(CrossProjectMatch {
                 function_name,
                 repositories,
@@ -192,15 +253,7 @@ fn parse_shared_dependencies(rows: Vec<Value>, repos: Option<&[String]>) -> Vec<
     rows.into_iter()
         .filter_map(|row| {
             let module_name = row.get("module")?.as_str()?.to_string();
-            let repositories = row
-                .get("repos")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let repositories = row.get("repos").map(parse_string_list).unwrap_or_default();
             if let Some(filter_repos) = repos
                 && !repositories
                     .iter()
@@ -264,6 +317,28 @@ mod tests {
         let total = funcs_a.len() + funcs_b.len();
         let similarity = (shared.len() as f64 * 2.0) / total as f64;
         assert!((similarity - (4.0 / 6.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn api_surface_comparison_serializes_empty_reason_optionally() {
+        let with_reason = ApiSurfaceComparison {
+            repo_a: "/a".into(),
+            repo_b: "/b".into(),
+            shared_functions: vec![],
+            unique_to_a: vec![],
+            unique_to_b: vec![],
+            similarity_score: 0.0,
+            empty_reason: Some("missing".into()),
+        };
+        let v = serde_json::to_value(&with_reason).unwrap();
+        assert_eq!(v["empty_reason"], "missing");
+
+        let without = ApiSurfaceComparison {
+            empty_reason: None,
+            ..with_reason
+        };
+        let v = serde_json::to_value(&without).unwrap();
+        assert!(v.get("empty_reason").is_none());
     }
 }
 

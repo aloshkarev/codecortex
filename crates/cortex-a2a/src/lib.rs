@@ -29,6 +29,7 @@ pub use bus::A2aBus;
 pub use codec::{envelope_to_message, message_to_envelope};
 pub use cooperation::{
     CooperationArtifact, CooperationArtifactKind, EXTENSION_INTELLIGENCE_COOPERATION,
+    artifact_kind_from_wire, is_non_result_artifact_kind, primary_workflow_artifact,
     task_cooperation_metadata,
 };
 pub use envelope::A2aEnvelope;

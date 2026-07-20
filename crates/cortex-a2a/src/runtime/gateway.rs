@@ -5,7 +5,9 @@ use crate::envelope::A2aEnvelope;
 use crate::payload::A2aPayload;
 use crate::roles::AgentRole;
 use crate::runtime::context::RoleContext;
-use crate::runtime::external::{api_base_from_agent_card_url, send_and_collect_replies};
+use crate::runtime::external::{
+    a2a_message_send_url, api_base_from_agent_card_url, send_and_collect_replies,
+};
 use crate::runtime::runners::RoleRunner;
 use anyhow::Result;
 use cortex_core::{A2aConfig, A2aRoleMode};
@@ -14,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
+#[derive(Clone)]
 pub struct RoleGateway {
     runners: HashMap<AgentRole, Arc<dyn RoleRunner>>,
     semaphore: Arc<Semaphore>,
@@ -59,8 +62,14 @@ impl RoleGateway {
                 };
                 let base = api_base_from_agent_card_url(agent_card_url);
                 let timeout = Duration::from_secs(role_cfg.reply_timeout_secs.max(1));
-                let replies =
-                    send_and_collect_replies(&self.http_client, &base, &envelope, timeout).await?;
+                let replies = send_and_collect_replies(
+                    &self.http_client,
+                    &base,
+                    &envelope,
+                    timeout,
+                    &self.config.server.base_path,
+                )
+                .await?;
                 for reply in &replies {
                     self.bus.publish(reply.clone()).await;
                 }
@@ -125,13 +134,40 @@ impl RoleGateway {
             tracing::warn!("external role {role_name} missing agent_card_url");
             return Ok(());
         };
-        let send_url = format!("{}/a2a/v1/message:send", url.trim_end_matches('/'));
+        // Prefer configured A2A base_path (same helper as dispatch_sync poll path).
+        let base = api_base_from_agent_card_url(url);
+        let send_url = a2a_message_send_url(&base, &self.config.server.base_path);
         let wire_msg = crate::codec::envelope_to_message(&envelope);
         let body = serde_json::json!({
             "message": wire_msg,
             "configuration": { "returnImmediately": true }
         });
-        let _resp = self.http_client.post(send_url).json(&body).send().await?;
+        let resp = self.http_client.post(&send_url).json(&body).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            tracing::warn!(
+                role = role_name,
+                %status,
+                %send_url,
+                body = %text.chars().take(200).collect::<String>(),
+                "external role message:send failed"
+            );
+            // Publish a Reject so consensus workflows can react instead of hanging.
+            let reject = A2aEnvelope::new(
+                envelope.conversation_id,
+                envelope.receiver,
+                envelope.sender,
+                A2aPayload::Reject {
+                    reason: format!("external role HTTP {status}: {text}"),
+                },
+            )
+            .with_task_id(envelope.task_id.unwrap_or_default());
+            self.bus.publish(reject).await;
+            return Err(anyhow::anyhow!(
+                "external role {role_name} message:send failed with HTTP {status}"
+            ));
+        }
         let _ = ctx;
         Ok(())
     }

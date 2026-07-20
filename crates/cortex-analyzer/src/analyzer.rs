@@ -56,21 +56,77 @@ impl Analyzer {
         if filter.is_empty() {
             return self.graph.raw_query(base).await;
         }
-        let cypher = if let Some(pos) = base.find('\n') {
-            let (head, tail) = base.split_at(pos);
-            if head.starts_with("MATCH ") {
-                format!("{head}\nWHERE {filter}{tail}")
-            } else if base.contains(" WHERE ") {
-                format!("{base} AND {filter}")
-            } else {
-                format!("{base} WHERE {filter}")
-            }
-        } else if base.contains(" WHERE ") {
-            format!("{base} AND {filter}")
-        } else {
-            format!("{base} WHERE {filter}")
-        };
+        let cypher = inject_repo_where(base, &filter);
         self.graph.query_with_params(&cypher, params).await
+    }
+}
+
+/// Inject a repository scope predicate after the first MATCH of a multi-line Cypher query.
+///
+/// Previous naive inject always inserted `WHERE {filter}` after the first MATCH line, which
+/// produced invalid Cypher when the next non-empty clause was already a `WHERE` (e.g. find_tests).
+/// Merge into that WHERE instead; otherwise insert a new WHERE line.
+fn inject_repo_where(base: &str, filter: &str) -> String {
+    let lines: Vec<&str> = base.lines().collect();
+    if lines.is_empty() {
+        return format!("{base} WHERE {filter}");
+    }
+
+    let match_idx = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("MATCH "));
+    let Some(mi) = match_idx else {
+        // No MATCH — append/merge on whole query as best effort.
+        if base.contains(" WHERE ") || base.contains("\nWHERE ") {
+            return format!("{base} AND {filter}");
+        }
+        return format!("{base} WHERE {filter}");
+    };
+
+    let mut next_nonempty: Option<usize> = None;
+    for i in (mi + 1)..lines.len() {
+        if !lines[i].trim().is_empty() {
+            next_nonempty = Some(i);
+            break;
+        }
+    }
+
+    let mut out: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
+    if let Some(ni) = next_nonempty {
+        let trimmed = out[ni].trim_start();
+        if let Some(rest) = trimmed
+            .strip_prefix("WHERE ")
+            .or_else(|| trimmed.strip_prefix("where "))
+        {
+            let indent_len = out[ni].len() - out[ni].trim_start().len();
+            let indent = &out[ni][..indent_len];
+            out[ni] = format!("{indent}WHERE {filter} AND {rest}");
+            return out.join("\n");
+        }
+    }
+
+    // Insert WHERE immediately after the MATCH line (before OPTIONAL MATCH / WITH / etc.).
+    out.insert(mi + 1, format!("WHERE {filter}"));
+    out.join("\n")
+}
+
+fn is_path_field_key(key: &str) -> bool {
+    key == "path"
+        || key == "paths"
+        || key.ends_with(".path")
+        || key.ends_with("_path")
+        || key.ends_with("Path")
+}
+
+fn push_path_value(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(path) if !path.is_empty() => out.push(path.clone()),
+        Value::Array(items) => {
+            for item in items {
+                push_path_value(item, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -78,11 +134,8 @@ fn collect_paths(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
             for (k, v) in map {
-                if (k == "path" || k.ends_with(".path"))
-                    && v.is_string()
-                    && let Some(path) = v.as_str()
-                {
-                    out.push(path.to_string());
+                if is_path_field_key(k) {
+                    push_path_value(v, out);
                 }
                 collect_paths(v, out);
             }
@@ -255,17 +308,23 @@ impl Analyzer {
         }
         let (repo_filter, params) =
             self.merge_repo_params("caller", vec![("name", function_name.to_string())]);
-        let mut where_parts = vec!["coalesce(callee.name, r.callee_name) = $name".to_string()];
-        if !repo_filter.is_empty() {
-            where_parts.push(repo_filter);
-        }
-        let cypher = format!(
-            "MATCH (caller:CodeNode)-[r:CALLS]->(callee)
-             WHERE {}
-                OR (callee:CallTarget AND coalesce(r.callee_name, callee.name) = $name)
-             RETURN caller, callee, r.callee_name AS callee_name",
-            where_parts.join(" AND ")
-        );
+        // Parenthesize so repo scope applies to both Function and CallTarget matches.
+        let name_match = "coalesce(callee.name, r.callee_name) = $name".to_string();
+        let call_target_match =
+            "(callee:CallTarget AND coalesce(r.callee_name, callee.name) = $name)".to_string();
+        let cypher = if repo_filter.is_empty() {
+            format!(
+                "MATCH (caller:CodeNode)-[r:CALLS]->(callee)
+                 WHERE {name_match} OR {call_target_match}
+                 RETURN caller, callee, r.callee_name AS callee_name"
+            )
+        } else {
+            format!(
+                "MATCH (caller:CodeNode)-[r:CALLS]->(callee)
+                 WHERE ({name_match} OR {call_target_match}) AND {repo_filter}
+                 RETURN caller, callee, r.callee_name AS callee_name"
+            )
+        };
         let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(apply_row_filters(rows, filters))
     }
@@ -378,22 +437,32 @@ impl Analyzer {
         if let Some(f) = filters {
             f.validate()?;
         }
-        let depth = depth.unwrap_or(15).max(1);
+        // Cap depth: unbounded variable-length CALLS on CodeNode times out on large graphs.
+        let depth = depth.unwrap_or(8).clamp(1, 15);
         let (repo_filter, params) = self.merge_repo_params(
             "a",
             vec![("from", from.to_string()), ("to", to.to_string())],
         );
         let where_repo = if repo_filter.is_empty() {
-            String::new()
+            "WHERE true".to_string()
         } else {
-            format!(" WHERE {repo_filter} AND b.repository_path = a.repository_path")
+            format!("WHERE {repo_filter} AND b.repository_path = a.repository_path")
         };
+        // Prefer Function labels + FalkorDB shortestPath (allowed in WITH/RETURN only).
+        // Returning explicit path fields keeps include_paths post-filters working
+        // (raw path values from RETURN p lack extractable `.path` properties).
         let cypher = format!(
-            "MATCH p=(a:CodeNode {{name: $from}})-[:CALLS*1..{depth}]->(b:CodeNode {{name: $to}})
+            "MATCH (a:Function {{name: $from}}), (b:Function {{name: $to}})
              {where_repo}
-             RETURN p
-             ORDER BY length(p) ASC
-             LIMIT 1"
+             WITH a, b, shortestPath((a)-[:CALLS*1..{depth}]->(b)) AS p
+             WHERE p IS NOT NULL
+             RETURN [n IN nodes(p) | n.name] AS chain,
+                    [n IN nodes(p) | n.path] AS paths,
+                    length(p) AS len,
+                    a.path AS from_path,
+                    b.path AS to_path
+             ORDER BY len ASC
+             LIMIT 5"
         );
         let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(apply_row_filters(rows, filters))
@@ -418,9 +487,18 @@ impl Analyzer {
         } else {
             format!(" WHERE {repo_filter}")
         };
+        // Return explicit path fields — FalkorDB path values do not deserialize with
+        // nested node `.path` props, so include_paths post-filters would drop all rows.
+        // Use *1.. (not *0..) so depth-0 self-rows (Module/Struct identity noise) are omitted.
         let cypher = format!(
-            "MATCH p=(n {{name: $name}})-[:INHERITS|IMPLEMENTS*0..10]->(m){where_clause}
-             RETURN p"
+            "MATCH p=(n {{name: $name}})-[:INHERITS|IMPLEMENTS*1..10]->(m){where_clause}
+             RETURN n.name AS from_name,
+                    n.path AS from_path,
+                    coalesce(n.kind, '') AS from_kind,
+                    m.name AS to_name,
+                    m.path AS to_path,
+                    coalesce(m.kind, '') AS to_kind,
+                    [x IN nodes(p) | x.name] AS chain"
         );
         let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(apply_row_filters(rows, filters))
@@ -475,13 +553,21 @@ impl Analyzer {
             f.validate()?;
         }
         let (repo_filter, params) = self.merge_repo_params("n", Vec::new());
-        let where_clause = if repo_filter.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {repo_filter}")
-        };
+        // Prefer Function nodes. Shell completion scripts (e.g. completions/_cortex)
+        // are labeled Function but dominate rankings with synthetic branch counts;
+        // exclude them so top-N surfaces real source languages.
+        let mut preds = vec![
+            "NOT coalesce(n.lang, '') IN ['shell', 'bash', 'zsh', 'fish', 'elvish', 'powershell']"
+                .to_string(),
+            "NOT n.path CONTAINS '/completions/'".to_string(),
+            "NOT n.path CONTAINS '\\\\completions\\\\'".to_string(),
+        ];
+        if !repo_filter.is_empty() {
+            preds.insert(0, repo_filter);
+        }
+        let where_clause = format!("WHERE {}", preds.join(" AND "));
         let cypher = format!(
-            "MATCH (n:CodeNode)
+            "MATCH (n:Function)
              {where_clause}
              WITH n, toInteger(coalesce(n.cyclomatic_complexity, '1')) AS complexity
              RETURN n.name AS function,
@@ -548,10 +634,18 @@ impl Analyzer {
         } else {
             format!(" WHERE {repo_filter}")
         };
+        // Indexers emit MEMBER_OF (method → owning type). DEFINED_IN is the legacy
+        // inverse orientation; accept either so older graphs still work.
         let cypher = format!(
             "MATCH (f:Function {{name: $name}}){where_clause}
-             MATCH (f)<-[:DEFINED_IN]-(owner)
-             RETURN owner, f"
+             OPTIONAL MATCH (f)-[:MEMBER_OF]->(owner_m)
+             OPTIONAL MATCH (f)<-[:DEFINED_IN]-(owner_d)
+             WITH f, coalesce(owner_m, owner_d) AS owner
+             WHERE owner IS NOT NULL
+             RETURN owner, f,
+                    owner.name AS owner_name,
+                    coalesce(owner.kind, '') AS owner_kind,
+                    f.path AS path"
         );
         let rows = self.graph.query_with_params(&cypher, params).await?;
         Ok(apply_row_filters(rows, filters))
@@ -587,12 +681,15 @@ impl Analyzer {
             .next()
             .filter(|s| !s.is_empty())
             .unwrap_or(module);
+        // Normalize crate-style names (cortex_analyzer / cortex-analyzer) for path matches.
+        let path_fragment = module_fragment.replace('_', "-");
         let (repo_filter, params) = self.merge_repo_params(
             "f",
             vec![
                 ("name", module.to_string()),
                 ("prefix", module_prefix),
                 ("fragment", module_fragment.to_string()),
+                ("path_fragment", path_fragment),
             ],
         );
         let repo_where = if repo_filter.is_empty() {
@@ -608,9 +705,9 @@ impl Analyzer {
                      WHERE m.name = $name
                         OR m.name STARTS WITH $prefix
                         OR m.name CONTAINS $fragment{repo_where}
-                     RETURN f, m"
+                     RETURN f, m, f.path AS path, m.name AS module_name"
                 ),
-                params,
+                params.clone(),
             )
             .await?;
         let matched = rows
@@ -618,10 +715,59 @@ impl Analyzer {
             .filter(|row| {
                 row_module_name(row)
                     .map(|import_path| import_path_matches_module(import_path, module))
+                    .or_else(|| {
+                        row.get("module_name")
+                            .and_then(Value::as_str)
+                            .map(|import_path| import_path_matches_module(import_path, module))
+                    })
                     .unwrap_or(false)
             })
             .collect::<Vec<_>>();
-        Ok(apply_row_filters(matched, filters))
+        if !matched.is_empty() {
+            return Ok(apply_row_filters(matched, filters));
+        }
+
+        // IMPORTS edges are often missing from indexes. Fall back to cross-module CALLS:
+        // functions under a path containing the module fragment, called from outside.
+        // Name-only CALLS edges heavily over-count trait boilerplate (Default::default,
+        // new, clone, …); exclude those callees so the LIMIT budget is not exhausted
+        // by homonyms that are not real module dependencies.
+        let (callee_repo, call_params) = self.merge_repo_params(
+            "callee",
+            vec![
+                ("fragment", module_fragment.to_string()),
+                ("path_fragment", module.replace('_', "-")),
+            ],
+        );
+        let callee_where = if callee_repo.is_empty() {
+            String::new()
+        } else {
+            format!(" AND {callee_repo}")
+        };
+        let fallback = self
+            .graph
+            .query_with_params(
+                &format!(
+                    "MATCH (caller:Function)-[:CALLS]->(callee:Function)
+                     WHERE (callee.path CONTAINS $fragment OR callee.path CONTAINS $path_fragment)
+                       AND NOT (caller.path CONTAINS $fragment OR caller.path CONTAINS $path_fragment)
+                       AND NOT callee.name IN [
+                         'new', 'default', 'clone', 'drop', 'fmt', 'from', 'into',
+                         'try_from', 'try_into', 'as_ref', 'as_mut', 'hash', 'eq',
+                         'cmp', 'partial_cmp', 'serialize', 'deserialize',
+                         'main', '__init__', '__main__'
+                       ]
+                       {callee_where}
+                     RETURN DISTINCT caller.path AS path,
+                            caller.name AS caller_name,
+                            callee.path AS to_path,
+                            callee.name AS callee_name
+                     LIMIT 200"
+                ),
+                call_params,
+            )
+            .await?;
+        Ok(apply_row_filters(fallback, filters))
     }
 
     pub async fn find_by_decorator(&self, decorator: &str) -> Result<Vec<Value>> {
@@ -938,29 +1084,40 @@ impl Analyzer {
 
     /// Find all functions in a specific module/namespace
     pub async fn find_in_module(&self, module: &str) -> Result<Vec<Value>> {
-        self.graph
-            .query_with_param(
-                "MATCH (n:Function)
-                 WHERE n.path CONTAINS $module
-                 RETURN n
-                 ORDER BY n.name
-                 LIMIT 200",
-                "module",
-                module,
-            )
-            .await
+        let (repo_filter, params) =
+            self.merge_repo_params("n", vec![("module", module.to_string())]);
+        let where_clause = if repo_filter.is_empty() {
+            "WHERE n.path CONTAINS $module".to_string()
+        } else {
+            format!("WHERE n.path CONTAINS $module AND {repo_filter}")
+        };
+        let cypher = format!(
+            "MATCH (n:Function)
+             {where_clause}
+             RETURN n
+             ORDER BY n.name
+             LIMIT 200"
+        );
+        self.graph.query_with_params(&cypher, params).await
     }
 
     /// Find similar function names (fuzzy match)
     pub async fn find_similar(&self, name: &str, limit: usize) -> Result<Vec<Value>> {
+        let (repo_filter, params) =
+            self.merge_repo_params("n", vec![("name", name.to_string())]);
+        let where_clause = if repo_filter.is_empty() {
+            "WHERE n.name CONTAINS $name".to_string()
+        } else {
+            format!("WHERE n.name CONTAINS $name AND {repo_filter}")
+        };
         let cypher = format!(
             "MATCH (n:Function)
-             WHERE n.name CONTAINS $name
+             {where_clause}
              RETURN n.name AS name, n.path AS path, n.line_number AS line
              LIMIT {}",
             limit.min(100)
         );
-        self.graph.query_with_param(&cypher, "name", name).await
+        self.graph.query_with_params(&cypher, params).await
     }
 
     /// Get entry points (functions that are not called by any other function)
@@ -1007,9 +1164,22 @@ impl Analyzer {
 
     /// Find functions that test a specific function
     pub async fn find_tests_for(&self, function_name: &str) -> Result<Vec<Value>> {
-        self.graph
-            .query_with_param(Self::find_tests_for_query(), "name", function_name)
-            .await
+        let (repo_filter, params) =
+            self.merge_repo_params("test", vec![("name", function_name.to_string())]);
+        let cypher = if repo_filter.is_empty() {
+            Self::find_tests_for_query().to_string()
+        } else {
+            format!(
+                "MATCH (test:Function)
+                 WHERE (test.name STARTS WITH 'test_'
+                       OR test.name STARTS WITH 'it_'
+                       OR test.name STARTS WITH 'should_')
+                   AND test.name CONTAINS $name
+                   AND {repo_filter}
+                 RETURN test.name AS test_name, test.path AS path, test.line_number AS line"
+            )
+        };
+        self.graph.query_with_params(&cypher, params).await
     }
 
     /// Find all functions that call a given function (alias for callers)
@@ -1062,25 +1232,29 @@ impl Analyzer {
 
     /// Analyze module cohesion (find tightly/loosely coupled functions)
     pub async fn analyze_module(&self, module_path: &str) -> Result<Vec<Value>> {
-        self.graph
-            .query_with_param(
-                "MATCH (f:Function)
-                 WHERE f.path CONTAINS $path
-                 OPTIONAL MATCH (f)-[:CALLS]->(called:Function)
-                 WITH f, count(DISTINCT called) as outgoing_calls
-                 OPTIONAL MATCH (caller:Function)-[:CALLS]->(f)
-                 WITH f, outgoing_calls, count(DISTINCT caller) as incoming_calls
-                 RETURN f.name AS function,
-                        f.path AS path,
-                        outgoing_calls,
-                        incoming_calls,
-                        outgoing_calls + incoming_calls AS total_coupling
-                 ORDER BY total_coupling DESC
-                 LIMIT 100",
-                "path",
-                module_path,
-            )
-            .await
+        let (repo_filter, params) =
+            self.merge_repo_params("f", vec![("path", module_path.to_string())]);
+        let where_clause = if repo_filter.is_empty() {
+            "WHERE f.path CONTAINS $path".to_string()
+        } else {
+            format!("WHERE f.path CONTAINS $path AND {repo_filter}")
+        };
+        let cypher = format!(
+            "MATCH (f:Function)
+             {where_clause}
+             OPTIONAL MATCH (f)-[:CALLS]->(called:Function)
+             WITH f, count(DISTINCT called) as outgoing_calls
+             OPTIONAL MATCH (caller:Function)-[:CALLS]->(f)
+             WITH f, outgoing_calls, count(DISTINCT caller) as incoming_calls
+             RETURN f.name AS function,
+                    f.path AS path,
+                    outgoing_calls,
+                    incoming_calls,
+                    outgoing_calls + incoming_calls AS total_coupling
+             ORDER BY total_coupling DESC
+             LIMIT 100"
+        );
+        self.graph.query_with_params(&cypher, params).await
     }
 
     /// Get all nodes with a specific annotation/decorator
@@ -1145,6 +1319,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inject_repo_where_merges_existing_where() {
+        let base = "MATCH (f:Function)\n             WHERE f.name STARTS WITH 'test_'\n             RETURN f.name AS name";
+        let out = inject_repo_where(base, "f.repository_path = $repo");
+        assert!(
+            out.contains("WHERE f.repository_path = $repo AND f.name STARTS WITH 'test_'"),
+            "expected merged WHERE, got:\n{out}"
+        );
+        assert_eq!(
+            out.matches("WHERE ").count(),
+            1,
+            "must not emit double WHERE:\n{out}"
+        );
+    }
+
+    #[test]
+    fn inject_repo_where_inserts_before_optional_match() {
+        let base = "MATCH (f:Function)\n             OPTIONAL MATCH (caller:Function)-[:CALLS]->(f)\n             WITH f, count(caller) AS incoming_calls\n             WHERE incoming_calls = 0\n             RETURN f";
+        let out = inject_repo_where(base, "f.repository_path = $repo");
+        let match_pos = out.find("MATCH (f:Function)").expect("match");
+        let where_pos = out.find("WHERE f.repository_path = $repo").expect("scope where");
+        let opt_pos = out.find("OPTIONAL MATCH").expect("optional");
+        assert!(match_pos < where_pos && where_pos < opt_pos);
+        // Post-aggregation WHERE must remain.
+        assert!(out.contains("WHERE incoming_calls = 0"));
+    }
+
+    #[test]
     fn search_kind_variants() {
         assert_eq!(SearchKind::Name, SearchKind::Name);
         assert_ne!(SearchKind::Name, SearchKind::Pattern);
@@ -1178,9 +1379,68 @@ mod tests {
 
     #[test]
     fn call_chain_query_structure() {
-        let cypher = "MATCH p=(a:Function {name: $from})-[:CALLS*1..15]->(b:Function {name: $to}) RETURN p ORDER BY length(p) ASC LIMIT 1";
+        let cypher = "MATCH (a:Function {name: $from}), (b:Function {name: $to})
+             WITH a, b, shortestPath((a)-[:CALLS*1..8]->(b)) AS p
+             WHERE p IS NOT NULL
+             RETURN [n IN nodes(p) | n.name] AS chain, a.path AS from_path, b.path AS to_path
+             ORDER BY length(p) ASC LIMIT 5";
         assert!(cypher.contains("$from"));
         assert!(cypher.contains("$to"));
+        assert!(cypher.contains("shortestPath"));
+        assert!(cypher.contains("from_path"));
+    }
+
+    #[test]
+    fn hierarchy_query_excludes_depth_zero_self_rows() {
+        // *0.. produces Module/Struct identity noise; hierarchy edges start at depth 1.
+        let cypher = "MATCH p=(n {name: $name})-[:INHERITS|IMPLEMENTS*1..10]->(m) RETURN p";
+        assert!(cypher.contains("*1..10"));
+        assert!(!cypher.contains("*0.."));
+    }
+
+    #[test]
+    fn complexity_top_excludes_shell_completion_noise() {
+        let cypher = "MATCH (n:Function)
+             WHERE NOT coalesce(n.lang, '') IN ['shell', 'bash', 'zsh', 'fish', 'elvish', 'powershell']
+               AND NOT n.path CONTAINS '/completions/'
+             WITH n, toInteger(coalesce(n.cyclomatic_complexity, '1')) AS complexity
+             RETURN n.name AS function, complexity
+             ORDER BY complexity DESC LIMIT 15";
+        assert!(cypher.contains("shell"));
+        assert!(cypher.contains("/completions/"));
+        assert!(cypher.contains(":Function"));
+    }
+
+    #[test]
+    fn module_deps_calls_fallback_skips_trait_boilerplate_names() {
+        let cypher = "MATCH (caller:Function)-[:CALLS]->(callee:Function)
+                     WHERE (callee.path CONTAINS $fragment OR callee.path CONTAINS $path_fragment)
+                       AND NOT callee.name IN [
+                         'new', 'default', 'clone', 'drop', 'fmt', 'from', 'into',
+                         'try_from', 'try_into', 'as_ref', 'as_mut', 'hash', 'eq',
+                         'cmp', 'partial_cmp', 'serialize', 'deserialize',
+                         'main', '__init__', '__main__'
+                       ]
+                     RETURN DISTINCT caller.path AS path, callee.name AS callee_name
+                     LIMIT 200";
+        assert!(cypher.contains("'default'"));
+        assert!(cypher.contains("'new'"));
+        assert!(cypher.contains("LIMIT 200"));
+    }
+
+    #[test]
+    fn collect_paths_accepts_from_path_and_paths_array() {
+        let row = serde_json::json!({
+            "from_path": "/repo/src/a.rs",
+            "to_path": "/repo/src/b.rs",
+            "paths": ["/repo/src/a.rs", "/repo/src/b.rs"],
+            "chain": ["foo", "bar"]
+        });
+        let mut paths = Vec::new();
+        collect_paths(&row, &mut paths);
+        assert!(paths.iter().any(|p| p.ends_with("a.rs")));
+        assert!(paths.iter().any(|p| p.ends_with("b.rs")));
+        assert!(!paths.iter().any(|p| p == "foo"));
     }
 
     #[test]

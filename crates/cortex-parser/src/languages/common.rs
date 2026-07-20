@@ -273,7 +273,7 @@ pub fn extract_all(
                 }
                 let line = entity_node.start_position().row as u32 + 1;
                 let snippet = node_text(entity_node, src);
-                let cc = matches!(dc.kind, EntityKind::Function)
+                let cc = matches!(dc.kind, EntityKind::Function | EntityKind::Method)
                     .then(|| cortex_core::compute_cyclomatic_complexity(snippet));
 
                 let node =
@@ -289,11 +289,13 @@ pub fn extract_all(
                         | EntityKind::Trait
                         | EntityKind::Interface
                         | EntityKind::Enum
+                        | EntityKind::TypeAlias
+                        | EntityKind::Module
                 ) {
                     named_entities.insert(name.clone(), nid.clone());
                 }
 
-                if matches!(dc.kind, EntityKind::Function) {
+                if matches!(dc.kind, EntityKind::Function | EntityKind::Method) {
                     fn_ranges.push((nid, entity_node.byte_range()));
                 }
                 if seen_node_ids.insert(node.id.clone()) {
@@ -304,12 +306,21 @@ pub fn extract_all(
         }
     }
 
-    // Build a name → node_id map for all functions defined in this file so
-    // same-file call targets can be resolved to real node IDs.
-    let local_fn_ids: HashMap<String, String> = nodes
+    // Unique same-file function names only → real node IDs. Overloads /
+    // multiple methods with the same name stay as call_target: placeholders
+    // so we never last-wins wire CALLS to the wrong definition.
+    let mut name_counts: HashMap<String, u32> = HashMap::new();
+    let mut name_to_id: HashMap<String, String> = HashMap::new();
+    for n in nodes
         .iter()
-        .filter(|n| matches!(n.kind, EntityKind::Function))
-        .map(|n| (n.name.clone(), n.id.clone()))
+        .filter(|n| matches!(n.kind, EntityKind::Function | EntityKind::Method))
+    {
+        *name_counts.entry(n.name.clone()).or_insert(0) += 1;
+        name_to_id.insert(n.name.clone(), n.id.clone());
+    }
+    let local_fn_ids: HashMap<String, String> = name_to_id
+        .into_iter()
+        .filter(|(name, _)| name_counts.get(name).copied().unwrap_or(0) == 1)
         .collect();
 
     // ── pass 2: calls scoped to each function's byte range ───────────────────
@@ -329,9 +340,9 @@ pub fn extract_all(
             }
             calls.push(callee.clone());
             let line = call_node.start_position().row as u32 + 1;
-            // Resolve same-file calls to the actual function node ID; cross-file
-            // calls use the symbolic `call_target:<name>` placeholder (resolved
-            // later by the indexer's post-processing pass or graph queries).
+            // Resolve same-file calls only when the name is unique in this file.
+            // Ambiguous names and cross-file calls use call_target: placeholders
+            // (resolved later by the indexer post-processing pass).
             let to_id = local_fn_ids
                 .get(&callee)
                 .cloned()
@@ -437,47 +448,50 @@ pub fn extract_all(
     }
 
     // ── pass 5: function parameters ───────────────────────────────────────────
+    // Iterate every capture with the param index (Go multi-name `a, b int` yields
+    // multiple identifier captures in one match — HashMap would drop all but one).
     if let (Some(param_q), Some(param_cap)) = (param_query, param_capture) {
         for (fn_id, range) in &fn_ranges {
             let mut cursor = QueryCursor::new();
             cursor.set_byte_range(range.clone());
             let mut matches = cursor.matches(param_q, root, src);
             while let Some(m) = matches.next() {
-                let caps: HashMap<u32, Node<'_>> =
-                    m.captures.iter().map(|c| (c.index, c.node)).collect();
-                let Some(param_node) = caps.get(&param_cap.param).copied() else {
-                    continue;
-                };
-                let param_name = node_text(param_node, src).trim().to_string();
-                if param_name.is_empty() {
-                    continue;
-                }
-                let line = param_node.start_position().row as u32 + 1;
-                let param_id = format!("{fn_id}:param:{param_name}:{line}");
-                if seen_node_ids.insert(param_id.clone()) {
-                    nodes.push(CodeNode {
-                        id: param_id.clone(),
-                        kind: EntityKind::Parameter,
-                        name: param_name.clone(),
-                        path: Some(path.display().to_string()),
-                        line_number: Some(line),
-                        lang: Some(lang),
-                        source: None,
-                        docstring: None,
-                        properties: HashMap::new(),
-                    });
-                    if seen_edge_ids.insert(format!("{fid}|CONTAINS|{param_id}")) {
-                        edges.push(contains_edge(&fid, &param_id));
+                for cap in m.captures.iter() {
+                    if cap.index != param_cap.param {
+                        continue;
                     }
-                }
-                let has_param_key = format!("{fn_id}|HAS_PARAMETER|{param_id}");
-                if seen_edge_ids.insert(has_param_key) {
-                    edges.push(CodeEdge {
-                        from: fn_id.clone(),
-                        to: param_id,
-                        kind: EdgeKind::HasParameter,
-                        properties: HashMap::new(),
-                    });
+                    let param_node = cap.node;
+                    let param_name = node_text(param_node, src).trim().to_string();
+                    if param_name.is_empty() {
+                        continue;
+                    }
+                    let line = param_node.start_position().row as u32 + 1;
+                    let param_id = format!("{fn_id}:param:{param_name}:{line}");
+                    if seen_node_ids.insert(param_id.clone()) {
+                        nodes.push(CodeNode {
+                            id: param_id.clone(),
+                            kind: EntityKind::Parameter,
+                            name: param_name.clone(),
+                            path: Some(path.display().to_string()),
+                            line_number: Some(line),
+                            lang: Some(lang),
+                            source: None,
+                            docstring: None,
+                            properties: HashMap::new(),
+                        });
+                        if seen_edge_ids.insert(format!("{fid}|CONTAINS|{param_id}")) {
+                            edges.push(contains_edge(&fid, &param_id));
+                        }
+                    }
+                    let has_param_key = format!("{fn_id}|HAS_PARAMETER|{param_id}");
+                    if seen_edge_ids.insert(has_param_key) {
+                        edges.push(CodeEdge {
+                            from: fn_id.clone(),
+                            to: param_id,
+                            kind: EdgeKind::HasParameter,
+                            properties: HashMap::new(),
+                        });
+                    }
                 }
             }
         }
@@ -498,7 +512,8 @@ pub fn extract_all(
                 continue;
             }
             let line = var_node.start_position().row as u32 + 1;
-            let var_id = format!("var:{}:{}:{}", path.display(), var_name, line);
+            // Must match `entity_id` (PascalCase cypher_label prefix), not a short alias.
+            let var_id = entity_id(&EntityKind::Variable, path, &var_name, line);
             if seen_node_ids.insert(var_id.clone()) {
                 nodes.push(CodeNode {
                     id: var_id.clone(),
@@ -526,6 +541,8 @@ pub fn extract_all(
         edges,
         imports,
         calls,
+        has_error: false,
+        error_node_count: 0,
     }
 }
 
@@ -634,6 +651,21 @@ pub fn is_call_expression_callee(node: Node<'_>) -> bool {
     false
 }
 
+/// Drop free-function nodes that were also extracted as methods (same name+line).
+pub fn dedup_method_over_function(nodes: &mut Vec<CodeNode>) {
+    let method_keys: HashSet<(String, Option<u32>)> = nodes
+        .iter()
+        .filter(|n| n.kind == EntityKind::Method)
+        .map(|n| (n.name.clone(), n.line_number))
+        .collect();
+    if method_keys.is_empty() {
+        return;
+    }
+    nodes.retain(|n| {
+        !(n.kind == EntityKind::Function && method_keys.contains(&(n.name.clone(), n.line_number)))
+    });
+}
+
 /// Emit `TYPE_REFERENCE` and `FIELD_ACCESS` edges, resolving same-file symbols when possible.
 #[allow(clippy::too_many_arguments)]
 pub fn augment_placeholder_edges(
@@ -708,7 +740,7 @@ pub fn augment_placeholder_edges(
 #[cfg(test)]
 mod tests {
     use super::{
-        call_target_id, file_path_to_module_path, is_call_expression_callee,
+        call_target_id, entity_id, file_id, file_path_to_module_path, is_call_expression_callee,
         is_type_definition_site, local_symbol_index, normalize_import_text,
         resolve_navigation_target, truncate_source_snippet,
     };
@@ -782,10 +814,11 @@ mod tests {
     #[test]
     fn resolve_navigation_target_prefers_local_symbol() {
         let mut locals = HashMap::new();
-        locals.insert("User".into(), "struct:src/user.rs:User:1".into());
+        // IDs use EntityKind::cypher_label() prefixes (PascalCase), e.g. Struct:… / Variable:…
+        locals.insert("User".into(), "Struct:src/user.rs:User:1".into());
         assert_eq!(
             resolve_navigation_target("User", &locals),
-            "struct:src/user.rs:User:1"
+            "Struct:src/user.rs:User:1"
         );
         assert_eq!(
             resolve_navigation_target("Remote", &locals),
@@ -797,7 +830,7 @@ mod tests {
     fn local_symbol_index_collects_types_and_fields() {
         let nodes = vec![
             CodeNode {
-                id: "struct:main.rs:Point:1".into(),
+                id: "Struct:main.rs:Point:1".into(),
                 kind: EntityKind::Struct,
                 name: "Point".into(),
                 path: None,
@@ -808,7 +841,7 @@ mod tests {
                 properties: HashMap::new(),
             },
             CodeNode {
-                id: "var:main.rs:x:2".into(),
+                id: "Variable:main.rs:x:2".into(),
                 kind: EntityKind::Variable,
                 name: "x".into(),
                 path: None,
@@ -820,8 +853,28 @@ mod tests {
             },
         ];
         let index = local_symbol_index(&nodes);
-        assert_eq!(index.get("Point").unwrap(), "struct:main.rs:Point:1");
-        assert_eq!(index.get("x").unwrap(), "var:main.rs:x:2");
+        assert_eq!(index.get("Point").unwrap(), "Struct:main.rs:Point:1");
+        assert_eq!(index.get("x").unwrap(), "Variable:main.rs:x:2");
+    }
+
+    #[test]
+    fn entity_id_uses_pascal_case_cypher_label_prefix() {
+        use std::path::Path;
+        let path = Path::new("main.rs");
+        assert_eq!(
+            entity_id(&EntityKind::Function, path, "main", 1),
+            "Function:main.rs:main:1"
+        );
+        assert_eq!(
+            entity_id(&EntityKind::Struct, path, "Point", 1),
+            "Struct:main.rs:Point:1"
+        );
+        assert_eq!(
+            entity_id(&EntityKind::Variable, path, "x", 2),
+            "Variable:main.rs:x:2"
+        );
+        assert_eq!(file_id(path), "file:main.rs");
+        assert_eq!(call_target_id("foo"), "call_target:foo");
     }
 
     #[test]
@@ -858,4 +911,5 @@ mod tests {
             .expect("method identifier");
         assert!(is_call_expression_callee(field_node));
     }
+
 }

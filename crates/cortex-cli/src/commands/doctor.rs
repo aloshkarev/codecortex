@@ -646,21 +646,55 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
         ));
     }
 
-    // Codex / Hermes / generic
-    let codex_mcp = home_path.join(".config/codex/mcp.json");
-    let hermes_hint = std::env::var("CODEX_MCP").is_ok() || std::env::var("HERMES_MCP").is_ok();
-    if codex_mcp.exists() || hermes_hint {
+    // Hermes Agent (YAML mcp_servers in ~/.hermes/config.yaml — not Codex JSON)
+    let hermes_cfg = std::env::var("HERMES_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home_path.join(".hermes/config.yaml"));
+    let hermes_has_codecortex = hermes_cfg.is_file()
+        && std::fs::read_to_string(&hermes_cfg)
+            .map(|s| s.contains("codecortex") && s.contains("mcp_servers"))
+            .unwrap_or(false);
+    if hermes_has_codecortex {
         editor_reports.push((
-            "Codex/Hermes",
+            "Hermes",
             "✓",
-            vec!["MCP config present or env hint".to_string()],
+            vec![format!("mcp_servers.codecortex in {}", hermes_cfg.display())],
         ));
-        readiness_flags.push("codex-hermes".into());
+        readiness_flags.push("hermes-mcp".into());
+    } else if hermes_cfg.exists() || home_path.join(".hermes").exists() {
+        editor_reports.push((
+            "Hermes",
+            "○",
+            vec![format!(
+                "config at {} but codecortex missing — run `cortex mcp config --for hermes -w` or `cortex workspace update --targets hermes`",
+                hermes_cfg.display()
+            )],
+        ));
     } else {
         editor_reports.push((
-            "Codex/Hermes",
+            "Hermes",
             "○",
-            vec!["use `cortex mcp config --for codex --with-a2a` or `cortex workspace bootstrap --targets codex,hermes` (writes AGENTS.md + .ai-sync)".to_string()],
+            vec![
+                "no ~/.hermes/config.yaml — install Hermes Agent then `cortex mcp config --for hermes -w`"
+                    .to_string(),
+            ],
+        ));
+    }
+
+    // Codex (JSON mcpServers)
+    let codex_mcp = home_path.join(".config/codex/mcp.json");
+    if codex_mcp.exists() {
+        editor_reports.push((
+            "Codex",
+            "✓",
+            vec!["MCP config present".to_string()],
+        ));
+        readiness_flags.push("codex-mcp".into());
+    } else {
+        editor_reports.push((
+            "Codex",
+            "○",
+            vec!["use `cortex mcp config --for codex -w` or `cortex workspace bootstrap --targets codex`".to_string()],
         ));
     }
 
@@ -679,23 +713,14 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
         editor_reports.push(("Gemini", "○", vec!["use `cortex mcp config --for gemini --with-a2a`; bootstrap writes GEMINI.md + guidance".to_string()]));
     }
 
-    // Codex / Hermes
-    let codex_mcp = home_path.join(".config/codex/mcp.json");
+    // Project AGENTS.md guidance (shared Codex/Grok/Hermes)
     let agents_md = std::path::Path::new("AGENTS.md");
-    let has_codex_hermes = codex_mcp.exists()
-        || (agents_md.exists()
-            && std::fs::read_to_string(agents_md)
-                .map(|s| s.to_lowercase().contains("codecortex"))
-                .unwrap_or(false));
-    if has_codex_hermes {
-        editor_reports.push((
-            "Codex/Hermes",
-            "✓",
-            vec!["mcp or AGENTS.md with codecortex".into()],
-        ));
-        readiness_flags.push("codex-hermes".into());
-    } else {
-        editor_reports.push(("Codex/Hermes", "○", vec!["use `cortex mcp config --for codex --with-a2a` or bootstrap --targets codex,hermes (writes AGENTS.md + mcp snippet)".to_string()]));
+    if agents_md.exists()
+        && std::fs::read_to_string(agents_md)
+            .map(|s| s.to_lowercase().contains("codecortex"))
+            .unwrap_or(false)
+    {
+        readiness_flags.push("agents-md".into());
     }
 
     // Grok / Grok Build / Grok CLI (expanded detection)
@@ -806,7 +831,9 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
         f.contains("mcp")
             || f == "cursor-mcp"
             || f == "zed"
-            || f == "codex-hermes"
+            || f == "codex-mcp"
+            || f == "hermes-mcp"
+            || f == "agents-md"
             || f == "grok-mcp"
     });
     let a2a_ready = readiness_flags.iter().any(|f| f.starts_with("a2a"));
@@ -819,7 +846,7 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
     );
     if !config.a2a.enabled || !mcp_ready {
         println!(
-            "   Tip: run `cortex mcp config --for cursor --with-a2a` (or zed/codex/grok/hermes) + wizard/setup or `cortex workspace bootstrap` (drives [targets] + .ai-sync). Grok: plugin/grok/install or bootstrap for .grok/ + workspace targets. Use prompt-engineering skill."
+            "   Tip: `cortex workspace update --targets cursor,hermes` | `cortex mcp config --for hermes -w` | `cortex workspace status` | bootstrap for pack+.ai-sync. Hermes uses ~/.hermes/config.yaml mcp_servers (not Codex JSON)."
         );
     }
     println!();

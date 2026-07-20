@@ -20,11 +20,13 @@ pub(crate) struct EdgeSpillFlushDetail {
     pub bolt_secs: f64,
 }
 
-/// On-disk newline-delimited edges plus a set of `call_target:*` ids for resolution.
+/// On-disk newline-delimited edges plus sets of placeholder target ids for resolution.
 pub(crate) struct EdgeSpill {
     writer: BufWriter<std::fs::File>,
     edge_count: u64,
     call_target_ids: HashSet<String>,
+    /// `module:*` endpoints of [`EdgeKind::Imports`] (must exist as CodeNode ends for edge MATCH).
+    module_target_ids: HashSet<String>,
 }
 
 impl EdgeSpill {
@@ -34,6 +36,7 @@ impl EdgeSpill {
             writer: BufWriter::new(f),
             edge_count: 0,
             call_target_ids: HashSet::new(),
+            module_target_ids: HashSet::new(),
         })
     }
 
@@ -62,6 +65,9 @@ impl EdgeSpill {
         {
             self.call_target_ids.insert(edge.to.clone());
         }
+        if edge.kind == EdgeKind::Imports && edge.to.starts_with("module:") {
+            self.module_target_ids.insert(edge.to.clone());
+        }
         Ok(())
     }
 
@@ -76,6 +82,17 @@ impl EdgeSpill {
             .into_iter()
             .map(|id| {
                 let name = id.trim_start_matches("call_target:").to_string();
+                (id, name)
+            })
+            .collect()
+    }
+
+    /// Drain import module ids into `(id, name)` pairs for Module node upserts before edge flush.
+    pub(crate) fn take_module_target_pairs(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.module_target_ids)
+            .into_iter()
+            .map(|id| {
+                let name = id.trim_start_matches("module:").to_string();
                 (id, name)
             })
             .collect()
@@ -121,23 +138,25 @@ impl EdgeSpill {
             chunk.push(edge);
             if chunk.len() >= chunk_size.max(1) {
                 let t_bolt = Instant::now();
-                bolt_executions += writer
+                let edge_result = writer
                     .write_edges_profiled(&chunk, profile.as_deref_mut())
                     .await?;
+                bolt_executions += edge_result.bolt_executions;
                 if profile_on {
                     bolt_time += t_bolt.elapsed();
                 }
-                written += chunk.len() as u64;
+                written += edge_result.attempted;
                 chunk.clear();
             }
         }
         if !chunk.is_empty() {
             let t_bolt = Instant::now();
-            bolt_executions += writer.write_edges_profiled(&chunk, profile).await?;
+            let edge_result = writer.write_edges_profiled(&chunk, profile).await?;
+            bolt_executions += edge_result.bolt_executions;
             if profile_on {
                 bolt_time += t_bolt.elapsed();
             }
-            written += chunk.len() as u64;
+            written += edge_result.attempted;
             chunk.clear();
         }
 
@@ -335,6 +354,32 @@ mod tests {
         assert_eq!(e1.from, "a");
         assert_eq!(e2.kind, EdgeKind::Contains);
         assert!(read_spill_edge_line(&mut reader).unwrap().is_none());
+    }
+
+    #[test]
+    fn edge_spill_tracks_module_and_call_targets() {
+        let mut spill = EdgeSpill::new().unwrap();
+        spill
+            .push(&sample_edge(
+                "file:a.rs",
+                "module:std::io",
+                EdgeKind::Imports,
+            ))
+            .unwrap();
+        spill
+            .push(&sample_edge(
+                "Function:a:f:1",
+                "call_target:println",
+                EdgeKind::Calls,
+            ))
+            .unwrap();
+        let modules = spill.take_module_target_pairs();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].0, "module:std::io");
+        assert_eq!(modules[0].1, "std::io");
+        let calls = spill.take_call_target_pairs();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "call_target:println");
     }
 
     #[test]

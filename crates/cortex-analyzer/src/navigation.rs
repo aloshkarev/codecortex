@@ -517,7 +517,8 @@ impl NavigationEngine {
         let cypher = "MATCH (a:CodeNode)
              WHERE a.repository_path = $repo
                AND a.branch = $branch_a
-               AND a.kind IN ['FUNCTION', 'METHOD', 'CLASS', 'STRUCT', 'TRAIT', 'ENUM']
+               AND a.kind IN ['FUNCTION', 'Function', 'METHOD', 'Method', 'CLASS', 'Class',
+                              'STRUCT', 'Struct', 'TRAIT', 'Trait', 'ENUM', 'Enum']
              OPTIONAL MATCH (b:CodeNode)
              WHERE b.repository_path = $repo
                AND b.branch = $branch_b
@@ -565,7 +566,8 @@ impl NavigationEngine {
         let cypher = "MATCH (s:CodeNode)
              WHERE s.repository_path = $repo
                AND s.branch = $source
-               AND s.kind IN ['FUNCTION', 'METHOD', 'CLASS', 'STRUCT']
+               AND s.kind IN ['FUNCTION', 'Function', 'METHOD', 'Method',
+                              'CLASS', 'Class', 'STRUCT', 'Struct']
              MATCH (t:CodeNode)
              WHERE t.repository_path = $repo
                AND t.branch = $target
@@ -752,6 +754,10 @@ mod tests {
         assert!(
             !fn_body.contains("NOT EXISTS"),
             "FalkorDB does not support NOT EXISTS subqueries in branch diff"
+        );
+        assert!(
+            fn_body.contains("'Function'") && fn_body.contains("'FUNCTION'"),
+            "branch-only kind filter must dual-accept PascalCase and SCREAMING kinds"
         );
     }
 

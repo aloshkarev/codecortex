@@ -154,6 +154,33 @@ codex mcp add cortex -- cortex mcp start
 }
 ```
 
+## Hermes Agent (NousResearch)
+
+Hermes configures MCP in **YAML**, not Cursor JSON:
+
+```yaml
+# ~/.hermes/config.yaml  (or $HERMES_CONFIG)
+mcp_servers:
+  codecortex:
+    command: "/absolute/path/to/cortex"
+    args: ["mcp", "start"]
+```
+
+Automated:
+
+```bash
+cortex mcp config --for hermes -w
+cortex workspace update --targets hermes
+cortex workspace status
+cortex doctor   # separate Hermes readiness (mcp_servers.codecortex)
+```
+
+Notes:
+
+- Do **not** point Hermes at `.config/codex/mcp.json` — that is Codex.
+- Project `AGENTS.md` gets a CodeCortex section; optional `.hermes/codecortex-mcp.snippet.yaml` for teams.
+- Skill: `codecortex-hermes`. MCP: `manage_codecortex(action=update|status|detect_editors)`.
+
 ## Grok CLI / Grok Build
 
 Grok (Build) auto-imports: (workspace sync treats grok/zed/hermes/gemini/codex as first-class [targets] alongside cursor)
@@ -169,6 +196,8 @@ cortex mcp config --for grok --with-a2a
 For full multi-editor autoconfig first:
 ```bash
 cortex workspace bootstrap [--targets cursor,zed,grok,hermes,codex,gemini,claude]
+cortex workspace update --targets cursor,hermes   # merge-update MCP + pack
+cortex workspace status                           # detection + install report
 ```
 Then (for Grok-specific assets like hooks, only if needed beyond bootstrap):
 ```bash

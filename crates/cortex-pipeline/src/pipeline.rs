@@ -113,12 +113,13 @@ impl Pipeline {
             }
         }
 
-        // Mark complete
+        // Mark complete (independent of whether LoadStage was present)
         {
             let mut state = self.state.write().await;
             state.is_complete = true;
             state.current_stage = None;
         }
+        context.complete = true;
 
         info!("Pipeline execution complete");
         Ok(context)

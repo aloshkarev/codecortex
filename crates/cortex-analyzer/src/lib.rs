@@ -90,7 +90,8 @@ pub use code_smells::{
 pub use context::{ProjectAnalysisContext, ProjectSymbolIndex, SymbolLocation, TypeDefInfo};
 pub use coupling::{
     CohesionMetrics, CohesionType, CouplingAnalyzer, CouplingMetrics, CouplingRelation,
-    CouplingType, extract_module_from_path, is_abstract_kind,
+    CouplingType, extract_module_from_path, is_abstract_kind, module_key_from_path,
+    repo_relative_path,
 };
 pub use cross_project::{
     ApiSurfaceComparison, CrossProjectAnalyzer, CrossProjectLocation, CrossProjectMatch,
@@ -128,4 +129,5 @@ pub use symbol_resolve::{
     ResolveOutcome, ResolveSymbolInput, SymbolHit, SymbolResolver, callable_kinds_cypher_list,
     definitional_kind_cypher_predicate, entity_kind_from_graph_kind, is_callable_kind,
     is_definitional_kind, normalize_repo_relative_file, normalize_repo_scope,
+    type_definition_kind_cypher_predicate,
 };

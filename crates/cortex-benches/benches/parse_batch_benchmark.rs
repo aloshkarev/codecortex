@@ -20,6 +20,12 @@ fn bench_fixture_tree(c: &mut Criterion) {
         .join("../cortex-parser/tests/fixtures/sample_project_rust");
     let mut files = Vec::new();
     collect_rs_files(&root, &mut files);
+    // Empty corpus would make Criterion report a near-zero "parse" and hide fixture drift.
+    assert!(
+        !files.is_empty(),
+        "parse_batch fixture tree empty or missing: {}",
+        root.display()
+    );
     let registry = ParserRegistry::new();
 
     c.bench_function("parse_batch_fixture_tree", |b| {

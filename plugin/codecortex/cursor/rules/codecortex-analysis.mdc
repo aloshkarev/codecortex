@@ -11,6 +11,9 @@ alwaysApply: false
 | Question | Primary MCP tool |
 | --- | --- |
 | Callers / callees | `analyze_code_relationships` |
+| Overrides / hierarchy / deps / chain | `find_overrides`, `class_hierarchy`, `module_dependencies`, `find_call_chain` |
+| Architecture (Martin/MI) | `analyze_architecture` (`top_n: 0`, `budget_tokens: 0` = full project) |
+| Code smells | `analyze_code_smells` |
 | Blast radius | `get_impact_graph` |
 | Dead code / complexity | `find_dead_code`, `calculate_cyclomatic_complexity` |
 | Go to def / usages | `go_to_definition`, `find_all_usages` |
@@ -20,7 +23,9 @@ alwaysApply: false
 
 - Preflight: `check_health` → `index_status` (`graph`, `vector`, `overall`).
 - Set `include_paths` / `exclude_paths` before expensive calls; scoped paths use hash watermarks.
+- Prefer gold/callable symbols for callers (not Struct-only names).
 - Do not claim blast radius when `freshness` is `stale`, `partial`, `warming`, or `unknown` — `get_impact_graph` refuses when not trustworthy.
+- Architecture scores are informational when freshness is not trustworthy.
 - Cross-check once for high-impact conclusions.
 
 ## Delegate
