@@ -1,27 +1,43 @@
 # cortex-indexer
 
-`cortex-indexer` scans repositories, parses source files, and writes graph data.
+Production indexing: discover sources, parse with tree-sitter, write FalkorDB graph data, maintain sled hash cache and branch watermarks.
 
 ## Responsibilities
 
-- File discovery and language routing
-- Symbol/relationship extraction via parser crate
-- Graph persistence through `cortex-graph`
-- **Scoped path freshness** — hash watermark checks for `include_paths` (may be `stale` when repo-wide graph is `fresh`)
-- Build-system detection for repository metadata
-- Indexing reports with counts and timing
+- File discovery (`CortexIgnoreWalker`, include/exclude, language gate)
+- Parallel parse batches (Rayon + optional parse/write pipeline)
+- Incremental hash-cache skips and **complete-scan** deletion inference
+- Explicit change plans (`IndexChangePlan`) for watch / git-diff partial updates
+- Branch-aware force rebuilds (wipe-before-parse vs deferred node spill)
+- Edge spill (MessagePack) + CallTarget / **Module** placeholder upserts before edge flush
+- Call / type-reference / field-access resolution
+- Optional reach index and clone detection
+- Scoped path freshness for agent include_paths
+- Build-system detection metadata
+- Indexing reports with phase timings
 
 Repository paths are canonicalized via `graph_repository_path_for_index` before BranchIndex writes (MCP `resolve_repo_scope`).
 
-## Recent updates
+## Incremental correctness
 
-- Hash-cache incremental runs detect files removed since the last index (sled cache vs discovery) and emit graph deletes plus `FileTombstone` records.
-- Forced branch rebuilds on small repos (`≤96` files) delete the previous branch graph **before** parse so inline node writes are not wiped by a post-parse branch delete.
-- Deferred force+branch rebuilds (large repos) still delete the branch graph after parse so timeouts do not erase a healthy index.
-- Index timeouts mark the existing `BranchIndex` stale via `mark_branch_index_stale` instead of promoting a partial snapshot.
-- Indexing resolves additional placeholder targets for navigation edges (`TYPE_REFERENCE`, `FIELD_ACCESS`) in addition to calls.
-- Added type-reference reconciliation pass so parser-emitted type references are linked to concrete graph nodes.
-- This improves downstream navigation precision for `go_to_definition`, `find_usages`, and branch structural analysis.
+| Mode | Discovery | Auto-delete from hash cache |
+| --- | --- | --- |
+| Full / force full tree | full scan | **yes** (paths missing from discovery) |
+| Incremental, no plan | full scan | **yes** (paths missing from discovery) |
+| Explicit `changed_files` (watch / git-diff) | only listed files | **no** — use `deleted_files` |
+| `include_files` / max_files truncated | partial | **no** |
+
+Timeouts skip reach/clones/edge materialization and call resolve, skip cache/BranchIndex promotion, and mark the branch index stale. Branch watermarks cover the full non-deleted hash-cache set for the branch, not only files reparsed in the run.
+
+## Branch wipe
+
+- Forced branch rebuilds on small repos (`≤96` files) or `index_force_delete_branch_before_parse` / `wipe_branch_first`: delete previous branch graph **before** parse.
+- Deferred force+branch (large repos without wipe-first): delete **after** parse so timeouts do not erase a healthy index; nodes spill then replay.
+
+## Graph edge endpoints
+
+- `call_target:*` → bulk CallTarget upsert, then resolve CALLS / TYPE_REFERENCE / FIELD_ACCESS
+- `module:*` (IMPORTS) → Module `CodeNode` upsert so edge MATCH does not drop imports
 
 ## Example
 
@@ -49,6 +65,7 @@ async fn run(client: GraphClient) -> anyhow::Result<()> {
 
 ```bash
 cortex index /path/to/repo --force
+cortex index /path/to/repo --mode incremental-diff
 cortex list
 cortex stats
 ```
@@ -58,3 +75,7 @@ cortex stats
 ```bash
 cargo test -p cortex-indexer -- --test-threads=1
 ```
+
+Current: **114** unit tests + **6** doctests.
+
+See also: [AGENTS.md](./AGENTS.md).

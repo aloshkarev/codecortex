@@ -116,6 +116,17 @@ pub fn definitional_kind_cypher_predicate(node_var: &str) -> String {
     )
 }
 
+/// Cypher predicate for type definitions used by architecture abstractness (A).
+///
+/// Graph stores `kind` via `format!("{:?}", EntityKind)` → PascalCase (`Struct`, `Trait`, …).
+/// Older indexes may use SCREAMING_SNAKE. Accept both.
+pub fn type_definition_kind_cypher_predicate(node_var: &str) -> String {
+    format!(
+        "{node_var}.kind IN ['CLASS', 'Class', 'STRUCT', 'Struct', 'TRAIT', 'Trait', \
+         'INTERFACE', 'Interface', 'ENUM', 'Enum']"
+    )
+}
+
 pub fn entity_kind_from_graph_kind(kind: &str) -> EntityKind {
     match kind.to_ascii_lowercase().as_str() {
         "function" => EntityKind::Function,
@@ -413,6 +424,17 @@ mod tests {
         let pred = definitional_kind_cypher_predicate("n");
         assert!(pred.contains("'Function'"));
         assert!(pred.contains("'FUNCTION'"));
+    }
+
+    #[test]
+    fn type_definition_kind_predicate_dual_case() {
+        let pred = type_definition_kind_cypher_predicate("t");
+        assert!(pred.contains("'Struct'"));
+        assert!(pred.contains("'STRUCT'"));
+        assert!(pred.contains("'Trait'"));
+        assert!(pred.contains("'TRAIT'"));
+        assert!(pred.contains("'Class'"));
+        assert!(pred.contains("'Enum'"));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::task::JoinSet;
-use tracing::{debug, info, instrument};
+use tracing::{debug, info, instrument, warn};
 
 /// Internal FalkorDB driver (single client or write pool).
 enum GraphDriver {
@@ -172,6 +172,20 @@ const FALKOR_EDGE_REL_TYPES: &[&str] = &[
     "SIMILAR_TO",
 ];
 
+/// Result of a bulk edge upsert: how many edges were submitted vs matched both endpoints.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BulkEdgeResult {
+    /// Edges submitted in this bulk call.
+    pub attempted: u64,
+    /// Rows that matched both endpoints (and thus ran MERGE FOREACH branches).
+    ///
+    /// When `applied < attempted`, some edge endpoints were missing (MATCH filtered them out)
+    /// or the relationship type was outside the supported set.
+    pub applied: u64,
+    /// `GRAPH.QUERY` executions issued for this call (pool shards count as separate executions).
+    pub bolt_executions: u64,
+}
+
 fn falkordb_mixed_rel_edge_cypher() -> &'static str {
     use std::sync::OnceLock;
     static CY: OnceLock<String> = OnceLock::new();
@@ -187,38 +201,57 @@ fn falkordb_mixed_rel_edge_cypher() -> &'static str {
 r.callee_name = item.callee_name, r.symbol_name = item.symbol_name)\n"
             ));
         }
+        s.push_str("RETURN count(*) AS applied");
         s
     })
+}
+
+/// Metrics for call-target resolution (unique fan-out only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResolveCallTargetsResult {
+    /// Call edges rewritten from CallTarget → Function (exactly one match after filters).
+    pub resolved: usize,
+    /// CallTargets left in place because multiple Function nodes matched the name.
+    pub ambiguous: usize,
+    /// CallTargets left in place because no Function matched the name in-repo.
+    pub unresolved: usize,
 }
 
 async fn falkordb_execute_mixed_rel_edge_batch(
     client: &FalkorDbClient,
     group: &[&CodeEdge],
-) -> Result<()> {
+) -> Result<u64> {
     if group.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let mut params = HashMap::new();
     params.insert("batch".to_string(), build_edge_batch_param(group));
-    client
-        .execute_with_raw_params(falkordb_mixed_rel_edge_cypher(), params)
-        .await
+    let rows = client
+        .raw_query_with_params(falkordb_mixed_rel_edge_cypher(), Some(params))
+        .await?;
+    let applied = rows
+        .first()
+        .and_then(|r| r.get("applied"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    Ok(applied)
 }
 
 async fn falkordb_bulk_upsert_edges(
     clients: &[FalkorDbClient],
     edges: &[CodeEdge],
     mut profile: Option<&mut EdgeWriteProfile>,
-) -> Result<u64> {
+) -> Result<BulkEdgeResult> {
+    let attempted = edges.len() as u64;
     if edges.is_empty() {
-        return Ok(0);
+        return Ok(BulkEdgeResult::default());
     }
     let k = clients.len().max(1);
     let t_rel = Instant::now();
-    let bolt_executions = if k == 1 {
+    let (bolt_executions, applied) = if k == 1 {
         let refs: Vec<&CodeEdge> = edges.iter().collect();
-        falkordb_execute_mixed_rel_edge_batch(&clients[0], &refs).await?;
-        1
+        let applied = falkordb_execute_mixed_rel_edge_batch(&clients[0], &refs).await?;
+        (1, applied)
     } else {
         let mut buckets: Vec<Vec<CodeEdge>> = (0..k).map(|_| Vec::new()).collect();
         for e in edges {
@@ -238,16 +271,30 @@ async fn falkordb_bulk_upsert_edges(
                 falkordb_execute_mixed_rel_edge_batch(&client, &refs).await
             });
         }
+        let mut applied = 0u64;
         while let Some(joined) = set.join_next().await {
-            joined
+            applied += joined
                 .map_err(|e| CortexError::Database(format!("falkordb edge upsert join: {e}")))??;
         }
-        parallel_queries
+        (parallel_queries, applied)
     };
     if let Some(p) = profile.as_mut() {
         p.record("mixed_rel", bolt_executions, t_rel.elapsed());
     }
-    Ok(bolt_executions)
+    let result = BulkEdgeResult {
+        attempted,
+        applied,
+        bolt_executions,
+    };
+    if result.applied < result.attempted {
+        warn!(
+            attempted = result.attempted,
+            applied = result.applied,
+            skipped = result.attempted - result.applied,
+            "bulk_upsert_edges: fewer edges applied than attempted (missing endpoints or unsupported rel type)"
+        );
+    }
+    Ok(result)
 }
 
 /// FalkorDB graph database client.
@@ -604,7 +651,7 @@ impl GraphClient {
 
         let params = vec![
             ("id", node.id.clone()),
-            ("kind", format!("{:?}", node.kind)),
+            ("kind", node.kind.cypher_label().to_string()),
             ("name", node.name.clone()),
             ("path", node.path.clone().unwrap_or_default()),
             (
@@ -682,7 +729,10 @@ impl GraphClient {
     }
 
     /// Bulk-upsert edges in fewer database round trips.
-    pub async fn bulk_upsert_edges(&self, edges: &[CodeEdge]) -> Result<u64> {
+    ///
+    /// Returns [`BulkEdgeResult`] with `attempted` / `applied` counts so callers can log
+    /// dropped edges (missing endpoints after MATCH).
+    pub async fn bulk_upsert_edges(&self, edges: &[CodeEdge]) -> Result<BulkEdgeResult> {
         self.bulk_upsert_edges_profiled(edges, None).await
     }
 
@@ -691,9 +741,9 @@ impl GraphClient {
         &self,
         edges: &[CodeEdge],
         profile: Option<&mut EdgeWriteProfile>,
-    ) -> Result<u64> {
+    ) -> Result<BulkEdgeResult> {
         if edges.is_empty() {
-            return Ok(0);
+            return Ok(BulkEdgeResult::default());
         }
         let clients = falkordb_clients(self.driver.as_ref()).expect("falkordb driver");
         falkordb_bulk_upsert_edges(clients, edges, profile).await
@@ -708,15 +758,18 @@ impl GraphClient {
         bulk_upsert_call_targets_unwind(client, targets).await
     }
 
-    /// Resolve call targets to concrete functions.
+    /// Resolve call targets to concrete functions with same-file / unique-name disambiguation.
+    ///
+    /// Fan-out is capped: a CallTarget is only rewritten when exactly one Function matches
+    /// after preferring same-file path, otherwise the CallTarget edge is left unresolved.
     pub async fn resolve_call_targets(
         &self,
         repository_path: &str,
         branch: Option<&str>,
         touched_call_target_ids: &[String],
-    ) -> Result<usize> {
-        let resolved = self
-            .resolve_call_targets_legacy(repository_path, branch)
+    ) -> Result<ResolveCallTargetsResult> {
+        let result = self
+            .resolve_call_targets_disambiguated(repository_path, branch)
             .await?;
 
         if !touched_call_target_ids.is_empty() {
@@ -724,7 +777,16 @@ impl GraphClient {
                 .await?;
         }
 
-        Ok(resolved)
+        if result.ambiguous > 0 || result.unresolved > 0 {
+            info!(
+                resolved = result.resolved,
+                ambiguous = result.ambiguous,
+                unresolved = result.unresolved,
+                "resolve_call_targets complete"
+            );
+        }
+
+        Ok(result)
     }
 
     /// Remove touched [`CallTarget`] nodes with no incoming edges (bounded parallel on write pool).
@@ -764,25 +826,74 @@ impl GraphClient {
         Ok(())
     }
 
-    async fn resolve_call_targets_legacy(
+    /// Resolve CallTargets only when the callee Function is unique after filters.
+    ///
+    /// 1. Prefer same-file (`caller.path = callee.path`) when exactly one match.
+    /// 2. Else resolve when the name is unique across the repository (exactly one Function).
+    /// 3. Leave CallTarget when zero or multiple candidates remain (no multi-edge fan-out).
+    async fn resolve_call_targets_disambiguated(
         &self,
         repository_path: &str,
         branch: Option<&str>,
-    ) -> Result<usize> {
-        let callee_pattern = if branch.is_some() {
-            "MATCH (callee:Function {name: callee_name, repository_path: $repo, branch: $branch})"
+    ) -> Result<ResolveCallTargetsResult> {
+        let branch_pred = if branch.is_some() {
+            " AND callee.branch = $branch"
         } else {
-            "MATCH (callee:Function {name: callee_name, repository_path: $repo})"
+            ""
         };
-        let cypher = format!(
+        let branch_pred_sf = if branch.is_some() {
+            " AND sf.branch = $branch"
+        } else {
+            ""
+        };
+
+        // Pass 1: same-file unique Function or Method.
+        let same_file_cypher = format!(
             "MATCH (caller:CodeNode)-[old:CALLS]->(ct:CallTarget)
              WHERE caller.repository_path = $repo
              WITH caller, old, ct, coalesce(old.callee_name, ct.name) AS callee_name
-             {callee_pattern}
+             MATCH (callee:CodeNode {{name: callee_name, repository_path: $repo}})
+             WHERE (callee:Function OR callee:Method) AND callee.path = caller.path{branch_pred}
+             WITH caller, old, collect(callee) AS cals
+             WHERE size(cals) = 1
+             WITH caller, old, cals[0] AS callee
              MERGE (caller)-[r:CALLS]->(callee)
              SET r.kind = 'Calls', r.properties = old.properties
              DELETE old
              RETURN count(r) AS resolved"
+        );
+
+        // Pass 2: repo-wide unique Function|Method only when no same-file candidates remain.
+        let repo_unique_cypher = format!(
+            "MATCH (caller:CodeNode)-[old:CALLS]->(ct:CallTarget)
+             WHERE caller.repository_path = $repo
+             WITH caller, old, ct, coalesce(old.callee_name, ct.name) AS callee_name
+             OPTIONAL MATCH (sf:CodeNode {{name: callee_name, repository_path: $repo}})
+             WHERE (sf:Function OR sf:Method) AND sf.path = caller.path{branch_pred_sf}
+             WITH caller, old, ct, callee_name, count(sf) AS same_file_count
+             WHERE same_file_count = 0
+             MATCH (callee:CodeNode {{name: callee_name, repository_path: $repo}})
+             WHERE (callee:Function OR callee:Method){branch_pred}
+             WITH caller, old, collect(callee) AS cals
+             WHERE size(cals) = 1
+             WITH caller, old, cals[0] AS callee
+             MERGE (caller)-[r:CALLS]->(callee)
+             SET r.kind = 'Calls', r.properties = old.properties
+             DELETE old
+             RETURN count(r) AS resolved"
+        );
+
+        // Remaining CallTargets: classify ambiguous (name hits >1) vs unresolved (0).
+        let classify_cypher = format!(
+            "MATCH (caller:CodeNode)-[rel:CALLS]->(ct:CallTarget)
+             WHERE caller.repository_path = $repo
+             WITH caller, coalesce(rel.callee_name, ct.name) AS callee_name
+             OPTIONAL MATCH (callee:CodeNode {{name: callee_name, repository_path: $repo}})
+             WHERE (callee:Function OR callee:Method){branch_pred}
+             WITH caller, callee_name, count(callee) AS n
+             RETURN
+               sum(CASE WHEN n = 0 THEN 1 ELSE 0 END) AS unresolved,
+               sum(CASE WHEN n > 1 THEN 1 ELSE 0 END) AS ambiguous"
         );
 
         let mut params = vec![("repo", repository_path.to_string())];
@@ -790,17 +901,41 @@ impl GraphClient {
             params.push(("branch", br.to_string()));
         }
 
-        self.sum_resolved_rows(self.query_with_params(&cypher, params).await?)
+        let same_file = self
+            .sum_named_count(
+                self.query_with_params(&same_file_cypher, params.clone())
+                    .await?,
+                "resolved",
+            )?;
+        let repo_unique = self
+            .sum_named_count(
+                self.query_with_params(&repo_unique_cypher, params.clone())
+                    .await?,
+                "resolved",
+            )?;
+        let classify_rows = self
+            .query_with_params(&classify_cypher, params)
+            .await?;
+        let unresolved = self.sum_named_count(classify_rows.clone(), "unresolved")?;
+        let ambiguous = self.sum_named_count(classify_rows, "ambiguous")?;
+
+        Ok(ResolveCallTargetsResult {
+            resolved: same_file + repo_unique,
+            ambiguous,
+            unresolved,
+        })
     }
 
-    fn sum_resolved_rows(&self, rows: Vec<Value>) -> Result<usize> {
-        let mut resolved = 0usize;
+    fn sum_named_count(&self, rows: Vec<Value>, field: &str) -> Result<usize> {
+        let mut total = 0usize;
         for row in rows {
-            if let Some(count) = row.get("resolved").and_then(|v| v.as_u64()) {
-                resolved += count as usize;
+            if let Some(count) = row.get(field).and_then(|v| v.as_u64()) {
+                total += count as usize;
+            } else if let Some(count) = row.get(field).and_then(|v| v.as_i64()) {
+                total += count.max(0) as usize;
             }
         }
-        Ok(resolved)
+        Ok(total)
     }
 
     /// Chunk size for parallel orphan CallTarget cleanup.
@@ -957,7 +1092,8 @@ fn build_node_batch_param(nodes: &[&CodeNode]) -> GraphParam {
             item.insert("id".to_string(), GraphParam::String(node.id.clone()));
             item.insert(
                 "kind".to_string(),
-                GraphParam::String(format!("{:?}", node.kind)),
+                // PascalCase label string — must match cypher_label() / bulk filters
+                GraphParam::String(node.kind.cypher_label().to_string()),
             );
             item.insert("name".to_string(), GraphParam::String(node.name.clone()));
             item.insert(
@@ -1038,7 +1174,7 @@ fn build_falkordb_node_batch_param_slim(nodes: &[&CodeNode]) -> GraphParam {
             item.insert("id".to_string(), GraphParam::String(node.id.clone()));
             item.insert(
                 "kind".to_string(),
-                GraphParam::String(format!("{:?}", node.kind)),
+                GraphParam::String(node.kind.cypher_label().to_string()),
             );
             item.insert("name".to_string(), GraphParam::String(node.name.clone()));
             item.insert(

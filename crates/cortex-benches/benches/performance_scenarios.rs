@@ -11,6 +11,19 @@ use cortex_mcp::{
     ImpactGraphBuilder, L1Cache, Provenance, RawRelation, TfIdfScorer,
 };
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
+use std::time::Duration;
+use tempfile::TempDir;
+
+/// Hierarchy under a temp dir — never write CI cache puts into `~/.cortex/cache`.
+fn hermetic_hierarchy() -> (TempDir, CacheHierarchy) {
+    let dir = TempDir::new().expect("tempdir for L2 cache");
+    let hierarchy = CacheHierarchy::with_settings(
+        Duration::from_secs(60),
+        10_000,
+        dir.path().to_path_buf(),
+    );
+    (dir, hierarchy)
+}
 
 fn make_capsule_result(id: &str, name: &str, path: &str) -> GraphSearchResult {
     GraphSearchResult {
@@ -121,7 +134,7 @@ fn bench_scenario_cache_hierarchy(c: &mut Criterion) {
     });
 
     group.bench_function("hierarchy_put_get_500", |b| {
-        let hierarchy = CacheHierarchy::new();
+        let (_dir, hierarchy) = hermetic_hierarchy();
         b.iter(|| {
             for i in 0..500 {
                 let key = format!("hk_{i}");

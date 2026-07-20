@@ -13,6 +13,10 @@ pub struct ParseResult {
     pub imports: Vec<String>,
     /// Raw call strings (informational; edges are in `edges`)
     pub calls: Vec<String>,
+    /// Tree-sitter reported ERROR nodes under the root (syntax incomplete/broken).
+    pub has_error: bool,
+    /// Count of ERROR nodes (best-effort; 0 when has_error is false).
+    pub error_node_count: u32,
 }
 
 pub trait Parser: Send + Sync {
@@ -34,7 +38,7 @@ impl Parser for TreeSitterParser {
     fn parse(&self, source: &str, path: &Path) -> Result<ParseResult> {
         let tree = parse_pool::parse_tree(self.language, source, path)?;
 
-        let result = match self.language {
+        let mut result = match self.language {
             #[cfg(feature = "lang-rust")]
             Language::Rust => languages::rust::extract(source, path, &tree),
             #[cfg(feature = "lang-c")]
@@ -72,6 +76,24 @@ impl Parser for TreeSitterParser {
             }
         };
 
+        let root = tree.root_node();
+        result.has_error = root.has_error();
+        if result.has_error {
+            result.error_node_count = count_error_nodes(root);
+        }
+
         Ok(result)
     }
+}
+
+fn count_error_nodes(node: tree_sitter::Node<'_>) -> u32 {
+    let mut n = 0u32;
+    if node.is_error() || node.is_missing() {
+        n += 1;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        n = n.saturating_add(count_error_nodes(child));
+    }
+    n
 }

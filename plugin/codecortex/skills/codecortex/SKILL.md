@@ -93,7 +93,10 @@ Compact category map: [references/mcp-tool-matrix.md](references/mcp-tool-matrix
 | --- | --- | --- | --- |
 | callers or callees | `analyze_code_relationships` | `get_impact_graph` | `find_callers` or `find_callees` |
 | blast radius or impact | `get_impact_graph` | `analyze_code_relationships` | depth-bounded graph |
-| path from A to B | `search_logic_flow` | `analyze_code_relationships` | `call_chain` for one direct path |
+| path from A to B | `find_call_chain` / `search_logic_flow` | `analyze_code_relationships` | thin alias or `call_chain` |
+| overrides / hierarchy / module deps | `find_overrides`, `class_hierarchy`, `module_dependencies` | `analyze_code_relationships` | graph index required |
+| architecture metrics | `analyze_architecture` | `calculate_cyclomatic_complexity` | `top_n:0` + `budget_tokens:0` = full project |
+| code smells | `analyze_code_smells` | `analyze_refactoring` | path + min_severity + limit |
 | dead code or complexity | `find_dead_code`, `calculate_cyclomatic_complexity` | `analyze_code_relationships` | strict filters first |
 | patterns or architecture role | `find_patterns` | `find_code` | confidence threshold |
 | refactor suggestions for symbol | `analyze_refactoring` | complexity + dead code | combine hotspots |
@@ -176,9 +179,20 @@ Delta context:
 }
 ```
 
+## Editor autoconfig
+
+```bash
+cortex workspace status
+cortex workspace bootstrap --targets cursor,hermes
+cortex workspace update --targets cursor,hermes
+cortex mcp config --for hermes -w   # writes ~/.hermes/config.yaml mcp_servers
+```
+
+Hermes skill: [codecortex-hermes](../codecortex-hermes/SKILL.md). Setup: [codecortex-setup](../codecortex-setup/SKILL.md).
+
 ## CLI fallback
 
-Broad scans only:
+Broad scans only (MCP `analyze_code_smells` preferred when available):
 
 ```bash
 cortex analyze smells . --min-severity warning --include-path src --exclude-file src/generated.rs

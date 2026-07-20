@@ -1,19 +1,62 @@
-use super::common::{CallCaptures, DefCaptures, ImportCaptures, ParamCaptures, extract_all};
+use super::common::{
+    CallCaptures, DefCaptures, ImportCaptures, ParamCaptures, augment_placeholder_edges, entity_id,
+    extract_all, file_id, push_unique_edge,
+};
+use super::query_cache::once_query;
 use crate::parser_impl::ParseResult;
-use cortex_core::{EntityKind, Language};
+use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
+use std::collections::HashMap;
 use std::path::Path;
-use tree_sitter::Query;
+use std::sync::OnceLock;
+use tree_sitter::{Query, QueryCursor, StreamingIterator};
 
 const DEF_QUERY: &str = r#"
+; Direct declarator
 (function_definition
   declarator: (function_declarator
     declarator: (identifier) @name)) @entity
 
+; Pointer return: int *foo(void)
+(function_definition
+  declarator: (pointer_declarator
+    declarator: (function_declarator
+      declarator: (identifier) @name))) @entity
+
+; Nested pointer: int **foo(void)
+(function_definition
+  declarator: (pointer_declarator
+    declarator: (pointer_declarator
+      declarator: (function_declarator
+        declarator: (identifier) @name)))) @entity
+
+; Header prototypes (no body)
+(declaration
+  declarator: (function_declarator
+    declarator: (identifier) @name)) @entity
+
+(declaration
+  declarator: (pointer_declarator
+    declarator: (function_declarator
+      declarator: (identifier) @name))) @entity
+
 (struct_specifier
+  name: (type_identifier) @name) @struct_entity
+
+(union_specifier
   name: (type_identifier) @name) @struct_entity
 
 (enum_specifier
   name: (type_identifier) @name) @enum_entity
+
+(type_definition
+  declarator: (type_identifier) @name) @typedef_entity
+
+(field_declaration
+  declarator: (field_identifier) @name) @field_entity
+
+(field_declaration
+  declarator: (pointer_declarator
+    declarator: (field_identifier) @name)) @field_entity
 "#;
 
 const CALL_QUERY: &str = r#"
@@ -45,15 +88,36 @@ const PARAM_QUERY: &str = r#"
 (parameter_declaration
   declarator: (pointer_declarator
     declarator: (identifier) @param))
+
+(parameter_declaration
+  declarator: (pointer_declarator
+    declarator: (pointer_declarator
+      declarator: (identifier) @param)))
+
+(parameter_declaration
+  declarator: (array_declarator
+    declarator: (identifier) @param))
+"#;
+
+const TYPE_REF_QUERY: &str = r#"
+(type_identifier) @type_ref
+"#;
+
+const FIELD_ACCESS_QUERY: &str = r#"
+(field_expression
+  field: (field_identifier) @field)
 "#;
 
 pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResult {
     let lang: tree_sitter::Language = tree_sitter_c::LANGUAGE.into();
-
-    let def_q = Query::new(&lang, DEF_QUERY).expect("c def query");
-    let call_q = Query::new(&lang, CALL_QUERY).expect("c call query");
-    let import_q = Query::new(&lang, IMPORT_QUERY).expect("c import query");
-    let param_q = Query::new(&lang, PARAM_QUERY).expect("c param query");
+    static DEF: OnceLock<Query> = OnceLock::new();
+    static CALL: OnceLock<Query> = OnceLock::new();
+    static IMPORT: OnceLock<Query> = OnceLock::new();
+    static PARAM: OnceLock<Query> = OnceLock::new();
+    let def_q = once_query(&DEF, &lang, DEF_QUERY, "c def");
+    let call_q = once_query(&CALL, &lang, CALL_QUERY, "c call");
+    let import_q = once_query(&IMPORT, &lang, IMPORT_QUERY, "c import");
+    let param_q = once_query(&PARAM, &lang, PARAM_QUERY, "c param");
 
     let def_sets = vec![
         DefCaptures {
@@ -75,38 +139,147 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
             name: def_q.capture_index_for_name("name").unwrap_or(1),
             kind: EntityKind::Enum,
         },
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("typedef_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::TypeAlias,
+        },
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("field_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::Field,
+        },
     ];
 
-    extract_all(
+    let mut result = extract_all(
         source,
         path,
         Language::C,
         tree,
-        &def_q,
+        def_q,
         &def_sets,
-        &call_q,
+        call_q,
         &CallCaptures {
             call: call_q.capture_index_for_name("call").unwrap_or(0),
         },
-        &import_q,
+        import_q,
         &ImportCaptures {
             module: import_q.capture_index_for_name("module").unwrap_or(0),
             method_filter: None,
         },
         None,
         None,
-        Some(&param_q),
+        Some(param_q),
         Some(&ParamCaptures {
             param: param_q.capture_index_for_name("param").unwrap_or(0),
         }),
         None,
         None,
-    )
+    );
+
+    augment_c_has_field(source, path, tree, &mut result);
+    let fid = file_id(path);
+    augment_placeholder_edges(
+        source,
+        &fid,
+        tree,
+        &lang,
+        TYPE_REF_QUERY,
+        FIELD_ACCESS_QUERY,
+        &result.nodes,
+        &mut result.edges,
+    );
+    result
+}
+
+const HAS_FIELD_QUERY: &str = r#"
+(struct_specifier
+  name: (type_identifier) @struct
+  body: (field_declaration_list
+    (field_declaration
+      declarator: (field_identifier) @field)))
+
+(struct_specifier
+  name: (type_identifier) @struct
+  body: (field_declaration_list
+    (field_declaration
+      declarator: (pointer_declarator
+        declarator: (field_identifier) @field))))
+
+(union_specifier
+  name: (type_identifier) @struct
+  body: (field_declaration_list
+    (field_declaration
+      declarator: (field_identifier) @field)))
+"#;
+
+fn augment_c_has_field(
+    source: &str,
+    path: &Path,
+    tree: &tree_sitter::Tree,
+    result: &mut ParseResult,
+) {
+    let lang: tree_sitter::Language = tree_sitter_c::LANGUAGE.into();
+    static Q: OnceLock<Query> = OnceLock::new();
+    let q = once_query(&Q, &lang, HAS_FIELD_QUERY, "c has_field");
+    let src = source.as_bytes();
+    let root = tree.root_node();
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(q, root, src);
+    while let Some(m) = matches.next() {
+        let mut struct_name = None::<String>;
+        let mut field_name = None::<String>;
+        let mut field_line = None::<u32>;
+        for cap in m.captures.iter() {
+            let name = &q.capture_names()[cap.index as usize];
+            match *name {
+                "struct" => {
+                    struct_name = Some(super::common::node_text(cap.node, src).trim().to_string());
+                }
+                "field" => {
+                    field_name = Some(super::common::node_text(cap.node, src).trim().to_string());
+                    field_line = Some(cap.node.start_position().row as u32 + 1);
+                }
+                _ => {}
+            }
+        }
+        let (Some(struct_name), Some(field_name), Some(field_line)) =
+            (struct_name, field_name, field_line)
+        else {
+            continue;
+        };
+        let Some(struct_id) = result
+            .nodes
+            .iter()
+            .find(|n| {
+                matches!(n.kind, EntityKind::Struct | EntityKind::TypeAlias)
+                    && n.name == struct_name
+            })
+            .map(|n| n.id.clone())
+        else {
+            continue;
+        };
+        let field_id = entity_id(&EntityKind::Field, path, &field_name, field_line);
+        push_unique_edge(
+            &mut result.edges,
+            CodeEdge {
+                from: struct_id,
+                to: field_id,
+                kind: EdgeKind::HasField,
+                properties: HashMap::new(),
+            },
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cortex_core::EdgeKind;
     use tree_sitter::Parser;
 
     fn parse_c(source: &str) -> tree_sitter::Tree {
@@ -143,6 +316,46 @@ mod tests {
     }
 
     #[test]
+    fn extracts_pointer_return_function() {
+        let source = r#"
+            int *make_buffer(int n) {
+                return 0;
+            }
+            char **make_table(void) {
+                return 0;
+            }
+        "#;
+        let tree = parse_c(source);
+        let result = extract(source, Path::new("ptr.c"), &tree);
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "make_buffer" && n.kind == EntityKind::Function),
+            "pointer-return function must be indexed"
+        );
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "make_table" && n.kind == EntityKind::Function),
+            "nested pointer-return function must be indexed"
+        );
+    }
+
+    #[test]
+    fn extracts_function_prototype_in_header() {
+        let source = r#"
+            int *alloc(size_t n);
+            void free_buf(void *p);
+        "#;
+        let tree = parse_c(source);
+        let result = extract(source, Path::new("api.h"), &tree);
+        assert!(result.nodes.iter().any(|n| n.name == "alloc"));
+        assert!(result.nodes.iter().any(|n| n.name == "free_buf"));
+    }
+
+    #[test]
     fn extracts_c_pointer_parameters() {
         let source = r#"
             void write_value(int *out_value) {
@@ -157,6 +370,40 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|n| n.kind == EntityKind::Parameter && n.name == "out_value")
+        );
+    }
+
+    #[test]
+    fn extracts_typedef_union_fields_and_nav() {
+        let source = r#"
+            typedef struct Point {
+                int x;
+                int y;
+            } Point;
+            union U { int i; float f; };
+            void use(Point p) {
+                int z = p.x;
+            }
+        "#;
+        let tree = parse_c(source);
+        let result = extract(source, Path::new("types.c"), &tree);
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "Point" && matches!(n.kind, EntityKind::Struct | EntityKind::TypeAlias))
+        );
+        assert!(result.nodes.iter().any(|n| n.kind == EntityKind::Field && n.name == "x"));
+        assert!(result.nodes.iter().any(|n| n.name == "U" && n.kind == EntityKind::Struct));
+        assert!(
+            result
+                .edges
+                .iter()
+                .any(|e| e.kind == EdgeKind::FieldAccess || e.kind == EdgeKind::TypeReference)
+        );
+        assert!(
+            result.edges.iter().any(|e| e.kind == EdgeKind::HasField),
+            "struct should HAS_FIELD its members"
         );
     }
 }

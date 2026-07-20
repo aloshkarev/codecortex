@@ -94,6 +94,11 @@ const TOOL_NAMES: &[&str] = &[
     "compare_api_surface",
     "calculate_cyclomatic_complexity",
     "analyze_architecture",
+    "analyze_code_smells",
+    "find_overrides",
+    "class_hierarchy",
+    "module_dependencies",
+    "find_call_chain",
     "vector_index_repository",
     "vector_index_file",
     "vector_search",
@@ -187,6 +192,11 @@ const TOOL_METADATA: &[ToolMetadata] = &[
     expensive("compare_api_surface", IndexTier::Graph, false),
     expensive("calculate_cyclomatic_complexity", IndexTier::Graph, false),
     expensive("analyze_architecture", IndexTier::Graph, false),
+    expensive("analyze_code_smells", IndexTier::None, true),
+    expensive("find_overrides", IndexTier::Graph, false),
+    expensive("class_hierarchy", IndexTier::Graph, false),
+    expensive("module_dependencies", IndexTier::Graph, false),
+    expensive("find_call_chain", IndexTier::Graph, false),
     bg(
         "vector_index_repository",
         IndexTier::None,
@@ -559,17 +569,26 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
             follow_ups: vec!["get_context_capsule".to_string(), "get_api_contract".to_string()],
             example: serde_json::json!({"query": "token refresh retry logic", "k": 10, "search_type": "hybrid"}),
         },
-        "analyze_code_relationships" | "get_impact_graph" | "search_logic_flow" => ToolGuidance {
+        "analyze_code_relationships" | "get_impact_graph" | "search_logic_flow"
+        | "find_overrides" | "class_hierarchy" | "module_dependencies" | "find_call_chain" => {
+            ToolGuidance {
             name: name.to_string(),
-            summary: "Graph relationship and impact analysis.".to_string(),
+            summary: "Graph relationship and impact analysis (callers, hierarchy, overrides, deps, chains).".to_string(),
             use_cases: vec![
-                "Find callers/callees, blast radius, and logic paths.".to_string(),
+                "find_callers/find_callees, class_hierarchy, overrides, module_deps, call_chain.".to_string(),
                 "Support refactor planning and regression-risk analysis.".to_string(),
+                "Prefer thin tools find_overrides / class_hierarchy / module_dependencies / find_call_chain when the mode is known.".to_string(),
             ],
             avoid_when: vec!["Avoid broad unfiltered traversal on stale or very large graphs.".to_string()],
             preconditions: vec!["Graph index should be fresh; pass depth/scope filters.".to_string()],
-            follow_ups: vec!["get_test_context".to_string(), "analyze_refactoring".to_string()],
-            example: serde_json::json!({"symbol": "authenticate", "depth": 3, "include_tests": false}),
+            follow_ups: vec!["get_test_context".to_string(), "analyze_refactoring".to_string(), "analyze_architecture".to_string()],
+            example: match name {
+                "find_call_chain" => serde_json::json!({"target": "main", "target2": "handler", "depth": 5}),
+                "module_dependencies" => serde_json::json!({"target": "cortex_mcp", "include_paths": ["crates/cortex-mcp"]}),
+                "class_hierarchy" | "find_overrides" => serde_json::json!({"target": "Analyzer", "include_paths": ["crates/cortex-analyzer"]}),
+                _ => serde_json::json!({"query_type": "find_callers", "target": "authenticate", "include_paths": ["src"]}),
+            },
+        }
         },
         "find_dead_code" | "find_clones" => ToolGuidance {
             name: name.to_string(),
@@ -586,20 +605,33 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
             follow_ups: vec!["calculate_cyclomatic_complexity".to_string(), "analyze_refactoring".to_string()],
             example: serde_json::json!({"include_paths": ["src"], "limit": 100}),
         },
-        "analyze_architecture" | "calculate_cyclomatic_complexity" => ToolGuidance {
+        "analyze_architecture" | "calculate_cyclomatic_complexity" | "analyze_code_smells" => {
+            ToolGuidance {
             name: name.to_string(),
-            summary: "Quantitative architecture and complexity metrics.".to_string(),
+            summary: "Quantitative architecture, complexity, and code-smell analysis.".to_string(),
             use_cases: vec![
                 "Martin package metrics (Ca/Ce/I/A/D), circular deps, MI hotspots.".to_string(),
                 "Rank complex functions or modules before refactoring.".to_string(),
+                "Detect long methods, deep nesting, feature envy, dead code smells (analyze_code_smells).".to_string(),
             ],
             avoid_when: vec![
                 "Do not treat scores as a definitive health grade when freshness is not trustworthy.".to_string(),
                 "project_metrics is for daemon/index ops, not architecture scores.".to_string(),
             ],
-            preconditions: vec!["Graph index required; prefer include_paths and budget_tokens.".to_string()],
-            follow_ups: vec!["get_patch_context".to_string(), "find_dead_code".to_string()],
-            example: serde_json::json!({"include_paths": ["crates/cortex-analyzer"], "top_n": 20, "budget_tokens": 6000}),
+            preconditions: vec![
+                "Architecture/complexity need graph index; smells work on source with optional graph context.".to_string(),
+            ],
+            follow_ups: vec![
+                "get_patch_context".to_string(),
+                "find_dead_code".to_string(),
+                "analyze_refactoring".to_string(),
+            ],
+            example: if name == "analyze_code_smells" {
+                serde_json::json!({"path": "crates/cortex-mcp/src", "min_severity": "medium", "limit": 50})
+            } else {
+                serde_json::json!({"include_paths": ["crates/cortex-analyzer"], "top_n": 20, "budget_tokens": 6000})
+            },
+        }
         },
         "execute_cypher_query" => ToolGuidance {
             name: name.to_string(),

@@ -641,6 +641,7 @@ fn install_rules(
     Ok(())
 }
 
+#[allow(dead_code)]
 fn mcp_config(repo_cwd: &str, command: &str) -> serde_json::Value {
     json!({
         "mcpServers": {
@@ -663,20 +664,30 @@ fn write_mcp_file(
     skipped: &mut Vec<String>,
     backed_up: &mut Vec<String>,
 ) -> io::Result<()> {
-    if path.exists() {
-        if should_replace(path, overwrite, non_interactive) {
-            backup_file(path, backed_up)?;
-        } else {
-            skipped.push(path.display().to_string());
-            return Ok(());
+    // Always deep-merge mcpServers.codecortex; never wipe sibling servers.
+    let _ = (overwrite, non_interactive, repo_cwd);
+    let mut servers = serde_json::Map::new();
+    servers.insert(
+        "codecortex".to_string(),
+        json!({
+            "command": command,
+            "args": ["mcp", "start"],
+            "cwd": repo_cwd,
+        }),
+    );
+    match crate::editor_config::merge_mcp_servers_json(path, servers, path.exists()) {
+        Ok(m) => {
+            if m.backed_up {
+                backed_up.push(format!("{}{}", path.display(), BACKUP_SUFFIX));
+            }
+            if m.unchanged {
+                skipped.push(path.display().to_string());
+            } else {
+                installed.push(path.display().to_string());
+            }
         }
+        Err(e) => return Err(e),
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let body = serde_json::to_string_pretty(&mcp_config(repo_cwd, command))?;
-    fs::write(path, body)?;
-    installed.push(path.display().to_string());
     Ok(())
 }
 

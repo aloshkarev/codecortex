@@ -324,9 +324,156 @@ pub fn task_cooperation_metadata(
     })
 }
 
+/// Artifact kinds that are intermediate planning/intelligence, not the workflow terminal result.
+pub fn is_non_result_artifact_kind(kind: Option<&str>) -> bool {
+    matches!(
+        kind,
+        Some("tool_delegation")
+            | Some("planning")
+            | Some("intelligence_pack")
+            | Some("capsule_ref")
+            | Some("legacy")
+    )
+}
+
+/// Read `artifactKind` from wire metadata or nested data.
+pub fn artifact_kind_from_wire<'a>(
+    artifact: &'a ArtifactWire,
+    data: &'a Value,
+) -> Option<&'a str> {
+    artifact
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("artifactKind").or_else(|| m.get("artifact_kind")))
+        .and_then(Value::as_str)
+        .or_else(|| data.get("artifact_kind").and_then(Value::as_str))
+        .or_else(|| data.get("artifactKind").and_then(Value::as_str))
+}
+
+/// Pick the **terminal** workflow payload from task artifacts.
+///
+/// Hosts and e2e tests must not use the first blob that merely contains a `workflow`
+/// field — spawn-time `planning` artifacts also set `workflow` and would win.
+///
+/// Preference order:
+/// 1. `artifactKind == workflow_result`
+/// 2. data with `patch` (consensus)
+/// 3. data with `status == completed` (or approved/reviewed terminal statuses)
+/// 4. last non-planning artifact
+pub fn primary_workflow_artifact(artifacts: &[ArtifactWire]) -> Option<Value> {
+    for artifact in artifacts {
+        let Some(data) = artifact.parts.first().and_then(|p| p.data.as_ref()) else {
+            continue;
+        };
+        let kind = artifact_kind_from_wire(artifact, data);
+        if is_non_result_artifact_kind(kind) {
+            continue;
+        }
+        if kind == Some("workflow_result") {
+            return Some(data.clone());
+        }
+    }
+    for artifact in artifacts {
+        let Some(data) = artifact.parts.first().and_then(|p| p.data.as_ref()) else {
+            continue;
+        };
+        let kind = artifact_kind_from_wire(artifact, data);
+        if is_non_result_artifact_kind(kind) {
+            continue;
+        }
+        if data.get("patch").is_some() {
+            return Some(data.clone());
+        }
+    }
+    for artifact in artifacts {
+        let Some(data) = artifact.parts.first().and_then(|p| p.data.as_ref()) else {
+            continue;
+        };
+        let kind = artifact_kind_from_wire(artifact, data);
+        if is_non_result_artifact_kind(kind) {
+            continue;
+        }
+        match data.get("status").and_then(Value::as_str) {
+            Some("completed") | Some("approved") | Some("reviewed") | Some("rejected") => {
+                return Some(data.clone());
+            }
+            _ => {}
+        }
+    }
+    artifacts
+        .iter()
+        .rev()
+        .find_map(|artifact| {
+            let data = artifact.parts.first().and_then(|p| p.data.as_ref())?;
+            let kind = artifact_kind_from_wire(artifact, data);
+            if is_non_result_artifact_kind(kind) {
+                return None;
+            }
+            Some(data.clone())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::{A2aPart, ArtifactWire};
+
+    #[test]
+    fn primary_skips_planning_and_intelligence_pack() {
+        let planning = ArtifactWire {
+            artifact_id: "t/planning".into(),
+            name: None,
+            description: None,
+            parts: vec![A2aPart {
+                text: None,
+                data: Some(json!({
+                    "workflow": "patch_plan",
+                    "task": "plan",
+                    "budget_tokens": 6000,
+                })),
+                metadata: None,
+                media_type: Some("application/json".into()),
+            }],
+            metadata: Some(json!({"artifactKind": "planning"})),
+            extensions: vec![],
+        };
+        let pack = ArtifactWire {
+            artifact_id: "t/pack".into(),
+            name: None,
+            description: None,
+            parts: vec![A2aPart {
+                text: None,
+                data: Some(json!({"workflow": "patch_plan", "noise": true})),
+                metadata: None,
+                media_type: Some("application/json".into()),
+            }],
+            metadata: Some(json!({"artifactKind": "intelligence_pack"})),
+            extensions: vec![],
+        };
+        let result = ArtifactWire {
+            artifact_id: "t/result".into(),
+            name: None,
+            description: None,
+            parts: vec![A2aPart {
+                text: None,
+                data: Some(json!({
+                    "status": "completed",
+                    "workflow": "patch_plan",
+                    "capsule_uri": "codecortex://c/1",
+                })),
+                metadata: None,
+                media_type: Some("application/json".into()),
+            }],
+            metadata: Some(json!({"artifactKind": "workflow_result"})),
+            extensions: vec![],
+        };
+        let picked = primary_workflow_artifact(&[planning, pack, result]).expect("result");
+        assert_eq!(picked.get("status").and_then(Value::as_str), Some("completed"));
+        assert_eq!(
+            picked.get("capsule_uri").and_then(Value::as_str),
+            Some("codecortex://c/1")
+        );
+    }
 
     #[test]
     fn wire_artifact_has_metadata_outside_data() {

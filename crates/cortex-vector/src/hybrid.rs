@@ -1,13 +1,16 @@
-//! Hybrid Search combining Graph and Vector Search
+//! Hybrid ranking over vector search results
 //!
-//! This module provides the `HybridSearch` struct that combines structural
-//! graph queries with semantic vector search for enhanced code discovery.
+//! This module provides [`HybridSearch`]: semantic vector retrieval plus
+//! **in-crate** re-ranking (RRF fusion, intent/kind priors, freshness/token
+//! penalties). It does **not** open a FalkorDB / graph client — structural
+//! enrichment belongs in MCP/CLI layers that already hold a `GraphClient`.
 //!
 //! ## Search Types
 //!
 //! - **Semantic**: Pure vector similarity search
-//! - **Structural**: Graph traversal (callers, callees, etc.)
-//! - **Hybrid**: Vector search enriched with graph context
+//! - **Structural**: Same retrieval path as hybrid today (metadata priors only;
+//!   no graph traversal in this crate)
+//! - **Hybrid**: Vector search re-ranked with lexical/intent/freshness signals
 
 use crate::{Embedder, MetadataValue, SearchResult, VectorStore};
 use serde::{Deserialize, Serialize};
@@ -55,14 +58,17 @@ impl std::str::FromStr for SearchType {
 pub struct HybridResult {
     /// Search result from vector store
     pub result: SearchResult,
-    /// Graph context (callers, callees, related symbols)
+    /// Optional graph enrichment filled by higher layers (always `None` inside this crate)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph_context: Option<GraphContext>,
     /// Combined relevance score
     pub combined_score: f32,
 }
 
-/// Graph context for a search result
+/// Optional graph context for a search result.
+///
+/// Reserved for callers that join vector hits with FalkorDB; `HybridSearch` in
+/// this crate never populates these fields.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphContext {
     /// Number of callers
@@ -76,7 +82,7 @@ pub struct GraphContext {
     pub centrality: Option<f32>,
 }
 
-/// Hybrid search combining vector and graph search
+/// Hybrid search: vector retrieval + metadata-aware re-ranking
 pub struct HybridSearch {
     vector_store: Arc<dyn VectorStore>,
     embedder: Arc<dyn Embedder>,
@@ -120,10 +126,8 @@ impl HybridSearch {
     ) -> Result<Vec<HybridResult>, crate::VectorError> {
         match search_type {
             SearchType::Semantic => self.semantic_search(query, k).await,
-            SearchType::Structural => {
-                // Structural fallback still uses vectors but applies stronger metadata priors.
-                self.hybrid_search(query, k).await
-            }
+            // Structural: no graph client here — same re-ranker as hybrid (metadata priors).
+            SearchType::Structural => self.hybrid_search(query, k).await,
             SearchType::Hybrid => self.hybrid_search(query, k).await,
         }
     }
@@ -172,7 +176,7 @@ impl HybridSearch {
             .collect())
     }
 
-    /// Hybrid search with graph context enrichment
+    /// Hybrid search with lexical/intent/freshness re-ranking (no graph I/O)
     pub async fn hybrid_search(
         &self,
         query: &str,

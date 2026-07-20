@@ -1014,7 +1014,9 @@ fn process_next_pending_job(conn: &mut Connection, executable: &Path) -> Result<
             |row| row.get(0),
         )
         .map_err(db_err)?;
-    if (running_for_repo as usize) >= policy.max_parallel_index_jobs {
+    // Count includes this job (already claimed as running). Allow up to max_parallel;
+    // only re-queue when concurrent runners for the repo exceed the policy cap.
+    if (running_for_repo as usize) > policy.max_parallel_index_jobs {
         let now = Utc::now().to_rfc3339();
         let next_attempt = (Utc::now() + ChronoDuration::seconds(2)).to_rfc3339();
         conn.execute(
@@ -1689,5 +1691,57 @@ mod tests {
         assert_eq!(attempts, 0);
         assert_eq!(started_at, None);
         assert_eq!(status, JOB_PENDING);
+    }
+
+    #[test]
+    fn single_job_under_default_max_parallel_is_not_throttled() {
+        let dir = tempdir().unwrap();
+        let paths = DaemonPaths::from_root(dir.path());
+        let mut conn = open_db(&paths).unwrap();
+        let now = Utc::now().to_rfc3339();
+
+        conn.execute(
+            "
+            INSERT INTO index_jobs(
+                id, dedupe_key, repository_path, branch, commit_hash, mode, status,
+                created_at, updated_at, attempts, next_attempt_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 0, NULL)
+            ",
+            params![
+                "solo-job",
+                "/solo-repo::main::abc::full",
+                "/solo-repo",
+                "main",
+                "abc",
+                JobMode::Full.to_string(),
+                JOB_PENDING,
+                now
+            ],
+        )
+        .unwrap();
+
+        // Fake executable fails after the throttle gate; we only assert the job was
+        // allowed to leave the pending state into a terminal attempt path.
+        let fake_executable = dir.path().join("missing-executable");
+        let _ = process_next_pending_job(&mut conn, &fake_executable);
+
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM index_jobs WHERE id = ?1",
+                params!["solo-job"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        // Must not bounce back to pending via the parallel-cap throttle (would stay
+        // pending forever under max_parallel=1 with the old `>=` check).
+        assert_ne!(
+            status, JOB_PENDING,
+            "solo job must not be throttled when it is the only runner"
+        );
+        assert!(
+            status == JOB_FAILED || status == JOB_RUNNING || status == JOB_COMPLETED,
+            "unexpected status after solo process attempt: {status}"
+        );
     }
 }

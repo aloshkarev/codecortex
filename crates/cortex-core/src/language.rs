@@ -61,6 +61,7 @@ impl Language {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
             "rs" => Some(Self::Rust),
+            // `.h` defaults to C; use `from_path_with_source` when content may be C++.
             "c" | "h" => Some(Self::C),
             "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Some(Self::Cpp),
             "py" => Some(Self::Python),
@@ -76,6 +77,16 @@ impl Language {
             "sh" | "bash" | "zsh" => Some(Self::Shell),
             _ => None,
         }
+    }
+
+    /// Like [`from_path`], but for `.h` headers peeks at source for C++ signals
+    /// (`class`, `namespace`, `template`, `::`) to choose C++ over C.
+    pub fn from_path_with_source(path: &Path, source: &str) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        if ext == "h" && looks_like_cpp_header(source) {
+            return Some(Self::Cpp);
+        }
+        Self::from_path(path)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -96,6 +107,33 @@ impl Language {
             Self::Shell => "shell",
         }
     }
+}
+
+/// Cheap content sniff for `.h` headers that are actually C++.
+fn looks_like_cpp_header(source: &str) -> bool {
+    // Cap scan to first ~8 KiB for large headers
+    let sample = if source.len() > 8192 {
+        &source[..8192]
+    } else {
+        source
+    };
+    // Word-ish tokens common in C++ headers (avoid matching plain C)
+    const SIGNALS: &[&str] = &[
+        "class ",
+        "class\t",
+        "namespace ",
+        "namespace\t",
+        "template<",
+        "template <",
+        "public:",
+        "private:",
+        "protected:",
+        "constexpr ",
+        "noexcept",
+        "std::",
+        "typename ",
+    ];
+    SIGNALS.iter().any(|s| sample.contains(s))
 }
 
 #[cfg(test)]
@@ -414,4 +452,19 @@ mod tests {
         assert_eq!(Language::Rust, Language::Rust);
         assert_ne!(Language::Rust, Language::Python);
     }
+
+    #[test]
+    fn from_path_with_source_detects_cpp_header() {
+        let path = Path::new("api.h");
+        assert_eq!(Language::from_path(path), Some(Language::C));
+        assert_eq!(
+            Language::from_path_with_source(path, "class Foo { public: void bar(); };"),
+            Some(Language::Cpp)
+        );
+        assert_eq!(
+            Language::from_path_with_source(path, "typedef struct { int x; } S;"),
+            Some(Language::C)
+        );
+    }
+
 }

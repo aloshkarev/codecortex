@@ -8,6 +8,18 @@
 use cortex_mcp::{CacheHierarchy, L1Cache};
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
 use std::time::Duration;
+use tempfile::TempDir;
+
+/// Hierarchy rooted under a temp dir so benches never touch `~/.cortex/cache`.
+fn hermetic_hierarchy() -> (TempDir, CacheHierarchy) {
+    let dir = TempDir::new().expect("tempdir for L2 cache");
+    let hierarchy = CacheHierarchy::with_settings(
+        Duration::from_secs(60),
+        10_000,
+        dir.path().to_path_buf(),
+    );
+    (dir, hierarchy)
+}
 
 fn bench_l1_cache_put(c: &mut Criterion) {
     let mut group = c.benchmark_group("l1_cache_put");
@@ -108,7 +120,7 @@ fn bench_cache_hierarchy(c: &mut Criterion) {
 
     // Test L1 hit
     group.bench_function("l1_hit", |b| {
-        let cache = CacheHierarchy::new();
+        let (_dir, cache) = hermetic_hierarchy();
         cache.put("test_key", "test_value".to_string(), "rev1".to_string());
 
         b.iter(|| {
@@ -118,24 +130,24 @@ fn bench_cache_hierarchy(c: &mut Criterion) {
         });
     });
 
-    // Test L2 hit (after L1 miss)
+    // Test L2 hit (after L1 miss). Clear L1 *inside* the iter so promote-to-L1
+    // does not turn subsequent iterations into L1 hits.
     group.bench_function("l2_hit", |b| {
-        let cache = CacheHierarchy::new();
+        let (_dir, cache) = hermetic_hierarchy();
         cache.put("test_key", "test_value".to_string(), "rev1".to_string());
 
-        // Clear L1 to force L2 lookup
-        cache.l1().clear();
-
         b.iter(|| {
+            cache.l1().clear();
             let (value, hit): (Option<String>, _) =
                 cache.get(black_box("test_key"), black_box("rev1"));
+            debug_assert_eq!(hit, "l2");
             black_box((value, hit))
         });
     });
 
     // Test miss
     group.bench_function("cache_miss", |b| {
-        let cache = CacheHierarchy::new();
+        let (_dir, cache) = hermetic_hierarchy();
 
         b.iter(|| {
             let (value, hit): (Option<String>, _) =

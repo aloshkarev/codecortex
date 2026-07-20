@@ -119,6 +119,11 @@ impl ArchitectureAnalyzer {
     }
 
     /// Analyze architecture metrics with path filters and budgets.
+    ///
+    /// **Budget semantics**
+    /// - `top_n == 0` and/or `budget_tokens == 0` → **full project**: no module-row cap,
+    ///   high MI file sampling (whole-repo analysis).
+    /// - Otherwise `max_modules = min(top_n, budget_tokens/50)` (no low artificial ceiling).
     pub fn analyze(
         &self,
         include_path_prefixes: &[String],
@@ -127,16 +132,44 @@ impl ArchitectureAnalyzer {
     ) -> ArchitectureQualityReport {
         let mut warnings = Vec::new();
 
-        let max_modules = top_n
-            .max(1)
-            .min((budget_tokens / 50).max(1))
-            .min(500);
+        let unlimited = top_n == 0 || budget_tokens == 0;
+        // When limited: ~50 tokens per module row (soft). No hard 500-module clamp —
+        // monorepos routinely exceed that for whole-project analysis.
+        let max_modules = if unlimited {
+            usize::MAX
+        } else {
+            top_n
+                .max(1)
+                .min((budget_tokens / 50).max(1))
+                .min(50_000)
+        };
+        // Hotspot list length (still bounded so agents get a short priority list).
+        let hotspot_n = if unlimited {
+            100
+        } else {
+            top_n.max(1).min(500)
+        };
+        // Global MI source sample budget; scales with token budget.
+        let max_files = if unlimited {
+            10_000
+        } else {
+            (budget_tokens / 40).clamp(80, 5_000)
+        };
+        // Files sampled per module for MI/CC.
+        let files_per_module = if unlimited { 16 } else { 8 };
 
         let all_modules: HashSet<String> = self
             .coupling_modules()
             .into_iter()
             .filter(|m| path_allowed(m, include_path_prefixes))
             .collect();
+
+        if all_modules.is_empty() || is_sparse_architecture_index(self.context.symbols()) {
+            warnings.push(architecture_data_warning(
+                &self.context,
+                all_modules.is_empty(),
+            ));
+        }
 
         // Prefer sampling files that define the most symbols in each module.
         let mut files_by_module: HashMap<String, HashMap<String, usize>> = HashMap::new();
@@ -156,7 +189,6 @@ impl ArchitectureAnalyzer {
 
         let mut modules: Vec<ModuleArchitectureMetrics> = Vec::new();
         let mut files_read = 0usize;
-        const MAX_FILES: usize = 80;
 
         for module in &all_modules {
             let coupling = self.coupling.analyze_coupling(module);
@@ -179,8 +211,9 @@ impl ArchitectureAnalyzer {
                     file_weights.iter().map(|(p, c)| (p, *c)).collect();
                 ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
 
-                for (file, _) in ranked.into_iter().take(8) {
-                    if files_read >= MAX_FILES {
+                for (file, _) in ranked.into_iter().take(files_per_module) {
+                    // Global sample budget only when limited; full-project samples every module.
+                    if !unlimited && files_read >= max_files {
                         break;
                     }
                     let path = Path::new(file);
@@ -191,8 +224,13 @@ impl ArchitectureAnalyzer {
                     };
                     if let Ok(source) = fs::read_to_string(&resolved) {
                         files_read += 1;
+                        // Truncate on a char boundary (UTF-8 sources may include multi-byte glyphs).
                         let snippet = if source.len() > 64_000 {
-                            &source[..64_000]
+                            let mut end = 64_000;
+                            while end > 0 && !source.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            &source[..end]
                         } else {
                             &source
                         };
@@ -242,9 +280,15 @@ impl ArchitectureAnalyzer {
             });
         }
 
-        if files_read >= MAX_FILES {
+        if files_read >= max_files {
             warnings.push(format!(
-                "Maintainability Index sampled from at most {MAX_FILES} files; results are partial."
+                "Maintainability Index sampled from at most {max_files} files; results are partial."
+            ));
+        }
+        if unlimited {
+            warnings.push(format!(
+                "Full-project budget (top_n=0 or budget_tokens=0): all {} modules retained; MI sampled from {files_read} files.",
+                modules.len()
             ));
         }
         if modules.iter().all(|m| m.maintainability_index.is_none()) {
@@ -259,7 +303,7 @@ impl ArchitectureAnalyzer {
             );
         }
 
-        let hotspots = build_hotspots(&modules, top_n.max(1));
+        let hotspots = build_hotspots(&modules, hotspot_n);
         let hotspot_set: HashSet<&str> = hotspots
             .high_distance
             .iter()
@@ -270,7 +314,7 @@ impl ArchitectureAnalyzer {
             .map(String::as_str)
             .collect();
 
-        // Prefer hotspot modules when truncating for budget.
+        // Prefer hotspot modules when truncating for budget; full-project keeps all.
         modules.sort_by(|a, b| {
             let a_hot = hotspot_set.contains(a.module.as_str());
             let b_hot = hotspot_set.contains(b.module.as_str());
@@ -281,13 +325,14 @@ impl ArchitectureAnalyzer {
             })
         });
 
-        if modules.len() > max_modules {
+        if !unlimited && modules.len() > max_modules {
             modules.truncate(max_modules);
             warnings.push(format!(
-                "Module rows capped at {max_modules} by budget_tokens/top_n (hotspots retained first)."
+                "Module rows capped at {max_modules} by budget_tokens/top_n (hotspots retained first). Use --top-n 0 --budget-tokens 0 for whole-project."
             ));
         }
 
+        let cycle_cap = if unlimited { 500 } else { 50 };
         let circular_dependencies: Vec<Vec<String>> = self
             .coupling
             .find_circular_dependencies()
@@ -297,7 +342,7 @@ impl ArchitectureAnalyzer {
                     .iter()
                     .any(|m| path_allowed(m, include_path_prefixes))
             })
-            .take(50)
+            .take(cycle_cap)
             .collect();
 
         let unstable_modules: Vec<String> = self
@@ -340,8 +385,44 @@ impl ArchitectureAnalyzer {
         for t in &self.context.symbols().type_definitions {
             set.insert(extract_module_from_path(&t.file_path));
         }
+        // Seed modules from function/method definition paths when deps/types are sparse.
+        for locs in self.context.symbols().definitions.values() {
+            for loc in locs {
+                set.insert(extract_module_from_path(&loc.file_path));
+            }
+        }
         set.into_iter().collect()
     }
+}
+
+/// Index is sparse when we have symbols but no cross-module dependency edges.
+fn is_sparse_architecture_index(symbols: &crate::context::ProjectSymbolIndex) -> bool {
+    let has_symbols = !symbols.all_functions.is_empty()
+        || !symbols.type_definitions.is_empty()
+        || !symbols.definitions.is_empty();
+    has_symbols && symbols.module_dependencies.is_empty()
+}
+
+fn architecture_data_warning(context: &ProjectAnalysisContext, modules_empty: bool) -> String {
+    let symbols = context.symbols();
+    let branch = context.branch().unwrap_or("(none)");
+    let functions = symbols.all_functions.len().max(symbols.definitions.len());
+    let types = symbols.type_definitions.len().max(symbols.all_types.len());
+    let module_deps: usize = symbols.module_dependencies.values().map(HashSet::len).sum();
+    let status = if modules_empty {
+        "No architecture modules discovered"
+    } else {
+        "Architecture index is sparse (no module dependency edges)"
+    };
+    format!(
+        "{status} for repo={} branch={} functions={} types={} module_deps={}. \
+         Ensure the FalkorDB index is populated and paths match repository_path.",
+        context.repository_path(),
+        branch,
+        functions,
+        types,
+        module_deps
+    )
 }
 
 fn path_allowed(module: &str, prefixes: &[String]) -> bool {
@@ -716,5 +797,203 @@ mod tests {
         for cycle in &report.circular_dependencies {
             assert!(cycle.iter().any(|m| m.starts_with("keep")));
         }
+    }
+
+    #[test]
+    fn pascal_case_type_kinds_produce_abstractness() {
+        // Graph stores kind via format!("{:?}", EntityKind) → PascalCase.
+        let type_definitions = vec![
+            TypeDefInfo {
+                name: "CoreTrait".into(),
+                file_path: "src/core/lib.rs".into(),
+                line_number: 1,
+                kind: "Trait".into(),
+            },
+            TypeDefInfo {
+                name: "LeafStruct".into(),
+                file_path: "src/leaf/mod.rs".into(),
+                line_number: 1,
+                kind: "Struct".into(),
+            },
+            TypeDefInfo {
+                name: "ApiInterface".into(),
+                file_path: "src/core/api.rs".into(),
+                line_number: 1,
+                kind: "Interface".into(),
+            },
+        ];
+        let mut module_dependencies: HashMap<String, HashSet<String>> = HashMap::new();
+        module_dependencies.insert(
+            "src/leaf".into(),
+            HashSet::from([String::from("src/core")]),
+        );
+
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            module_dependencies,
+            type_definitions,
+            ..Default::default()
+        });
+        let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 20, 4000);
+        let core = report
+            .modules
+            .iter()
+            .find(|m| m.module == "src/core")
+            .expect("core");
+        assert_eq!(core.type_count, 2);
+        assert_eq!(core.abstract_type_count, 2);
+        assert!((core.abstractness - 1.0).abs() < f64::EPSILON);
+        let leaf = report
+            .modules
+            .iter()
+            .find(|m| m.module == "src/leaf")
+            .expect("leaf");
+        assert_eq!(leaf.abstract_type_count, 0);
+        assert!((leaf.abstractness - 0.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn call_derived_module_deps_produce_ca_ce() {
+        // Simulate deps derived from cross-module CALLS (primary source in live graphs).
+        let mut module_dependencies: HashMap<String, HashSet<String>> = HashMap::new();
+        module_dependencies.insert(
+            "crates/a/src".into(),
+            HashSet::from([String::from("crates/b/src")]),
+        );
+        let mut module_dependents: HashMap<String, HashSet<String>> = HashMap::new();
+        module_dependents.insert(
+            "crates/b/src".into(),
+            HashSet::from([String::from("crates/a/src")]),
+        );
+
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            module_dependencies,
+            module_dependents,
+            definitions: HashMap::from([
+                (
+                    "fa".into(),
+                    vec![SymbolLocation {
+                        file_path: "crates/a/src/lib.rs".into(),
+                        line_number: 1,
+                        kind: "Function".into(),
+                    }],
+                ),
+                (
+                    "fb".into(),
+                    vec![SymbolLocation {
+                        file_path: "crates/b/src/lib.rs".into(),
+                        line_number: 1,
+                        kind: "Function".into(),
+                    }],
+                ),
+            ]),
+            all_functions: HashSet::from(["fa".into(), "fb".into()]),
+            ..Default::default()
+        });
+
+        let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 20, 4000);
+        let a = report
+            .modules
+            .iter()
+            .find(|m| m.module == "crates/a/src")
+            .expect("module a");
+        let b = report
+            .modules
+            .iter()
+            .find(|m| m.module == "crates/b/src")
+            .expect("module b");
+        assert!(a.ce > 0, "expected efferent coupling from call-derived deps");
+        assert!(b.ca > 0, "expected afferent coupling from call-derived deps");
+    }
+
+    #[test]
+    fn coupling_modules_seeded_from_function_paths() {
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            definitions: HashMap::from([(
+                "only_fn".into(),
+                vec![SymbolLocation {
+                    file_path: "solo/mod.rs".into(),
+                    line_number: 1,
+                    kind: "Function".into(),
+                }],
+            )]),
+            all_functions: HashSet::from(["only_fn".into()]),
+            ..Default::default()
+        });
+        let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 20, 4000);
+        assert!(
+            report.modules.iter().any(|m| m.module == "solo"),
+            "expected module from function path, got {:?}",
+            report.modules.iter().map(|m| &m.module).collect::<Vec<_>>()
+        );
+        // Sparse: functions present but no module deps → diagnostic warning.
+        assert!(
+            report.warnings.iter().any(|w| w.contains("sparse")
+                || w.contains("No architecture modules")
+                || w.contains("functions=")),
+            "expected diagnostic with counts, got {:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn empty_index_warning_includes_repo_branch_counts() {
+        let context = ProjectAnalysisContext::from_symbols_for_tests_with_repo(
+            ProjectSymbolIndex::default(),
+            "/tmp/my-repo",
+            Some("main".into()),
+        );
+        let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 20, 4000);
+        assert!(report.modules.is_empty());
+        let w = report.warnings.join(" ");
+        assert!(w.contains("/tmp/my-repo"), "repo in warning: {w}");
+        assert!(w.contains("main"), "branch in warning: {w}");
+        assert!(w.contains("functions=0"), "counts in warning: {w}");
+        assert!(w.contains("types=0"), "counts in warning: {w}");
+        assert!(w.contains("module_deps=0"), "counts in warning: {w}");
+    }
+
+    #[test]
+    fn field_access_from_context_drives_lcom() {
+        let mut field_accesses: HashMap<String, HashSet<String>> = HashMap::new();
+        field_accesses.insert("get_name".into(), HashSet::from(["name".into()]));
+        field_accesses.insert("set_name".into(), HashSet::from(["name".into()]));
+        field_accesses.insert("get_age".into(), HashSet::from(["age".into()]));
+
+        let mut definitions: HashMap<String, Vec<SymbolLocation>> = HashMap::new();
+        for name in ["get_name", "set_name", "get_age", "name", "age"] {
+            let kind = if name == "name" || name == "age" {
+                "Field"
+            } else {
+                "Method"
+            };
+            definitions.insert(
+                name.into(),
+                vec![SymbolLocation {
+                    file_path: "person/mod.rs".into(),
+                    line_number: 1,
+                    kind: kind.into(),
+                }],
+            );
+        }
+
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            field_accesses,
+            definitions,
+            all_functions: HashSet::from([
+                "get_name".into(),
+                "set_name".into(),
+                "get_age".into(),
+            ]),
+            ..Default::default()
+        });
+        let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 20, 4000);
+        let person = report
+            .modules
+            .iter()
+            .find(|m| m.module == "person")
+            .expect("person module");
+        assert_eq!(person.cohesion_basis.as_deref(), Some("field_access"));
+        assert!(person.lcom.is_some());
+        assert!(person.cohesion_score.is_some());
     }
 }

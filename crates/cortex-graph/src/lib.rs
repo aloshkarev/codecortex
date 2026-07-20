@@ -92,7 +92,7 @@ pub use backend::{
 };
 pub use blackboard::{AgentInsightRecord, BlackboardWriter, insight_id};
 pub use bundle::BundleStore;
-pub use client::GraphClient;
+pub use client::{BulkEdgeResult, GraphClient, ResolveCallTargetsResult};
 pub use cross_project::CrossProjectQueryBuilder;
 pub use edge_profile::{EdgeWriteProfile, RelTypeBoltStats};
 pub use falkordb::FalkorDbClient;

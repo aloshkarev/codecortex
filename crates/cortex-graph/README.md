@@ -1,24 +1,35 @@
 # cortex-graph
 
-Graph database client and query engine for code intelligence.
+FalkorDB graph client and query helpers for CodeCortex code intelligence.
 
 ## Overview
 
-This crate provides FalkorDB integration for storing and querying code relationships.
+Stores code entities as `:CodeNode` plus a PascalCase type label (`:Function`, `:Struct`, …), relationships with uppercase types (`CALLS`, `CONTAINS`, …), branch index metadata, and optional A2A blackboard nodes.
 
 ## Features
 
-- **Graph Client**: Connection to FalkorDB via Redis RESP (`GRAPH.QUERY`)
-- **Query Engine**: Type-safe Cypher query building
-- **Bundle Store**: Export/import graph data in MessagePack format
-- **Schema Management**: Versioned migrations for indexes and constraints
-- **Connection Pool**: Managed database connections with health checks
-- **Bulk indexing**: `UNWIND` batch upserts with configurable write pool
-- **Query Timeouts**: Configurable timeout handling with retry logic
+- **GraphClient** — connect (single or write pool), Cypher, health check
+- **Bulk indexing** — `UNWIND` node/edge upserts; optional concurrent node chunks via `NodeWriter`
+- **Schema** — indexes/constraints, branch index, file tombstones, A2A schema
+- **BlackboardWriter** — `AgentInsight` / `A2aSession` / `MUTATION_HINT`
+- **BundleStore** — MessagePack `.ccx` export/import
+- **Timeouts** — each `GRAPH.QUERY` defaults to **300s**; `TimeoutExecutor` available for caller-side typed budgets
+- **Cross-project** — multi-repo Cypher helpers (`CrossProjectQueryBuilder`)
+
+## Kind / label casing
+
+| Surface | Format | Example |
+| --- | --- | --- |
+| Cypher labels | PascalCase `cypher_label()` | `:Function` |
+| Property `n.kind` | same PascalCase | `"Function"` |
+| Rel types | SCREAMING | `:CALLS` |
+| Property `r.kind` | PascalCase Debug-style | `"Calls"` |
+
+Do **not** filter `n.kind = 'FUNCTION'` against a graph written by this crate — use `'Function'` (or dual-accept both if reading legacy data).
 
 ## Usage
 
-### Connecting to Database
+### Connect
 
 ```rust
 use cortex_graph::GraphClient;
@@ -28,119 +39,64 @@ use cortex_core::CortexConfig;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = CortexConfig::default();
     let client = GraphClient::connect(&config).await?;
-    // Execute queries...
+    let _ = client.health_check().await?;
     Ok(())
 }
 ```
 
-### Connection Pooling
+### Bulk write
 
 ```rust
-use cortex_graph::pool::{ConnectionPool, PoolConfig};
-use cortex_core::CortexConfig;
-use std::time::Duration;
+use cortex_graph::{GraphClient, NodeWriter};
 
-let db_config = CortexConfig::default();
-let pool_config = PoolConfig {
-    max_connections: 10,
-    min_idle: 2,
-    connection_timeout: Duration::from_secs(30),
-    ..Default::default()
-};
-let pool = ConnectionPool::new(db_config, pool_config);
-let conn = pool.get().await?;
-```
-
-### Exporting Data
-
-```rust
-use cortex_graph::{GraphClient, BundleStore};
-use std::path::Path;
-
-async fn export_example(client: &GraphClient) -> Result<(), Box<dyn std::error::Error>> {
-    let bundle = BundleStore::export_from_graph(client, "/path/to/repo").await?;
-    BundleStore::export(Path::new("export.ccx"), &bundle)?;
-    Ok(())
+async fn index(client: GraphClient, nodes: &[cortex_core::CodeNode]) -> cortex_core::Result<()> {
+    let writer = NodeWriter::new(client, 512);
+    writer.write_nodes_concurrent(nodes, 4).await
 }
 ```
 
-### Schema Migrations
+### Blackboard
 
 ```rust
-use cortex_graph::migration::{MigrationManager, CURRENT_VERSION};
+use cortex_graph::BlackboardWriter;
 
-let manager = MigrationManager::new();
-let result = manager.migrate(&client).await?;
-println!("Migrated to version {}", result.version);
+async fn insight(bb: &BlackboardWriter) -> cortex_core::Result<()> {
+    bb.ensure_schema().await?;
+    bb.upsert_session("s1", "c1", "working").await
+}
 ```
-
-## Schema
-
-The graph uses the following node labels:
-
-- `Repository` - Root repository nodes
-- `Directory` - Directory structure
-- `File` - Source files
-- `Function`, `Class`, `Struct`, `Enum`, `Trait` - Code entities
-
-Relationship types:
-
-- `CONTAINS` - Hierarchical containment
-- `CALLS` - Function calls
-- `IMPORTS` - Import statements
-- `INHERITS` - Class inheritance
-- `IMPLEMENTS` - Trait implementations
-- `MEMBER_OF` - Member-to-parent type relationship
-- `TYPE_REFERENCE` - Type-position references
-- `FIELD_ACCESS` - Field access expressions
-
-## Recent updates
-
-- **`BranchIndexRecord`** carries per-modality `graph_freshness` and `vector_freshness` labels used by MCP `index_status` / `explain_index_freshness`.
-- FalkorDB `GRAPH.QUERY` rows normalize node/path `[[key, value], …]` tuples into JSON objects (flattened properties).
-- `delete_repository` matches canonical `repository_path` values and removes `BranchIndex` / `FileTombstone` metadata.
-- Placeholder resolution (`TYPE_REFERENCE`, `FIELD_ACCESS`) uses PascalCase `kind` filters and promotes `symbol_name` / `callee_name` on edges.
-- `GraphClient::health_check` replaces the backend health stub; live tests serialize on a shared FalkorDB lock.
-- Added `CrossProjectQueryBuilder` for multi-repository query composition and filtering.
-- Added navigation-oriented schema indexes on `qualified_name` for fast symbol resolution.
-- `GraphClient` now includes type-reference resolution and promotes key node properties (`qualified_name`, `visibility`) for query efficiency.
 
 ## Configuration
 
-Set FalkorDB connection details in `~/.cortex/config.toml`:
+`~/.cortex/config.toml`:
 
 ```toml
 backend_type = "falkordb"
 falkordb_uri = "falkor://127.0.0.1:6379"
 falkordb_graph = "codecortex"
 falkordb_write_pool_size = 4
+falkordb_bulk_index_include_source = false
 ```
 
 ## Tests
-
-Run tests with:
 
 ```bash
 cargo test -p cortex-graph -- --test-threads=1
 ```
 
-Live FalkorDB tests (requires Docker):
+Docker bulk smoke:
 
 ```bash
-RUN_DOCKER_INTEGRATION=1 CORTEX_TEST_GRAPH_URI=falkor://127.0.0.1:6379 \
-  cargo test -p cortex-graph --test falkordb_bulk_upsert_smoke -- --ignored
+RUN_DOCKER_INTEGRATION=1 cargo test -p cortex-graph --test falkordb_bulk_upsert_smoke -- --ignored
 ```
 
 ## Security
 
-All query methods use parameterized queries to prevent Cypher injection:
+Prefer parameterized APIs (`query_with_param`, bulk `$batch`). Avoid string-interpolating untrusted input into Cypher.
 
-```rust
-// Safe: uses parameterized query
-let results = engine.callers("user_input").await?;
+## Recent updates
 
-// Also safe: GraphClient methods
-let results = client
-    .query_with_param("MATCH (n) WHERE n.name = $name RETURN n", "name", user_input)
-    .await?;
-```
+- `n.kind` writes use `EntityKind::cypher_label()` (PascalCase).
+- Cross-project repo stats count `Function` / `Class` kinds correctly.
+- FalkorDB `GRAPH.QUERY` wall timeout default 300s (`DEFAULT_GRAPH_QUERY_TIMEOUT`).
+- BranchIndex dual freshness labels for MCP `index_status`.

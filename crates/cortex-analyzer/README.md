@@ -14,9 +14,9 @@
 
 | Surface | Command / tool |
 | --- | --- |
-| CLI | `cortex analyze architecture` |
-| MCP | `analyze_architecture` (graph tier; freshness-gated — not a definitive health grade when stale/partial/unknown) |
-| Library | `ArchitectureAnalyzer::from_context(...).analyze(...)` |
+| CLI | `cortex analyze architecture` (default `--top-n 0 --budget-tokens 0` = whole project) |
+| MCP | `analyze_architecture` (graph tier; freshness-gated — not a definitive health grade when stale/partial/unknown; pass `top_n: 0` + `budget_tokens: 0` for whole project) |
+| Library | `ArchitectureAnalyzer::from_context(...).analyze(paths, top_n, budget_tokens)` — `0` top_n or budget = unlimited |
 
 Report includes:
 
@@ -28,6 +28,22 @@ Report includes:
 - Hotspots prioritized when token budget truncates module rows
 
 `project_metrics` MCP remains daemon/index orchestration metrics — not architecture scores.
+
+## Architecture data sources (FalkorDB)
+
+`ProjectAnalysisContext` loads a `ProjectSymbolIndex` from the graph:
+
+| Metric input | Graph source | Notes |
+| --- | --- | --- |
+| Functions / definitions | `(Function)` nodes | Paths normalized to repo-relative |
+| Types (abstractness A) | `(CodeNode)` with kind Class/Struct/Trait/Interface/Enum | Dual-case kinds (`Struct` + `STRUCT`); graph write uses PascalCase via `format!("{:?}", kind)` |
+| Call graph | `(Function)-[:CALLS]->(Function)` | Names for callers/callees |
+| **Module deps (primary)** | Distinct caller/callee **paths** on `CALLS` | Cross-module only; `Module-[:IMPORTS]->Module` is secondary (often empty) |
+| File imports | `(File)-[:IMPORTS]->…` | Per-file import list |
+| Field access (LCOM) | `(CodeNode)-[:FIELD_ACCESS]->(CodeNode)` | Wired into `CouplingAnalyzer` for cohesion |
+| Maintainability Index | Local source reads | Absolute paths joined with `repository_path` when needed |
+
+Module keys are the parent directory of the repo-relative file path. Empty/sparse indexes emit warnings with `repo`, `branch`, and counts (`functions`, `types`, `module_deps`).
 
 ## Recent updates
   - architecture quality scorecard with real abstractness (traits/interfaces), Halstead volume, Maintainability Index
@@ -68,8 +84,23 @@ filters.validate()?;
 let _rows = analyzer.callers_with_filters("authenticate", Some(&filters)).await?;
 ```
 
+## Agent contract
+
+See [`AGENTS.md`](./AGENTS.md) for repository scope, kind casing, architecture budgets, and handoff rules.
+
 ## Test
 
 ```bash
-cargo test -p cortex-analyzer -- --test-threads=1
+cargo test -p cortex-analyzer --lib -- --test-threads=1
 ```
+
+### Live architecture (real FalkorDB + this monorepo index)
+
+Requires FalkorDB with codecortex already indexed (`~` thousands of Function nodes on `main`):
+
+```bash
+CORTEX_LIVE_ARCHITECTURE=1 cargo test -p cortex-analyzer --test architecture_live \
+  -- --nocapture --test-threads=1
+```
+
+Asserts non-zero Martin metrics / MI / path filter / CLI JSON against the live project graph (not mocks).

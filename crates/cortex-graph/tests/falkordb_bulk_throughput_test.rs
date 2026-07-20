@@ -114,7 +114,8 @@ async fn falkordb_bulk_throughput_benchmark() {
 
     FalkorDbClient::reset_profile();
     let t1 = Instant::now();
-    let bolts = client.bulk_upsert_edges(&edges).await.expect("edges");
+    let edge_result = client.bulk_upsert_edges(&edges).await.expect("edges");
+    let bolts = edge_result.bolt_executions;
     let edge_secs = t1.elapsed().as_secs_f64();
     let profile = FalkorDbClient::profile_snapshot(false);
 
@@ -126,10 +127,12 @@ async fn falkordb_bulk_throughput_benchmark() {
         nodes.len() as f64 / node_secs
     );
     eprintln!(
-        "edges: {} in {:.3}s ({:.0} edges/s), bolt_executions={}",
+        "edges: {} in {:.3}s ({:.0} edges/s), attempted={}, applied={}, bolt_executions={}",
         edges.len(),
         edge_secs,
         edges.len() as f64 / edge_secs,
+        edge_result.attempted,
+        edge_result.applied,
         bolts
     );
     eprintln!(

@@ -1,6 +1,8 @@
 use crate::bus::A2aBus;
 use crate::codec::envelope_to_message;
-use crate::cooperation::{CooperationArtifact, task_cooperation_metadata};
+use crate::cooperation::{
+    CooperationArtifact, primary_workflow_artifact, task_cooperation_metadata,
+};
 use crate::envelope::A2aEnvelope;
 use crate::manifest::RoleManifestRegistry;
 use crate::payload::{A2aPayload, RiskLevel};
@@ -1386,19 +1388,6 @@ impl A2aHub {
     }
 }
 
-fn artifact_kind<'a>(artifact: &'a ArtifactWire, data: &'a Value) -> Option<&'a str> {
-    artifact
-        .metadata
-        .as_ref()
-        .and_then(|m| m.get("artifactKind").or_else(|| m.get("artifact_kind")))
-        .and_then(Value::as_str)
-        .or_else(|| data.get("artifact_kind").and_then(Value::as_str))
-}
-
-fn is_non_result_artifact_kind(kind: Option<&str>) -> bool {
-    matches!(kind, Some("tool_delegation") | Some("planning"))
-}
-
 /// Evict oldest hub events when the in-memory ring exceeds `max`.
 fn trim_event_log(events: &mut Vec<A2aEnvelope>, max: usize) {
     if events.len() > max {
@@ -1407,51 +1396,10 @@ fn trim_event_log(events: &mut Vec<A2aEnvelope>, max: usize) {
     }
 }
 
-/// Pick the workflow completion payload from task artifacts (not spawn-time planning).
-fn primary_workflow_artifact(artifacts: &[ArtifactWire]) -> Option<Value> {
-    for artifact in artifacts {
-        let Some(data) = artifact.parts.first().and_then(|p| p.data.as_ref()) else {
-            continue;
-        };
-        let kind = artifact_kind(artifact, data);
-        if is_non_result_artifact_kind(kind) {
-            continue;
-        }
-        if data.get("patch").is_some() {
-            return Some(data.clone());
-        }
-        if kind == Some("workflow_result") {
-            return Some(data.clone());
-        }
-    }
-    for artifact in artifacts {
-        let Some(data) = artifact.parts.first().and_then(|p| p.data.as_ref()) else {
-            continue;
-        };
-        let kind = artifact_kind(artifact, data);
-        if is_non_result_artifact_kind(kind) {
-            continue;
-        }
-        if data.get("status").and_then(Value::as_str) == Some("completed") {
-            return Some(data.clone());
-        }
-    }
-    artifacts
-        .iter()
-        .filter_map(|artifact| {
-            let data = artifact.parts.first().and_then(|p| p.data.as_ref())?;
-            let kind = artifact_kind(artifact, data);
-            if is_non_result_artifact_kind(kind) {
-                return None;
-            }
-            Some(data.clone())
-        })
-        .next_back()
-}
-
 #[cfg(test)]
 mod hub_tests {
     use super::*;
+    use crate::cooperation::primary_workflow_artifact;
     use crate::wire::{A2aPart, ArtifactWire};
 
     fn artifact_with_kind(kind: &str, data: Value) -> ArtifactWire {
@@ -1479,18 +1427,31 @@ mod hub_tests {
                     "workflow": "consensus_review",
                     "task": "Fix deadlock",
                     "include_paths": ["src/transport.rs"],
+                    "budget_tokens": 6000,
+                }),
+            ),
+            artifact_with_kind(
+                "intelligence_pack",
+                json!({
+                    "workflow": "patch_plan",
+                    "task": "noise",
                 }),
             ),
             artifact_with_kind(
                 "workflow_result",
                 json!({
                     "status": "completed",
+                    "workflow": "patch_plan",
                     "patch": { "strategy": "ordered_mutex", "file": "src/transport.rs" },
                     "rounds": 1,
                 }),
             ),
         ];
         let picked = primary_workflow_artifact(&artifacts).expect("workflow result");
+        assert_eq!(
+            picked.get("status").and_then(Value::as_str),
+            Some("completed")
+        );
         assert_eq!(
             picked
                 .get("patch")

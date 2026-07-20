@@ -18,20 +18,19 @@ Language coverage follows runtime parser/indexer support (including Kotlin, Swif
 - bundle/LSP
 - advanced queries
 
+## Agent contract
+
+See [`AGENTS.md`](./AGENTS.md) for repo scope, freshness gates, envelope rules, A2A host contracts, and test commands.
+
 ## Recent updates
 
-- Added cross-project tools:
-  - `find_similar_across_projects`
-  - `find_shared_dependencies`
-  - `compare_api_surface`
-  - `search_across_projects`
-- Added navigation and review tools:
-  - `go_to_definition`
-  - `find_all_usages`
-  - `quick_info`
-  - `branch_structural_diff`
-  - `pr_review`
-- `pr_review` now supports diff-aware local input loading for branch/PR-style review scenarios.
+- `analyze_architecture` — Martin/MI/hotspots with freshness guard (`top_n`/`budget_tokens` `0` = whole project)
+- `analyze_code_smells` + thin relationship tools: `find_overrides`, `class_hierarchy`, `module_dependencies`, `find_call_chain`
+- Editor autoconfig: `manage_codecortex` actions `update` / `status` / `detect_editors`; Hermes `~/.hermes/config.yaml` `mcp_servers`
+- Graph tools scope via canonical `repository_path` (`scoped_analyzer_for_filters` / `with_repository_scope`)
+- `find_tests` filters on `repository_path` with parameterized Cypher
+- Added cross-project tools: `find_similar_across_projects`, `find_shared_dependencies`, `compare_api_surface`, `search_across_projects`
+- Navigation/review: `go_to_definition`, `find_all_usages`, `quick_info`, `branch_structural_diff`, `pr_review`
 
 ## Serve transports
 

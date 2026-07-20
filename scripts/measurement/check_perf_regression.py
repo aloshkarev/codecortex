@@ -34,7 +34,30 @@ def criterion_key(bench_dir: Path) -> str:
     return bench_dir.name
 
 
-def read_p95_ns(estimates_path: Path) -> int | None:
+def p95_from_samples(times: list[float | int]) -> int | None:
+    if not times:
+        return None
+    sorted_times = sorted(float(t) for t in times)
+    # Nearest-rank p95 (same formula as previous fallback path).
+    idx = int(len(sorted_times) * 0.95) - 1
+    idx = max(0, min(idx, len(sorted_times) - 1))
+    return int(sorted_times[idx])
+
+
+def read_p95_ns(bench_dir: Path) -> int | None:
+    """Prefer Criterion sample p95; fall back to estimates median if samples missing.
+
+    Budgets in perf_budget.json are documented as p95 nanoseconds. Older code
+    preferred estimates.json *median*, which under-reports tail latency vs p95.
+    """
+    sample_path = bench_dir / "sample.json"
+    if sample_path.is_file():
+        sample = json.loads(sample_path.read_text())
+        p95 = p95_from_samples(sample.get("times", []))
+        if p95 is not None:
+            return p95
+
+    estimates_path = bench_dir / "estimates.json"
     if not estimates_path.is_file():
         return None
     data = json.loads(estimates_path.read_text())
@@ -49,22 +72,18 @@ def collect_measurements(criterion_root: Path) -> dict[str, int]:
     out: dict[str, int] = {}
     if not criterion_root.is_dir():
         return out
-    for estimates in criterion_root.rglob("estimates.json"):
-        bench_dir = estimates.parent
-        key = criterion_key(bench_dir)
-        p95_path = bench_dir / "sample.json"
-        p95 = read_p95_ns(estimates)
-        if p95 is not None:
-            out[key] = p95
-            continue
-        if p95_path.is_file():
-            sample = json.loads(p95_path.read_text())
-            times = sample.get("times", [])
-            if times:
-                sorted_times = sorted(times)
-                idx = int(len(sorted_times) * 0.95) - 1
-                idx = max(0, min(idx, len(sorted_times) - 1))
-                out[key] = int(sorted_times[idx])
+    # Walk both sample.json and estimates.json parents so either artifact alone works.
+    seen: set[Path] = set()
+    for marker in ("sample.json", "estimates.json"):
+        for path in criterion_root.rglob(marker):
+            bench_dir = path.parent
+            if bench_dir in seen:
+                continue
+            seen.add(bench_dir)
+            key = criterion_key(bench_dir)
+            p95 = read_p95_ns(bench_dir)
+            if p95 is not None:
+                out[key] = p95
     return out
 
 

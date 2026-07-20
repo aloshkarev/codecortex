@@ -3,19 +3,28 @@
 use crate::falkordb_params::GraphParam;
 use crate::falkordb_params::prepare_cypher_query;
 use crate::falkordb_profile;
+use crate::timeout::MAX_QUERY_TIMEOUT;
 use cortex_core::{CortexConfig, CortexError, Result};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::{debug, instrument};
+
+/// Default per-`GRAPH.QUERY` wall-clock budget (covers bulk `UNWIND` batches).
+///
+/// Clamped to [`MAX_QUERY_TIMEOUT`]. Callers that need tighter budgets should wrap
+/// high-level work with [`crate::TimeoutExecutor`].
+pub const DEFAULT_GRAPH_QUERY_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// FalkorDB client using Redis protocol.
 #[derive(Clone)]
 pub struct FalkorDbClient {
     connection: Arc<Mutex<redis::aio::MultiplexedConnection>>,
     graph_name: String,
+    /// Wall-clock timeout for each `GRAPH.QUERY` (prevents hung Redis calls).
+    query_timeout: Duration,
 }
 
 impl FalkorDbClient {
@@ -34,9 +43,21 @@ impl FalkorDbClient {
         let falkor = Self {
             connection: Arc::new(Mutex::new(connection)),
             graph_name: config.falkordb_graph.clone(),
+            query_timeout: DEFAULT_GRAPH_QUERY_TIMEOUT.min(MAX_QUERY_TIMEOUT),
         };
         falkor.run("RETURN 1").await?;
         Ok(falkor)
+    }
+
+    /// Override the per-query timeout (clamped to [`MAX_QUERY_TIMEOUT`]).
+    pub fn with_query_timeout(mut self, timeout: Duration) -> Self {
+        self.query_timeout = timeout.clamp(Duration::from_millis(100), MAX_QUERY_TIMEOUT);
+        self
+    }
+
+    /// Current per-query timeout.
+    pub fn query_timeout(&self) -> Duration {
+        self.query_timeout
     }
 
     pub async fn run(&self, cypher: &str) -> Result<()> {
@@ -108,12 +129,21 @@ impl FalkorDbClient {
         let mut conn = self.connection.lock().await;
         let lock_wait = lock_t0.elapsed();
         let exec_t0 = Instant::now();
-        let result = redis::cmd("GRAPH.QUERY")
-            .arg(&self.graph_name)
-            .arg(query)
-            .query_async(&mut *conn)
-            .await
-            .map_err(|e| CortexError::Database(format!("FalkorDB GRAPH.QUERY failed: {e}")));
+        let result = tokio::time::timeout(self.query_timeout, async {
+            redis::cmd("GRAPH.QUERY")
+                .arg(&self.graph_name)
+                .arg(query)
+                .query_async(&mut *conn)
+                .await
+        })
+        .await
+        .map_err(|_| {
+            CortexError::Database(format!(
+                "FalkorDB GRAPH.QUERY timed out after {:?}",
+                self.query_timeout
+            ))
+        })?
+        .map_err(|e| CortexError::Database(format!("FalkorDB GRAPH.QUERY failed: {e}")));
         let wall = exec_t0.elapsed();
         if falkordb_profile::falkordb_profile_enabled() {
             falkordb_profile::record_query(query.len(), lock_wait, wall);

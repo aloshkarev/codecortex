@@ -63,12 +63,13 @@ pub async fn write_clone_edges_to_graph(
     chunk_size: usize,
     replace_existing: bool,
 ) -> Result<()> {
-    if pairs.is_empty() {
-        return Ok(());
-    }
-
+    // Clear before rewrite even when the new pair set is empty, so incremental
+    // clone detection does not leave stale SIMILAR_TO edges behind.
     if replace_existing {
         clear_similar_to_edges(client, repository_path).await?;
+    }
+    if pairs.is_empty() {
+        return Ok(());
     }
 
     let mut edges = Vec::with_capacity(pairs.len());

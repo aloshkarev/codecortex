@@ -237,12 +237,47 @@ pub struct ArchitectureReq {
     pub branch: Option<String>,
     /// Include only modules with these path prefixes
     pub include_paths: Option<Vec<String>>,
-    /// Soft token budget for capping module rows
+    /// Soft token budget for capping module rows (`0` = unlimited / whole project; default 6000)
     pub budget_tokens: Option<u64>,
-    /// Maximum module / hotspot rows (default 20)
+    /// Maximum module rows (`0` = all modules / whole project; default 20 for agents)
     pub top_n: Option<u64>,
     /// Optional minimum instability filter for unstable_modules list
     pub min_instability: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AnalyzeCodeSmellsReq {
+    /// Directory or file to scan (default: current project / cwd)
+    pub path: Option<String>,
+    /// Minimum severity: info | low | medium | high | critical (default: low)
+    pub min_severity: Option<String>,
+    /// Max source files to scan (default: 200)
+    pub max_files: Option<u64>,
+    /// Max smells to return (0 = all; default: 200)
+    pub limit: Option<u64>,
+    /// Skip graph-backed contextual smells
+    pub no_graph: Option<bool>,
+    pub include_paths: Option<Vec<String>>,
+    pub include_files: Option<Vec<String>>,
+    pub include_globs: Option<Vec<String>>,
+    pub exclude_paths: Option<Vec<String>>,
+    pub exclude_files: Option<Vec<String>>,
+    pub exclude_globs: Option<Vec<String>>,
+}
+
+/// Thin alias for graph relationship modes (overrides, hierarchy, deps, call chain).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RelationshipAliasReq {
+    pub target: Option<String>,
+    pub target2: Option<String>,
+    pub depth: Option<usize>,
+    pub include_paths: Option<Vec<String>>,
+    pub include_files: Option<Vec<String>>,
+    pub include_globs: Option<Vec<String>>,
+    pub exclude_paths: Option<Vec<String>>,
+    pub exclude_files: Option<Vec<String>>,
+    pub exclude_globs: Option<Vec<String>>,
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -530,7 +565,7 @@ pub struct A2aListPushConfigsReq {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ManageCodecortexReq {
     pub repo_path: Option<String>,
-    /// assess (default), bootstrap, or repair_plan
+    /// assess (default), bootstrap, update, status, detect_editors, or repair_plan
     pub action: Option<String>,
     /// Task description for recommend_tools
     pub task: Option<String>,
@@ -542,6 +577,8 @@ pub struct ManageCodecortexReq {
     pub watch_paths: Option<Vec<String>>,
     /// When true, queue graph indexing if freshness is stale/unknown
     pub auto_repair: Option<bool>,
+    /// Editor targets for bootstrap/update (cursor, hermes, …)
+    pub targets: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]

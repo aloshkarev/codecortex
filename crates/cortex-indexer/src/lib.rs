@@ -105,6 +105,7 @@
 //! - **`indexer_parse_pipeline_depth`** > 0 overlaps parsing of the next batch with graph writes for the current batch (bounded to one in-flight batch). **`indexer_parse_threads`**: unset uses host parallelism minus one (see [`crate::default_indexer_parse_threads`]); `0` uses the global Rayon pool; a positive value sets the pool size explicitly.
 
 pub mod build_detector;
+pub mod c_preprocess;
 mod clones;
 pub mod deleted_paths;
 mod edge_spill;

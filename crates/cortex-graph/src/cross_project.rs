@@ -101,10 +101,40 @@ impl CrossProjectQueryBuilder {
         client: &GraphClient,
         min_repos: usize,
     ) -> Result<Vec<Value>> {
+        self.find_similar_across_repos_filtered(client, min_repos, None)
+            .await
+    }
+
+    /// Like [`Self::find_similar_across_repos`] with optional case-insensitive name substring filter.
+    ///
+    /// The filter is applied in Cypher so it is not lost under `LIMIT` when many single-repo
+    /// symbols sort before the needle alphabetically.
+    pub async fn find_similar_across_repos_filtered(
+        &self,
+        client: &GraphClient,
+        min_repos: usize,
+        name_contains: Option<&str>,
+    ) -> Result<Vec<Value>> {
         let where_clause = self.build_scope_where("f");
+        let name_pred = if name_contains.is_some() {
+            // toLower CONTAINS for case-insensitive match (FalkorDB/Cypher).
+            " AND toLower(f.name) CONTAINS toLower($needle)"
+        } else {
+            ""
+        };
+        let match_where = if where_clause.is_empty() {
+            if name_contains.is_some() {
+                format!("WHERE true{name_pred}")
+            } else {
+                String::new()
+            }
+        } else {
+            // build_scope_where already returns "WHERE …"
+            format!("{where_clause}{name_pred}")
+        };
         let cypher = format!(
             "MATCH (f:Function)
-             {where_clause}
+             {match_where}
              WITH f.name AS name, collect(DISTINCT f.repository_path) AS repos,
                   collect({{path: f.path, repo: f.repository_path, line: f.line_number}}) AS locations
              WHERE size(repos) >= {min_repos}
@@ -112,7 +142,13 @@ impl CrossProjectQueryBuilder {
              ORDER BY repo_count DESC, name
              LIMIT 100"
         );
-        client.raw_query(&cypher).await
+        if let Some(needle) = name_contains {
+            client
+                .query_with_param(&cypher, "needle", needle)
+                .await
+        } else {
+            client.raw_query(&cypher).await
+        }
     }
 
     /// Compare two repositories: find functions that exist in both.
@@ -150,8 +186,8 @@ impl CrossProjectQueryBuilder {
              {where_clause}
              WITH n.repository_path AS repo, n.branch AS branch,
                   count(n) AS symbol_count,
-                  count(CASE WHEN n.kind = 'FUNCTION' THEN 1 END) AS functions,
-                  count(CASE WHEN n.kind = 'CLASS' THEN 1 END) AS classes
+                  count(CASE WHEN n.kind = 'Function' THEN 1 END) AS functions,
+                  count(CASE WHEN n.kind = 'Class' THEN 1 END) AS classes
              RETURN repo, branch, symbol_count, functions, classes
              ORDER BY repo, branch"
         );

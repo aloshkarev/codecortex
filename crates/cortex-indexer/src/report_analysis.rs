@@ -299,6 +299,8 @@ mod tests {
             build_systems: vec!["cargo".into()],
             compile_commands_loaded: 0,
             include_paths_count: 0,
+            parse_error_files: 0,
+            parse_error_nodes: 0,
             duration_secs: 4337.1,
             timed_out: false,
             branch: Some("main".into()),

@@ -2,31 +2,39 @@
 //!
 //! This crate provides:
 //! - `VectorStore` trait for abstracting vector database operations
-//! - `JsonStore` implementation using JSON storage for simplicity
+//! - `LanceStore` (default, feature `lancedb`) and `JsonStore` backends
 //! - `Embedder` trait for generating embeddings from text
-//! - OpenAI and Ollama embedding provider implementations
-//! - `HybridSearch` for combining graph and vector search
+//! - OpenAI, Ollama, hash/test, and static embedding providers
+//! - `HybridSearch` for vector + metadata ranking (RRF / intent priors)
 //!
 //! ## Architecture
 //!
 //! ```text
 //! ┌─────────────────────────────────────────────────────────────┐
 //! │                      HybridSearch                           │
-//! │  (Combines GraphClient + VectorStore for semantic search)   │
+//! │  Vector similarity + lexical/intent/freshness ranking       │
+//! │  (no graph client in this crate — graph_context is unused)  │
 //! └─────────────────────────────────────────────────────────────┘
 //!                               │
 //!           ┌───────────────────┴───────────────────┐
 //!           ▼                                       ▼
 //! ┌─────────────────────┐               ┌─────────────────────┐
 //! │    VectorStore      │               │    Embedder         │
-//! │    (JsonStore)      │               │ (OpenAI / Ollama)   │
+//! │ LanceStore|JsonStore│               │ OpenAI/Ollama/Test  │
 //! └─────────────────────┘               └─────────────────────┘
 //! ```
+//!
+//! ## Kind / freshness contracts
+//!
+//! - Metadata `kind` is a free-form lowercase string in examples/tests (`"function"`, `"file"`).
+//!   Callers that filter by kind must use the same casing they wrote at index time.
+//! - Freshness is stored under [`FRESHNESS_METADATA_KEY`] (`"freshness"`) with labels
+//!   matching `cortex_core::IndexFreshness::as_str()` (`fresh`, `stale`, …).
 //!
 //! ## Example
 //!
 //! ```rust,no_run
-//! use cortex_vector::{JsonStore, OpenAIEmbedder, HybridSearch, Embedder, VectorStore};
+//! use cortex_vector::{JsonStore, OpenAIEmbedder, Embedder, VectorStore};
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), cortex_vector::VectorError> {

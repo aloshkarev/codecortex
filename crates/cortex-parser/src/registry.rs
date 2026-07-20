@@ -36,8 +36,20 @@ impl ParserRegistry {
     }
 
     pub fn parser_for_path(&self, path: &Path) -> Result<Arc<dyn Parser>> {
-        let language = Language::from_path(path)
-            .ok_or_else(|| CortexError::UnsupportedLanguage(path.display().to_string()))?;
+        self.parser_for_path_with_source(path, None)
+    }
+
+    /// Prefer when source is available so `.h` headers can be classified as C++.
+    pub fn parser_for_path_with_source(
+        &self,
+        path: &Path,
+        source: Option<&str>,
+    ) -> Result<Arc<dyn Parser>> {
+        let language = match source {
+            Some(src) => Language::from_path_with_source(path, src),
+            None => Language::from_path(path),
+        }
+        .ok_or_else(|| CortexError::UnsupportedLanguage(path.display().to_string()))?;
         self.parsers.get(&language).cloned().ok_or_else(|| {
             let feature = match language {
                 Language::Rust => "lang-rust",

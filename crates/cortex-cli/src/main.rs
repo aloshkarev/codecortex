@@ -17,17 +17,22 @@
 //!
 //! | Command | Description |
 //! |---------|-------------|
-//! | `setup` | Initialize configuration |
-//! | `doctor` | Diagnose system status |
-//! | `index` | Index a directory or file |
-//! | `watch` | Watch for file changes |
-//! | `find` | Search for code entities |
-//! | `analyze` | Run code analysis |
-//! | `bundle` | Export/import graph data |
-//! | `config` | Manage configuration |
-//! | `mcp` | MCP server commands |
-//! | `completion` | Generate shell completions |
-//! | `interactive` | Start interactive REPL |
+//! | `setup` | Interactive setup wizard |
+//! | `doctor` | Diagnose system status and editor integrations |
+//! | `index` | Index a directory or file into FalkorDB |
+//! | `watch` / `unwatch` | File-system watch for incremental index |
+//! | `find` | Search entities (name, pattern, type, content, …) |
+//! | `analyze` | Callers, deps, architecture, smells, review, … |
+//! | `search` / `vector-index` | Semantic vector search and index |
+//! | `goto` / `usages` / `info` | Navigation helpers |
+//! | `project` | Project registry and branch context |
+//! | `bundle` | Export/import graph bundles |
+//! | `config` | Manage `~/.cortex/config.toml` |
+//! | `mcp` | MCP server start / tools / editor config |
+//! | `workspace bootstrap|update|status` | Agent pack + editor MCP autoconfig |
+//! | `daemon` / `jobs` | Background daemon and job queue |
+//! | `completion` | Shell completions |
+//! | `interactive` | REPL mode |
 //!
 //! ## Output Formats
 //!
@@ -35,20 +40,23 @@
 //!
 //! - `json` - Compact JSON (default)
 //! - `json-pretty` - Indented JSON
-//! - `yaml` - YAML format
-//! - `table` - Human-readable tables
+//! - `yaml` - YAML format (feature `rich-formats`)
+//! - `table` - Human-readable tables (feature `rich-formats`)
 //!
 //! ## Examples
 //!
 //! ```bash
-//! # Index a project
-//! cortex index /path/to/project
+//! # Index a project (use --project for multi-repo graphs)
+//! cortex index /path/to/project --force
 //!
-//! # Find all functions matching pattern
-//! cortex find name --pattern "handle_*"
+//! # Find entities by name pattern
+//! cortex find pattern "handle_*" --project /path/to/project
 //!
-//! # Analyze call graph
-//! cortex analyze callers --function "main"
+//! # Analyze call graph (positional symbol name — a Function, not a Struct alone)
+//! cortex analyze callers main --project /path/to/project
+//!
+//! # Architecture metrics for a crate path (0 = full project budget)
+//! cortex analyze architecture crates/cortex-analyzer --top-n 0 --budget-tokens 0
 //!
 //! # Start MCP server
 //! cortex mcp start
@@ -65,9 +73,8 @@ mod setup_wizard;
 
 use output::{OutputFormat, print_formatted};
 use scope::{
-    ProjectScope, default_project_scope_root, default_project_scope_root_str,
-    effective_search_repo_scope, filter_repository_stats_to_scope, merge_filters_with_scope,
-    navigation_scope, normalize_scope_path_str, resolve_project_scope,
+    ProjectScope, effective_search_repo_scope, filter_repository_stats_to_scope,
+    merge_filters_with_scope, navigation_scope, resolve_project_scope,
     resolved_graph_scope_for_default_project,
 };
 
@@ -90,8 +97,9 @@ use cortex_core::{CortexConfig, FileChangeType, FileDiff, GitOperations, SearchK
 use cortex_graph::{BundleStore, CrossProjectQueryBuilder, GraphClient, is_branch_index_current};
 use cortex_indexer::{IndexChangePlan, Indexer};
 use cortex_mcp::{
-    AgentPackInstallOptions, install_agent_pack, load_savings_report, reset_savings,
-    resolve_agent_pack, tool_cards, tool_names,
+    AgentPackInstallOptions, EditorConfigureMode, EditorConfigureOptions, configure_editors,
+    install_agent_pack, load_savings_report, reset_savings, resolve_agent_pack, tool_cards,
+    tool_names, workspace_editor_status,
 };
 use cortex_watcher::WatchSession;
 use indicatif::{ProgressBar, ProgressStyle};
@@ -112,45 +120,64 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum IndexModeArg {
+    /// Parse and write the full project (or include set) into the graph
     Full,
+    /// Index only files changed vs a base branch (requires git + `--base-branch`)
     IncrementalDiff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum McpTransportArg {
+    /// Standard input/output (default for editors and Claude Desktop)
     Stdio,
+    /// HTTP + Server-Sent Events
     HttpSse,
+    /// WebSocket
     Websocket,
+    /// Combined HTTP/SSE + WebSocket on one listen address
     Multi,
 }
 
 /// Optional MCP tool groups that can be enabled without environment variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum McpEnableFlag {
+    /// Context capsule tools (`get_context_capsule`, related pack tools)
     #[value(name = "context-capsule")]
     ContextCapsule,
+    /// Impact graph tools (`get_impact_graph`, blast-radius helpers)
     #[value(name = "impact-graph")]
     ImpactGraph,
+    /// Logic-flow / path search tools
     #[value(name = "logic-flow")]
     LogicFlow,
+    /// Index status / freshness tools
     #[value(name = "index-status")]
     IndexStatus,
+    /// File skeleton tools
     #[value(name = "skeleton")]
     Skeleton,
+    /// Workspace setup / bootstrap tools
     #[value(name = "workspace-setup")]
     WorkspaceSetup,
+    /// manage_codecortex multi-action tool
     #[value(name = "manage-codecortex")]
     ManageCodecortex,
+    /// LSP edge ingest tools
     #[value(name = "lsp-ingest")]
     LspIngest,
+    /// Full memory tool group (read + write)
     #[value(name = "memory")]
     Memory,
+    /// Memory read tools only
     #[value(name = "memory-read")]
     MemoryRead,
+    /// Memory write tools only
     #[value(name = "memory-write")]
     MemoryWrite,
+    /// Vector search read tools
     #[value(name = "vector-read")]
     VectorRead,
+    /// Vector index / write tools
     #[value(name = "vector-write")]
     VectorWrite,
 }
@@ -176,17 +203,27 @@ impl McpEnableFlag {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "cortex", version, about = "CodeCortex CLI toolkit")]
+#[command(
+    name = "cortex",
+    version,
+    about = "CodeCortex CLI — index, search, analyze, watch, and serve MCP/A2A code intelligence",
+    long_about = "CodeCortex command-line toolkit for local-first code graphs (FalkorDB), \
+vector search, architecture metrics, project registry, daemon watching, MCP server, \
+and A2A multi-agent workflows.\n\n\
+Most graph commands honor `--project` / `--all-projects`. Prefer a fresh index \
+(`cortex index`, `cortex doctor`) before architecture or impact analysis."
+)]
 struct Cli {
-    /// Output format (format, json-pretty, yaml, table)
+    /// Output format: json (default), json-pretty, yaml, or table
     #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Json)]
     format: OutputFormat,
+    /// Increase log verbosity (`-v`, `-vv`, …); uses RUST_LOG when set
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
     /// Search/analyze across all indexed projects (overrides project detection)
     #[arg(long, global = true)]
     all_projects: bool,
-    /// Explicitly scope to a specific project path
+    /// Explicitly scope to a specific project path (graph repository_path root)
     #[arg(long, global = true)]
     project: Option<PathBuf>,
     #[command(subcommand)]
@@ -209,12 +246,14 @@ enum Commands {
         #[command(subcommand)]
         command: McpCommand,
     },
-    /// Index source code in a directory
+    /// Index source code into the graph (and optional vector) stores
     Index {
+        /// File or directory to index (project root recommended for full branch index)
         path: String,
+        /// Force full re-index even when content hashes match
         #[arg(long)]
         force: bool,
-        /// Indexing mode
+        /// Indexing mode (full vs git incremental-diff)
         #[arg(long, value_enum, default_value_t = IndexModeArg::Full)]
         mode: IndexModeArg,
         /// Base branch to use for incremental-diff mode
@@ -236,51 +275,63 @@ enum Commands {
         #[arg(long)]
         wipe_branch_first: bool,
     },
-    /// Watch a directory for changes and update index
-    Watch { path: String },
+    /// Watch a directory for changes and update the index (daemon or process)
+    Watch {
+        /// Directory to watch (registered project path recommended)
+        path: String,
+    },
     /// Stop watching a directory
-    Unwatch { path: String },
-    /// Find specific types of code elements
+    Unwatch {
+        /// Directory previously passed to `watch`
+        path: String,
+    },
+    /// Find code entities by name, pattern, type, content, decorator, or argument
     Find {
         #[command(subcommand)]
         command: FindCommand,
     },
-    /// Analyze code structure and relationships
+    /// Analyze structure: callers, deps, dead code, smells, architecture, review, …
     Analyze {
         #[command(subcommand)]
         command: Box<AnalyzeCommand>,
     },
-    /// Create context bundles for LLMs
+    /// Export or import graph context bundles for offline LLM use
     Bundle {
         #[command(subcommand)]
         command: BundleCommand,
     },
-    /// Manage CodeCortex configuration
+    /// Show, set, migrate, or reset `~/.cortex/config.toml`
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// Clean caches and temporary files
+    /// Clean caches and temporary files under the CodeCortex data dir
     Clean,
-    /// List indexed repositories or other resources
+    /// List indexed repositories or other graph resources
     List,
-    /// Delete a repository from the index
-    Delete { path: String },
-    /// Show indexing and graph statistics
+    /// Delete a repository's nodes from the graph index
+    Delete {
+        /// Repository path (graph `repository_path` key)
+        path: String,
+    },
+    /// Show indexing and graph statistics for the current scope
     Stats,
     /// Analyze index run performance reports (phase timings, KPIs)
     IndexReport {
         #[command(subcommand)]
         command: IndexReportCommand,
     },
-    /// Execute a raw Cypher query against the graph
-    Query { cypher: String },
-    /// Manage background jobs
+    /// Execute a raw Cypher query against FalkorDB (prefer typed analyze/find when possible)
+    Query {
+        /// Cypher query text (use LIMIT; scope by repository_path when multi-repo)
+        cypher: String,
+    },
+    /// Manage background index/daemon jobs
     Jobs {
         #[command(subcommand)]
         command: JobsCommand,
     },
-    /// Internal debugging commands
+    /// Internal debugging commands (capsule, cache, trace, validate)
     Debug {
         #[command(subcommand)]
         command: DebugCommand,
@@ -452,7 +503,8 @@ enum WorkspaceCommand {
         /// Start directory watch after install
         #[arg(long)]
         watch: bool,
-        /// Comma-separated list of editor targets to configure (cursor,zed,grok,hermes,codex,gemini,claude,cli,all). Default enables common ones for broad automation (claude supported via explicit target, 'cli', or marker detection).
+        /// Comma-separated editor targets (cursor,zed,grok,hermes,codex,gemini,claude,cli,all).
+        /// Hermes is only auto-selected when detected (~/.hermes, HERMES_*, PATH) or listed explicitly.
         #[arg(
             long,
             value_delimiter = ',',
@@ -460,42 +512,65 @@ enum WorkspaceCommand {
         )]
         targets: Vec<String>,
     },
+    /// Merge-update MCP configs, refresh binary path, and re-sync pack skills/rules/hooks for selected editors
+    Update {
+        /// Project root (default: current directory)
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+        /// Agent pack root (default: CORTEX_AGENT_PACK or plugin/codecortex)
+        #[arg(long)]
+        pack: Option<PathBuf>,
+        /// Comma-separated targets (default: cursor,hermes — primary automated update surface)
+        #[arg(long, value_delimiter = ',', default_value = "cursor,hermes")]
+        targets: Vec<String>,
+        /// Skip agent pack re-sync (MCP merge only)
+        #[arg(long)]
+        mcp_only: bool,
+    },
+    /// Report detected editors and installed MCP/skills/rules surface
+    Status {
+        /// Project root (default: current directory)
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 enum McpCommand {
+    /// Start the MCP server (stdio by default; HTTP/WS with --transport)
     Start {
-        /// MCP transport mode.
+        /// MCP transport mode (stdio, http-sse, websocket, multi)
         #[arg(long, value_enum, default_value_t = McpTransportArg::Stdio)]
         transport: McpTransportArg,
-        /// Listen address for network transports.
+        /// Listen address for network transports (loopback by default)
         #[arg(long, default_value = "127.0.0.1:3001")]
         listen: SocketAddr,
-        /// Optional bearer token for HTTP/WS auth.
+        /// Optional bearer token for HTTP/WS auth
         #[arg(long)]
         token: Option<String>,
-        /// Read bearer token from an environment variable.
+        /// Read bearer token from an environment variable
         #[arg(long = "token-env")]
         token_env: Option<String>,
-        /// Allow non-loopback listen addresses.
+        /// Allow non-loopback listen addresses (requires conscious remote bind)
         #[arg(long, default_value_t = false)]
         allow_remote: bool,
-        /// Maximum concurrent network clients.
+        /// Maximum concurrent network clients
         #[arg(long, default_value_t = 64)]
         max_clients: usize,
-        /// Idle timeout for websocket clients.
+        /// Idle timeout for websocket clients (seconds)
         #[arg(long = "idle-timeout-secs", default_value_t = 600)]
         idle_timeout_secs: u64,
-        /// Enable optional MCP tools or tool groups. Repeat to enable multiple.
+        /// Enable optional MCP tools or tool groups (repeatable)
         #[arg(long = "enable", value_enum, value_name = "TOOL")]
         enable: Vec<McpEnableFlag>,
     },
+    /// List MCP tools exposed by this build (names and optional metadata)
     Tools {
-        /// Include cost, timeout, token, index, and privacy metadata.
+        /// Include cost, timeout, token, index, and privacy metadata
         #[arg(long)]
         metadata: bool,
     },
-    /// Generate ready-to-use MCP config (and optional A2A subagent wiring) for popular editors/CLIs.
+    /// Generate ready-to-use MCP config (and optional A2A subagent wiring) for popular editors/CLIs
     Config {
         /// Target editor/CLI (cursor, zed, hermes, codex, claude, gemini, grok). Workspace bootstrap + .ai-sync also supports these via [targets].
         #[arg(long = "for", value_name = "EDITOR")]
@@ -506,16 +581,24 @@ enum McpCommand {
         /// Output format for the generated config
         #[arg(long = "output-format", value_enum, default_value_t = ConfigFormat::Json)]
         output_format: ConfigFormat,
-        /// Write/apply the generated config to the editor's conventional project location (e.g. .cursor/mcp.json, .grok/mcp.json, mcp.json) instead of (or in addition to) printing. Safe for project files.
+        /// Write/apply the generated config to the editor's conventional location.
+        /// Hermes: ~/.hermes/config.yaml mcp_servers (not Codex JSON).
+        /// Cursor: merge .cursor/mcp.json mcpServers without wiping siblings.
         #[arg(long, short = 'w')]
         write: bool,
+        /// Refresh existing MCP entry (command/args) using non-destructive merge
+        #[arg(long)]
+        update: bool,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum ConfigFormat {
+    /// JSON (Cursor / many editors)
     Json,
+    /// TOML snippet
     Toml,
+    /// Plain text / comments-friendly dump
     Text,
 }
 
@@ -536,47 +619,86 @@ enum DaemonCommand {
 
 #[derive(Debug, Subcommand)]
 enum FindCommand {
-    Name { name: String },
-    Pattern { pattern: String },
-    Type { kind: String },
-    Content { query: String },
-    Decorator { name: String },
-    Argument { name: String },
+    /// Find entities by exact or substring name
+    Name {
+        /// Symbol or entity name
+        name: String,
+    },
+    /// Find entities matching a name glob/pattern
+    Pattern {
+        /// Pattern (e.g. handle_*, *Service)
+        pattern: String,
+    },
+    /// Find entities of a given kind (function, class, method, struct, …)
+    Type {
+        /// Entity kind filter
+        kind: String,
+    },
+    /// Search entity source/content text
+    Content {
+        /// Free-text query
+        query: String,
+    },
+    /// Find entities with a given decorator/annotation name
+    Decorator {
+        /// Decorator name (language-specific)
+        name: String,
+    },
+    /// Find functions/methods taking a parameter with this name
+    Argument {
+        /// Parameter / argument name
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 enum AnalyzeCommand {
+    /// List functions that call the target symbol
     Callers(TargetArg),
+    /// List functions called by the target symbol
     Callees(TargetArg),
+    /// Find call-chain paths between two functions
     Chain {
+        /// Source function name
         from: String,
+        /// Destination function name
         to: String,
+        /// Maximum call-chain depth (default from analyzer)
         #[arg(long)]
         depth: Option<usize>,
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
     },
+    /// Show type hierarchy (inherits / implements) for a class, struct, or trait
     Hierarchy {
+        /// Type name (class, struct, trait, interface)
         class: String,
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
     },
+    /// Module/crate dependency importers (IMPORTS or call-path fallback)
     Deps {
+        /// Module, crate, or path fragment (e.g. cortex-analyzer)
         module: String,
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
     },
+    /// List functions with no inbound callers (heuristic dead code)
     DeadCode {
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
     },
+    /// Rank functions by cyclomatic complexity
     Complexity {
+        /// Number of top results
         #[arg(long, default_value_t = 20)]
         top: usize,
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
     },
+    /// Find methods with the same name on different owners (MEMBER_OF / overrides)
     Overrides {
+        /// Method name (e.g. new, role)
         method: String,
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
@@ -676,11 +798,11 @@ enum AnalyzeCommand {
         /// Repository or subdirectory path (default: cwd / project root context)
         #[arg(default_value = ".")]
         path: String,
-        /// Maximum module rows to return
-        #[arg(long, default_value_t = 20)]
+        /// Maximum module rows to return (`0` = all modules / whole project)
+        #[arg(long, default_value_t = 0)]
         top_n: usize,
-        /// Soft token budget for capping report size
-        #[arg(long, default_value_t = 6000)]
+        /// Soft token budget for capping report size (`0` = unlimited / whole project)
+        #[arg(long, default_value_t = 0)]
         budget_tokens: usize,
         /// Minimum instability to highlight unstable modules (informational filter on hotspot list)
         #[arg(long)]
@@ -713,32 +835,47 @@ enum AnalyzeCommand {
 
 #[derive(Debug, Subcommand)]
 enum BundleCommand {
+    /// Export a repository subgraph to a portable bundle file
     Export {
+        /// Output path for the bundle
         output: PathBuf,
+        /// Repository path to export (default: current project scope)
         #[arg(long)]
         repo: Option<PathBuf>,
     },
+    /// Import a previously exported bundle into the graph
     Import {
+        /// Path to the bundle file
         path: PathBuf,
     },
 }
 
 #[derive(Debug, Subcommand)]
 enum ConfigCommand {
+    /// Print the effective configuration (resolved paths and defaults)
     Show,
+    /// Set a configuration key in ~/.cortex/config.toml
     Set {
+        /// Config key (dot path where supported)
         key: String,
+        /// New value
         value: String,
     },
     /// Rewrite legacy Memgraph/Grafeo keys to FalkorDB names in ~/.cortex/config.toml
     Migrate,
+    /// Reset configuration to defaults (destructive to local config file)
     Reset,
 }
 
 #[derive(Debug, Subcommand)]
 enum JobsCommand {
+    /// List background jobs known to the daemon / job store
     List,
-    Status { id: String },
+    /// Show status of a single job by id
+    Status {
+        /// Job identifier
+        id: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -794,6 +931,7 @@ enum DebugCommand {
 
 #[derive(Debug, Args)]
 struct TargetArg {
+    /// Symbol name (function or method); use a real Function name, not a Struct type alone
     target: String,
     #[command(flatten)]
     filters: AnalyzeFilterArgs,
@@ -1157,6 +1295,13 @@ async fn run_workspace_command(
             watch,
             targets,
         } => run_workspace_bootstrap(path, pack, overwrite, watch, targets, format).await,
+        WorkspaceCommand::Update {
+            path,
+            pack,
+            targets,
+            mcp_only,
+        } => run_workspace_update(path, pack, targets, mcp_only, format).await,
+        WorkspaceCommand::Status { path } => run_workspace_status(path, format),
     }
 }
 
@@ -1179,28 +1324,6 @@ async fn run_workspace_bootstrap(
         })?,
     };
 
-    // Auto-detect editors present in workspace for broader automation if 'all' or broad default used
-    let mut detected = Vec::new();
-    if repo_path.join(".cursor").exists() {
-        detected.push("cursor".to_string());
-    }
-    if repo_path.join(".grok").exists() || repo_path.join(".grok/settings.json").exists() {
-        detected.push("grok".to_string());
-    }
-    if repo_path.join("GEMINI.md").exists() {
-        detected.push("gemini".to_string());
-    }
-    if repo_path.join("AGENTS.md").exists() {
-        detected.push("codex".to_string());
-        detected.push("hermes".to_string());
-    }
-    if repo_path.join(".config/zed/settings.json").exists() || repo_path.join(".zed").exists() {
-        detected.push("zed".to_string());
-    }
-    if repo_path.join(".config/claude").exists() || repo_path.join("CLAUDE.md").exists() {
-        detected.push("claude".to_string());
-    }
-
     // Fetch real ProjectProfile
     let mut project_profile: Option<cortex_core::ProjectProfile> = None;
     let config = CortexConfig::load()?;
@@ -1214,30 +1337,22 @@ async fn run_workspace_bootstrap(
         }
     }
 
+    // Multi-evidence editor detection + non-destructive MCP writers (Hermes YAML, Cursor merge)
+    let editor_cfg = configure_editors(EditorConfigureOptions {
+        repo_path: repo_path.clone(),
+        targets: targets.clone(),
+        mode: EditorConfigureMode::Install,
+        home: std::env::var_os("HOME").map(PathBuf::from),
+        command: None,
+        backup: overwrite,
+        include_safe_defaults: true,
+    });
+    let effective_targets = editor_cfg.targets.clone();
+
     let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &pack_root);
     opts.overwrite = overwrite;
     opts.non_interactive = overwrite;
     opts.profile = project_profile.clone();
-    let mut effective_targets = if targets.is_empty() || targets.iter().any(|t| t == "all") {
-        vec![
-            "cursor".to_string(),
-            "zed".to_string(),
-            "grok".to_string(),
-            "hermes".to_string(),
-            "codex".to_string(),
-            "gemini".to_string(),
-            "claude".to_string(),
-            "cli".to_string(),
-        ]
-    } else {
-        targets.clone()
-    };
-    // Merge detected editors (unique)
-    for d in detected {
-        if !effective_targets.iter().any(|t| t == &d) {
-            effective_targets.push(d);
-        }
-    }
     opts.targets = Some(effective_targets.clone());
     opts.install_skills = true;
     opts.install_agents = true;
@@ -1255,47 +1370,9 @@ async fn run_workspace_bootstrap(
 
     let mut out = serde_json::json!({
         "agent_pack": result,
+        "editor_config": editor_cfg,
         "watch": null
     });
-
-    // Additionally, write editor-specific mcp configs for all targets (beyond what pack does)
-    // This ensures full automation for mcp setup per editor.
-    for t in &effective_targets {
-        let ed = t.to_lowercase();
-        let mut snippet =
-            generate_editor_mcp_config(&ed, false, &project_profile, &serde_json::json!({}));
-        if let Some(obj) = snippet.as_object_mut() {
-            obj.remove("profile_hint");
-            obj.remove("a2a_guidance");
-        }
-        let (p, final_snippet) = match ed.as_str() {
-            "cursor" | "claude" => (".cursor/mcp.json", snippet),
-            "grok" => (".grok/mcp.json", snippet),
-            "zed" => (
-                "zed-context-servers.json",
-                serde_json::json!({
-                    "context_servers": {
-                        "codecortex": {
-                            "source": "custom",
-                            "command": "cortex",
-                            "args": ["mcp", "start"]
-                        }
-                    }
-                }),
-            ),
-            "codex" | "hermes" => (".config/codex/mcp.json", snippet),
-            "gemini" => ("gemini-mcp.json", snippet),
-            _ => ("mcp.json", snippet),
-        };
-        let path = repo_path.join(p);
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let should_w = !path.exists() || overwrite;
-        if should_w && let Ok(s) = serde_json::to_string_pretty(&final_snippet) {
-            let _ = std::fs::write(&path, s);
-        }
-    }
 
     // Populate .ai-sync.toml
     // Use profile if available for rich activation; always ensure [targets] for editors.
@@ -1414,10 +1491,12 @@ alwaysApply: true
                     "GEMINI.md".to_string(),
                     Some("# CodeCortex for Gemini (basic)\n".to_string()),
                 ),
-                "codex" | "hermes" => (
+                "codex" => (
                     "AGENTS.md".to_string(),
                     Some("<!-- managed-by: codecortex -->\n# CodeCortex (basic)\n".to_string()),
                 ),
+                // Hermes AGENTS.md section is merged by editor_config HermesWriter
+                "hermes" => (String::new(), None),
                 "claude" | "cli" => (
                     "CLAUDE.md".to_string(),
                     Some("# CodeCortex (basic)\n".to_string()),
@@ -1616,6 +1695,70 @@ alwaysApply: true
     Ok(())
 }
 
+async fn run_workspace_update(
+    path: Option<PathBuf>,
+    pack: Option<PathBuf>,
+    targets: Vec<String>,
+    mcp_only: bool,
+    format: OutputFormat,
+) -> anyhow::Result<()> {
+    let repo_path =
+        path.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    let editor_cfg = configure_editors(EditorConfigureOptions {
+        repo_path: repo_path.clone(),
+        targets: targets.clone(),
+        mode: EditorConfigureMode::Update,
+        home: std::env::var_os("HOME").map(PathBuf::from),
+        command: None,
+        backup: true,
+        include_safe_defaults: false,
+    });
+    let cfg_targets = editor_cfg.targets.clone();
+
+    let mut out = serde_json::json!({
+        "editor_config": editor_cfg,
+        "agent_pack": null,
+    });
+
+    if !mcp_only {
+        let pack_root = match pack {
+            Some(p) => p,
+            None => resolve_agent_pack(&repo_path, None).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "agent pack not found: set CORTEX_AGENT_PACK or run from a repo containing plugin/codecortex"
+                )
+            })?,
+        };
+        let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &pack_root);
+        opts.overwrite = true;
+        opts.non_interactive = true;
+        opts.targets = Some(cfg_targets.clone());
+        opts.install_skills = true;
+        opts.install_agents = true;
+        opts.install_hooks = cfg_targets.iter().any(|t| t == "cursor" || t == "grok");
+        opts.install_rules = cfg_targets.iter().any(|t| t == "cursor" || t == "zed");
+        opts.install_mcp = false; // MCP handled by configure_editors merge
+        opts.install_cursor_mcp = false;
+        match install_agent_pack(opts) {
+            Ok(result) => out["agent_pack"] = serde_json::to_value(result)?,
+            Err(e) => out["agent_pack_error"] = serde_json::json!(e.to_string()),
+        }
+    }
+
+    print_formatted(format, &out)?;
+    Ok(())
+}
+
+fn run_workspace_status(path: Option<PathBuf>, format: OutputFormat) -> anyhow::Result<()> {
+    let repo_path =
+        path.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let status = workspace_editor_status(&repo_path, home.as_deref());
+    print_formatted(format, &serde_json::to_value(status)?)?;
+    Ok(())
+}
+
 async fn run_daemon_command(command: DaemonCommand, format: OutputFormat) -> anyhow::Result<()> {
     let paths = cortex_watcher::DaemonPaths::default_paths();
     match command {
@@ -1755,6 +1898,7 @@ async fn run_mcp(
             with_a2a,
             output_format,
             write,
+            update,
         } => {
             let editor = for_editor.to_lowercase().replace([' ', '-'], "");
             // Fetch profile for richer config if graph available (increase effectiveness)
@@ -1810,94 +1954,48 @@ async fn run_mcp(
                 }
             }
             let snippet = generate_editor_mcp_config(&editor, with_a2a, &profile, &relevant);
-            if write {
-                match editor.as_str() {
-                    "cursor" | "claude" => {
-                        let p = std::path::Path::new(".cursor/mcp.json");
-                        if let Some(parent) = p.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
-                            let _ = std::fs::write(p, s);
-                            println!("Wrote {}", p.display());
-                        }
-                        if editor == "claude" {
-                            let cp = std::path::Path::new(".claude/mcp.json");
-                            if let Some(parent) = cp.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
-                            if let Ok(s) = serde_json::to_string_pretty(&snippet) {
-                                let _ = std::fs::write(cp, s);
-                                println!("Wrote {}", cp.display());
-                            }
-                        }
+            if write || update {
+                // Prefer shared merge writers for cursor + hermes (update-safe)
+                let repo = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                let mode = if update {
+                    EditorConfigureMode::Update
+                } else {
+                    EditorConfigureMode::Install
+                };
+                if matches!(editor.as_str(), "cursor" | "hermes" | "claude" | "grok" | "codex" | "zed" | "gemini") {
+                    let cfg = configure_editors(EditorConfigureOptions {
+                        repo_path: repo.clone(),
+                        targets: vec![if editor == "claude" {
+                            "claude".into()
+                        } else {
+                            editor.clone()
+                        }],
+                        mode,
+                        home: std::env::var_os("HOME").map(PathBuf::from),
+                        command: None,
+                        backup: update,
+                        include_safe_defaults: false,
+                    });
+                    for a in &cfg.actions {
+                        println!("{a}");
                     }
-                    "grok" | "grokcli" | "grokbuild" => {
-                        let p = std::path::Path::new(".grok/mcp.json");
-                        if let Some(parent) = p.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
-                            let _ = std::fs::write(p, s);
-                            println!("Wrote {}", p.display());
-                        }
+                    for w in &cfg.warnings {
+                        eprintln!("warning: {w}");
                     }
-                    "zed" => {
-                        // For Zed, the config uses "context_servers" not "mcpServers"
-                        let zed_snippet = serde_json::json!({
-                            "context_servers": {
-                                "codecortex": {
-                                    "source": "custom",
-                                    "command": "cortex",
-                                    "args": ["mcp", "start"]
-                                }
-                            }
-                        });
-                        let p = std::path::Path::new("zed-context-servers.json");
-                        if let Ok(s) = serde_json::to_string_pretty(&zed_snippet) {
-                            let _ = std::fs::write(p, s);
+                    if editor == "hermes" {
+                        // Print YAML shape for operators
+                        if let Some(h) = &cfg.hermes {
                             println!(
-                                "Wrote {} (merge 'context_servers' into ~/.config/zed/settings.json)",
-                                p.display()
+                                "Hermes MCP: {} (command={})",
+                                h.config_path, h.command
                             );
                         }
                     }
-                    "codex" | "hermes" => {
-                        // Common locations for Codex/Hermes style
-                        let p = std::path::Path::new(".config/codex/mcp.json"); // or similar for hermes
-                        if let Some(parent) = p.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
-                            let _ = std::fs::write(p, s);
-                            println!(
-                                "Wrote {} (or merge for your Codex/Hermes install)",
-                                p.display()
-                            );
-                        }
-                        // also project level
-                        let p2 = std::path::Path::new("mcp.json");
-                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
-                            let _ = std::fs::write(p2, s);
-                            println!("Wrote {}", p2.display());
-                        }
-                    }
-                    "gemini" => {
-                        let p = std::path::Path::new("GEMINI_MCP.json");
-                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
-                            let _ = std::fs::write(p, s);
-                            println!(
-                                "Wrote {} (include in Gemini config or instructions)",
-                                p.display()
-                            );
-                        }
-                    }
-                    _ => {
-                        let p = std::path::Path::new("mcp.json");
-                        if let Ok(s) = serde_json::to_string_pretty(&snippet) {
-                            let _ = std::fs::write(p, s);
-                            println!("Wrote {}", p.display());
-                        }
+                } else {
+                    let p = std::path::Path::new("mcp.json");
+                    if let Ok(s) = serde_json::to_string_pretty(&snippet) {
+                        let _ = std::fs::write(p, s);
+                        println!("Wrote {}", p.display());
                     }
                 }
             }
@@ -2002,7 +2100,14 @@ fn generate_editor_mcp_config(
                 "codecortex": { "command": "cortex", "args": ["mcp", "start"] }
             }
         }),
-        "hermes" | "gemini" => serde_json::json!({
+        "hermes" => serde_json::json!({
+            "note": "Hermes Agent uses ~/.hermes/config.yaml mcp_servers (YAML), not Cursor mcpServers JSON. Use cortex mcp config --for hermes -w",
+            "mcp_servers": {
+                "codecortex": { "command": "cortex", "args": ["mcp", "start"] }
+            },
+            "config_path": "~/.hermes/config.yaml"
+        }),
+        "gemini" => serde_json::json!({
             "mcpServers": {
                 "codecortex": { "command": "cortex", "args": ["mcp", "start"] }
             }
@@ -2058,8 +2163,11 @@ fn generate_editor_mcp_config(
         "zed" => {
             format!("context_servers set. Add A2A orchestration to Zed instructions. Spawn via MCP then use suggested_next_tools. Use prompt-engineering skill for Gemini/Qwen-style instructions. Profile-aware: use get_project_profile + bootstrap.{}{}", profile_info, catalog_note)
         }
-        "codex" | "hermes" => {
-            format!("MCP stdio. Inject codecortex_a2a_* prompts or model-specific system from codecortex_generate_model_prompt (gpt-5.5 / kimi). Enable A2A in config and prefer spawn for reviews. Use profile-driven bootstrap for autoconfig.{}{}", profile_info, catalog_note)
+        "codex" => {
+            format!("MCP stdio via .config/codex/mcp.json. Inject codecortex_a2a_* prompts. Enable A2A and prefer spawn for reviews. Bootstrap for AGENTS.md.{}{}", profile_info, catalog_note)
+        }
+        "hermes" => {
+            format!("Hermes Agent: write mcp_servers.codecortex in ~/.hermes/config.yaml (cortex mcp config --for hermes -w / workspace update --targets hermes). Project AGENTS.md for guidance. A2A via cortex_a2a_* when enabled.{}{}", profile_info, catalog_note)
         }
         "grok" | "grokcli" | "grokbuild" => {
             format!("MCP via mcpServers (usually ~/.grok/settings.json or .grok/settings.json or auto-discovered by Grok Build). Grok auto-imports AGENTS.md, plugins, hooks, skills from project. Use cortex mcp config --for grok --with-a2a and run plugin/codecortex/grok/install.sh (or cortex workspace bootstrap for [targets] grok+zed+hermes + .ai-sync). Profile autoconfig: bootstrap writes .grok/project-guidance.md + spawns A2A.{}{}", profile_info, catalog_note)
@@ -2601,14 +2709,20 @@ async fn run_find(
     scope: &ProjectScope,
 ) -> anyhow::Result<()> {
     let graph = GraphClient::connect(config).await?;
-    let analyzer = Analyzer::new(graph.clone());
+    let mut analyzer = Analyzer::new(graph.clone());
     match scope {
         ProjectScope::SingleProject {
-            repository_path, ..
+            repository_path,
+            branch,
         }
         | ProjectScope::ExplicitProject {
-            repository_path, ..
+            repository_path,
+            branch,
         } => {
+            // Prefer repository_path property scope over path CONTAINS — node.path may be
+            // relative while repository_path is the absolute graph key.
+            analyzer =
+                analyzer.with_repository_scope(repository_path.clone(), branch.clone());
             let scoped_filters = AnalyzePathFilters {
                 include_paths: vec![repository_path.clone()],
                 include_files: Vec::new(),
@@ -2620,22 +2734,22 @@ async fn run_find(
             let out = match command {
                 FindCommand::Name { name } => {
                     analyzer
-                        .find_code(&name, SearchKind::Name, Some(repository_path))
+                        .find_code(&name, SearchKind::Name, None)
                         .await?
                 }
                 FindCommand::Pattern { pattern } => {
                     analyzer
-                        .find_code(&pattern, SearchKind::Pattern, Some(repository_path))
+                        .find_code(&pattern, SearchKind::Pattern, None)
                         .await?
                 }
                 FindCommand::Type { kind } => {
                     analyzer
-                        .find_code(&kind, SearchKind::Type, Some(repository_path))
+                        .find_code(&kind, SearchKind::Type, None)
                         .await?
                 }
                 FindCommand::Content { query } => {
                     analyzer
-                        .find_code(&query, SearchKind::Content, Some(repository_path))
+                        .find_code(&query, SearchKind::Content, None)
                         .await?
                 }
                 FindCommand::Decorator { name } => {
@@ -2680,6 +2794,18 @@ async fn run_find(
     Ok(())
 }
 
+/// Wrap analyze rows; when empty, return a diagnostic object instead of `[]`.
+fn analyze_rows_or_empty(rows: Vec<serde_json::Value>, empty_reason: String) -> serde_json::Value {
+    if rows.is_empty() {
+        serde_json::json!({
+            "results": [],
+            "empty_reason": empty_reason,
+        })
+    } else {
+        serde_json::Value::Array(rows)
+    }
+}
+
 async fn run_analyze(
     config: &CortexConfig,
     command: AnalyzeCommand,
@@ -2702,6 +2828,7 @@ async fn run_analyze(
             *min_instability,
             &filters.to_filters(),
             format,
+            scope,
         )
         .await;
     }
@@ -2724,6 +2851,7 @@ async fn run_analyze(
             &filters.to_filters(),
             format,
             *no_graph,
+            scope,
         )
         .await;
     }
@@ -2808,19 +2936,27 @@ async fn run_analyze(
     let out = match command {
         AnalyzeCommand::Callers(TargetArg { target, filters }) => {
             let filter_obj = merge_filters_with_scope(filters.to_filters(), scope);
-            serde_json::to_value(
-                analyzer
-                    .callers_with_filters(&target, Some(&filter_obj))
-                    .await?,
-            )?
+            let rows = analyzer
+                .callers_with_filters(&target, Some(&filter_obj))
+                .await?;
+            analyze_rows_or_empty(
+                rows,
+                format!(
+                    "No CALLS edges into function '{target}'. Prefer a Function name with inbound CALLS (not a Struct/Trait type name)."
+                ),
+            )
         }
         AnalyzeCommand::Callees(TargetArg { target, filters }) => {
             let filter_obj = merge_filters_with_scope(filters.to_filters(), scope);
-            serde_json::to_value(
-                analyzer
-                    .callees_with_filters(&target, Some(&filter_obj))
-                    .await?,
-            )?
+            let rows = analyzer
+                .callees_with_filters(&target, Some(&filter_obj))
+                .await?;
+            analyze_rows_or_empty(
+                rows,
+                format!(
+                    "No outbound CALLS from function '{target}'. Prefer a Function name with callees."
+                ),
+            )
         }
         AnalyzeCommand::Chain {
             from,
@@ -2829,27 +2965,39 @@ async fn run_analyze(
             filters,
         } => {
             let filter_obj = merge_filters_with_scope(filters.to_filters(), scope);
-            serde_json::to_value(
-                analyzer
-                    .call_chain_with_filters(&from, &to, depth, Some(&filter_obj))
-                    .await?,
-            )?
+            let rows = analyzer
+                .call_chain_with_filters(&from, &to, depth, Some(&filter_obj))
+                .await?;
+            analyze_rows_or_empty(
+                rows,
+                format!(
+                    "No call chain from '{from}' to '{to}' within depth (default 8, max 15). Both ends must be Function nodes connected by CALLS."
+                ),
+            )
         }
         AnalyzeCommand::Hierarchy { class, filters } => {
             let filter_obj = merge_filters_with_scope(filters.to_filters(), scope);
-            serde_json::to_value(
-                analyzer
-                    .class_hierarchy_with_filters(&class, Some(&filter_obj))
-                    .await?,
-            )?
+            let rows = analyzer
+                .class_hierarchy_with_filters(&class, Some(&filter_obj))
+                .await?;
+            analyze_rows_or_empty(
+                rows,
+                format!(
+                    "No INHERITS/IMPLEMENTS hierarchy for '{class}'. Try a Struct/Trait/Class name that implements a trait (e.g. AnalyzerRunner)."
+                ),
+            )
         }
         AnalyzeCommand::Deps { module, filters } => {
             let filter_obj = merge_filters_with_scope(filters.to_filters(), scope);
-            serde_json::to_value(
-                analyzer
-                    .module_dependencies_with_filters(&module, Some(&filter_obj))
-                    .await?,
-            )?
+            let rows = analyzer
+                .module_dependencies_with_filters(&module, Some(&filter_obj))
+                .await?;
+            analyze_rows_or_empty(
+                rows,
+                format!(
+                    "No importers for module '{module}'. `deps` expects a crate/module path fragment (e.g. cortex_analyzer or cortex-analyzer). Uses File-[:IMPORTS]->Module when present, else cross-module CALLS by path."
+                ),
+            )
         }
         AnalyzeCommand::DeadCode { filters } => {
             let filter_obj = merge_filters_with_scope(filters.to_filters(), scope);
@@ -2865,27 +3013,71 @@ async fn run_analyze(
         }
         AnalyzeCommand::Overrides { method, filters } => {
             let filter_obj = merge_filters_with_scope(filters.to_filters(), scope);
-            serde_json::to_value(
-                analyzer
-                    .overrides_with_filters(&method, Some(&filter_obj))
-                    .await?,
-            )?
+            let rows = analyzer
+                .overrides_with_filters(&method, Some(&filter_obj))
+                .await?;
+            analyze_rows_or_empty(
+                rows,
+                format!(
+                    "No MEMBER_OF/DEFINED_IN owner for method '{method}'. Prefer an impl method name (e.g. new) that is linked to a Struct/Trait."
+                ),
+            )
         }
         AnalyzeCommand::Similar { symbol, min_repos } => {
-            let rows = CrossProjectAnalyzer::new(graph.clone())
+            let cross = CrossProjectAnalyzer::new(graph.clone());
+            let rows = cross
                 .find_similar_symbols(Some(&symbol), min_repos)
                 .await?;
-            serde_json::to_value(serde_json::json!({
+            let mut out = serde_json::json!({
                 "symbol": symbol,
                 "min_repos": min_repos,
                 "results": rows,
-            }))?
+            });
+            if out["results"]
+                .as_array()
+                .map(|a| a.is_empty())
+                .unwrap_or(true)
+            {
+                let repo_count = cross_project_repo_count(&graph).await.unwrap_or(0);
+                out["empty_reason"] = serde_json::json!(
+                    if repo_count < min_repos {
+                        format!(
+                            "Need symbols in at least {min_repos} repositories; graph has {repo_count} distinct repository_path value(s). Index additional projects into the same graph, or lower --min-repos."
+                        )
+                    } else {
+                        format!(
+                            "No function names matching '{symbol}' appear in >= {min_repos} repositories (graph has {repo_count} repository_path value(s))."
+                        )
+                    }
+                );
+                out["indexed_repository_count"] = serde_json::json!(repo_count);
+            }
+            out
         }
         AnalyzeCommand::SharedDeps { repos } => {
-            let deps = CrossProjectAnalyzer::new(graph.clone())
+            let cross = CrossProjectAnalyzer::new(graph.clone());
+            let deps = cross
                 .find_shared_dependencies(if repos.is_empty() { None } else { Some(&repos) })
                 .await?;
-            serde_json::to_value(deps)?
+            if deps.is_empty() {
+                let repo_count = cross_project_repo_count(&graph).await.unwrap_or(0);
+                let reason = if repo_count < 2 {
+                    format!(
+                        "Shared dependencies require File-[:IMPORTS]->Module edges across >= 2 repositories; graph has {repo_count} distinct repository_path value(s)."
+                    )
+                } else {
+                    format!(
+                        "No shared IMPORTS modules across repositories (graph has {repo_count} repository_path value(s); IMPORTS edges may be missing from the index)."
+                    )
+                };
+                serde_json::json!({
+                    "results": deps,
+                    "empty_reason": reason,
+                    "indexed_repository_count": repo_count,
+                })
+            } else {
+                serde_json::to_value(deps)?
+            }
         }
         AnalyzeCommand::CompareApi { repo_a, repo_b } => {
             let cmp: ApiSurfaceComparison = CrossProjectAnalyzer::new(graph.clone())
@@ -2901,6 +3093,23 @@ async fn run_analyze(
     };
     print_formatted(format, &out)?;
     Ok(())
+}
+
+/// Distinct non-null `repository_path` values currently present in the graph.
+async fn cross_project_repo_count(graph: &GraphClient) -> anyhow::Result<usize> {
+    let rows = graph
+        .raw_query(
+            "MATCH (n)
+             WHERE n.repository_path IS NOT NULL AND n.repository_path <> ''
+             RETURN count(DISTINCT n.repository_path) AS repo_count",
+        )
+        .await?;
+    let count = rows
+        .first()
+        .and_then(|row| row.get("repo_count"))
+        .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|i| i as u64)))
+        .unwrap_or(0) as usize;
+    Ok(count)
 }
 
 const MAX_ANALYZE_FILE_BYTES: u64 = 512 * 1024;
@@ -2938,9 +3147,12 @@ async fn run_analyze_architecture(
     min_instability: Option<f64>,
     filters: &AnalyzePathFilters,
     format: OutputFormat,
+    scope: &ProjectScope,
 ) -> anyhow::Result<()> {
     filters.validate()?;
-    let context = build_project_context(config).await?;
+    // Graph repository_path must be the project root (from ProjectScope), not a
+    // subdirectory PATH like crates/cortex-analyzer. include_paths still filters modules.
+    let context = build_project_context(config, scope).await?;
     let include_paths = if filters.include_paths.is_empty() {
         if path == "." {
             Vec::new()
@@ -2951,10 +3163,11 @@ async fn run_analyze_architecture(
         filters.include_paths.clone()
     };
 
+    // Pass through 0 = unlimited (full project); do not coerce with .max(1).
     let mut report = ArchitectureAnalyzer::from_context(context).analyze(
         &include_paths,
-        top_n.max(1),
-        budget_tokens.max(1),
+        top_n,
+        budget_tokens,
     );
 
     if let Some(min_i) = min_instability {
@@ -2998,13 +3211,14 @@ async fn run_analyze_smells(
     filters: &AnalyzePathFilters,
     format: OutputFormat,
     no_graph: bool,
+    scope: &ProjectScope,
 ) -> anyhow::Result<()> {
     let severity = parse_severity(min_severity)?;
     filters.validate()?;
     let context = if no_graph {
         None
     } else {
-        match build_project_context(config).await {
+        match build_project_context(config, scope).await {
             Ok(ctx) => Some(ctx),
             Err(err) => {
                 eprintln!(
@@ -3913,12 +4127,14 @@ fn detect_smells_in_path_with_context(
     })
 }
 
-async fn build_project_context(config: &CortexConfig) -> anyhow::Result<ProjectAnalysisContext> {
+/// Build `ProjectAnalysisContext` for the scoped repository (honors `--project` / cwd scope).
+/// Graph queries use the project root from `ProjectScope`, not a subdirectory analyze PATH.
+async fn build_project_context(
+    config: &CortexConfig,
+    scope: &ProjectScope,
+) -> anyhow::Result<ProjectAnalysisContext> {
     let graph = GraphClient::connect(config).await?;
-    let scope_root = default_project_scope_root()
-        .ok_or_else(|| anyhow::anyhow!("Cannot determine project root"))?;
-    let repository_path = cli_indexing::graph_repository_scope(&scope_root);
-    let branch = cli_indexing::resolve_git_context(&scope_root).map(|(_, branch, _)| branch);
+    let (repository_path, branch) = navigation_scope(scope)?;
     ProjectAnalysisContext::build(graph, repository_path, branch)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))
@@ -4889,50 +5105,66 @@ async fn run_interactive_memory(
 #[cfg(any(test, feature = "interactive"))]
 #[derive(Debug)]
 enum InteractiveCommand {
+    /// Show REPL help
     Help,
+    /// Exit the REPL
     Exit,
+    /// Find entities (kind + query)
     Find {
         kind: String,
         query: String,
     },
+    /// Semantic / hybrid search
     Search {
         query: String,
     },
+    /// Callers of a symbol
     Callers {
         target: String,
     },
+    /// Callees of a symbol
     Callees {
         target: String,
     },
+    /// Call chain between two symbols
     Chain {
         from: String,
         to: String,
         depth: Option<usize>,
     },
+    /// Type hierarchy
     Hierarchy {
         class: String,
     },
+    /// Module dependencies
     Deps {
         module: String,
     },
+    /// Dead-code listing
     DeadCode,
+    /// Complexity ranking
     Complexity {
         top: usize,
     },
+    /// Method overrides / same-name owners
     Overrides {
         method: String,
     },
+    /// Context capsule for a symbol
     Capsule {
         symbol: String,
         max_items: usize,
     },
+    /// Impact graph for a symbol
     Impact {
         symbol: String,
         depth: usize,
     },
+    /// Refactoring suggestions for a symbol
     Refactor {
         symbol: String,
     },
+    /// Design-pattern search
     Patterns {
         pattern_type: Option<String>,
     },
@@ -6852,6 +7084,9 @@ fn resolve_cli_vector_git_context(path: &Path) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scope::{
+        default_project_scope_root, default_project_scope_root_str, normalize_scope_path_str,
+    };
     use httpmock::Method::GET;
     use httpmock::MockServer;
 
@@ -7720,6 +7955,10 @@ mod tests {
 
         let mut config = CortexConfig::default();
         config.falkordb_uri = "invalid://falkordb".to_string();
+        let scope = ProjectScope::SingleProject {
+            repository_path: cli_indexing::graph_repository_scope(&temp),
+            branch: None,
+        };
 
         let result = run_analyze_smells(
             &config,
@@ -7730,6 +7969,7 @@ mod tests {
             &AnalyzePathFilters::default(),
             OutputFormat::Json,
             false,
+            &scope,
         )
         .await;
         assert!(
@@ -7756,6 +7996,10 @@ mod tests {
 
         let mut config = CortexConfig::default();
         config.falkordb_uri = "invalid://falkordb".to_string();
+        let scope = ProjectScope::SingleProject {
+            repository_path: cli_indexing::graph_repository_scope(&temp),
+            branch: None,
+        };
 
         let result = run_analyze_smells(
             &config,
@@ -7766,6 +8010,7 @@ mod tests {
             &AnalyzePathFilters::default(),
             OutputFormat::Json,
             true,
+            &scope,
         )
         .await;
         assert!(
@@ -8056,6 +8301,29 @@ mod tests {
     }
 
     #[test]
+    fn test_project_context_scope_honors_explicit_project_not_default_root() {
+        // Architecture/smells must use ProjectScope (e.g. --project), not registry current project.
+        let explicit = "/tmp/codecortex-explicit-project-scope-xyz";
+        let scope = ProjectScope::ExplicitProject {
+            repository_path: cli_indexing::graph_repository_scope(Path::new(explicit)),
+            branch: Some("feature/scope-fix".to_string()),
+        };
+        let (repo, branch) = navigation_scope(&scope).expect("explicit project is navigable");
+        assert_eq!(
+            repo,
+            cli_indexing::graph_repository_scope(Path::new(explicit))
+        );
+        assert_eq!(branch.as_deref(), Some("feature/scope-fix"));
+        // Subdir PATH filters must not replace graph repository_path.
+        let subdir_path = format!("{}/crates/cortex-analyzer", explicit);
+        assert_ne!(
+            repo,
+            cli_indexing::graph_repository_scope(Path::new(&subdir_path)),
+            "graph scope stays at project root even when analyzing a subdirectory"
+        );
+    }
+
+    #[test]
     fn test_memory_command_variants() {
         use clap::CommandFactory;
 
@@ -8156,19 +8424,19 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_filters_with_project_scope_keeps_existing_scope() {
+    fn test_merge_filters_with_project_scope_preserves_user_includes_only() {
+        // Project isolation is via Analyzer::with_repository_scope, not include_paths.
         let mut filters = AnalyzePathFilters::default();
-        if let Some(scope_root) = default_project_scope_root() {
-            let scope = ProjectScope::SingleProject {
-                repository_path: cli_indexing::graph_repository_scope(&scope_root),
-                branch: None,
-            };
-            filters
-                .include_paths
-                .push(scope_root.to_string_lossy().to_string());
-            let merged = merge_filters_with_scope(filters, &scope);
-            assert_eq!(merged.include_paths.len(), 1);
-        }
+        filters.include_paths.push("crates/cortex-analyzer".into());
+        let scope = ProjectScope::ExplicitProject {
+            repository_path: "/run/media/alex/artefacts/projects/open/codecortex".into(),
+            branch: Some("main".into()),
+        };
+        let merged = merge_filters_with_scope(filters, &scope);
+        assert_eq!(merged.include_paths, vec!["crates/cortex-analyzer".to_string()]);
+        // Empty user filters stay empty (do not inject repo root).
+        let empty = merge_filters_with_scope(AnalyzePathFilters::default(), &scope);
+        assert!(empty.is_empty());
     }
 
     #[test]

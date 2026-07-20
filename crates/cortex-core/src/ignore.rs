@@ -96,7 +96,9 @@ impl CortexIgnoreWalker {
 
     fn walk_builder(&self, root: &Path) -> WalkBuilder {
         let mut builder = WalkBuilder::new(root);
-        builder.hidden(self.options.include_hidden);
+        // WalkBuilder::hidden(true) means *ignore* hidden entries (see ignore crate docs).
+        // Map from include_hidden: false → ignore hidden; true → walk them.
+        builder.hidden(!self.options.include_hidden);
         builder.git_ignore(self.options.respect_gitignore);
         builder.git_exclude(self.options.respect_gitignore);
         if self.options.respect_cortexignore {
@@ -112,7 +114,7 @@ impl CortexIgnoreWalker {
 
     fn walk_builder_unfiltered(&self, root: &Path) -> WalkBuilder {
         let mut builder = WalkBuilder::new(root);
-        builder.hidden(self.options.include_hidden);
+        builder.hidden(!self.options.include_hidden);
         builder.git_ignore(false);
         builder.git_exclude(false);
         builder
@@ -704,5 +706,69 @@ mod tests {
             Path::new("/repo/src/foo.pyc"),
             &["*.pyc".to_string()]
         ));
+    }
+
+    #[test]
+    fn include_hidden_false_skips_dot_dirs_and_dotfiles() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join(".secret")).unwrap();
+        fs::write(root.join(".secret/keys.rs"), "fn secret() {}").unwrap();
+        fs::write(root.join(".env"), "SECRET=1\n").unwrap();
+        fs::write(root.join("visible.rs"), "fn visible() {}").unwrap();
+
+        let walker = CortexIgnoreWalker::new(CortexIgnoreOptions {
+            repo_root: root.to_path_buf(),
+            scan_root: None,
+            global_ignore_path: None,
+            respect_gitignore: false,
+            respect_cortexignore: false,
+            include_hidden: false,
+            policy_excludes: Vec::new(),
+            count_ignored_skips: false,
+        });
+        let names: HashSet<_> = walker
+            .collect_files(root, None, |_| true)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+
+        assert!(names.contains("visible.rs"));
+        assert!(!names.contains("keys.rs"), "file under .secret/ must be skipped");
+        assert!(!names.contains(".env"), "dotfile must be skipped");
+        assert!(walker.is_ignored(&root.join(".secret/keys.rs")));
+        assert!(walker.is_ignored(&root.join(".env")));
+    }
+
+    #[test]
+    fn include_hidden_true_collects_dot_dirs_and_dotfiles() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join(".secret")).unwrap();
+        fs::write(root.join(".secret/keys.rs"), "fn secret() {}").unwrap();
+        fs::write(root.join(".env"), "SECRET=1\n").unwrap();
+        fs::write(root.join("visible.rs"), "fn visible() {}").unwrap();
+
+        let walker = CortexIgnoreWalker::new(CortexIgnoreOptions {
+            repo_root: root.to_path_buf(),
+            scan_root: None,
+            global_ignore_path: None,
+            respect_gitignore: false,
+            respect_cortexignore: false,
+            include_hidden: true,
+            policy_excludes: Vec::new(),
+            count_ignored_skips: false,
+        });
+        let names: HashSet<_> = walker
+            .collect_files(root, None, |_| true)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+
+        assert!(names.contains("visible.rs"));
+        assert!(names.contains("keys.rs"));
+        assert!(names.contains(".env"));
     }
 }

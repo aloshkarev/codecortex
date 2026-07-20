@@ -1,16 +1,24 @@
 use super::common::{
     CallCaptures, DefCaptures, ImportCaptures, InheritCaptures, ParamCaptures, VariableCaptures,
-    augment_placeholder_edges, entity_id, extract_all, file_id, push_unique_edge,
+    augment_placeholder_edges, dedup_method_over_function, entity_id, extract_all, file_id,
+    push_unique_edge,
 };
+use super::query_cache::once_query;
 use crate::parser_impl::ParseResult;
 use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 use tree_sitter::{Query, QueryCursor, StreamingIterator};
 
 const DEF_QUERY: &str = r#"
 (function_item
   name: (identifier) @name) @entity
+
+(impl_item
+  body: (declaration_list
+    (function_item
+      name: (identifier) @name) @method_entity))
 
 (struct_item
   name: (type_identifier) @name) @struct_entity
@@ -30,8 +38,19 @@ const DEF_QUERY: &str = r#"
 (const_item
   name: (identifier) @name) @const_entity
 
+(static_item
+  name: (identifier) @name) @const_entity
+
 (macro_definition
   name: (identifier) @name) @macro_entity
+
+(mod_item
+  name: (identifier) @name) @mod_entity
+
+(enum_item
+  body: (enum_variant_list
+    (enum_variant
+      name: (identifier) @name) @variant_entity))
 "#;
 
 const CALL_QUERY: &str = r#"
@@ -60,6 +79,44 @@ const CALL_QUERY: &str = r#"
 "#;
 
 const IMPORT_QUERY: &str = r#"
+; Prefer leaf module paths when possible
+(use_declaration
+  argument: (scoped_identifier) @module)
+
+(use_declaration
+  argument: (identifier) @module)
+
+(use_declaration
+  argument: (use_as_clause
+    path: (scoped_identifier) @module))
+
+(use_declaration
+  argument: (use_as_clause
+    path: (identifier) @module))
+
+; use foo::{bar, baz}
+(use_declaration
+  argument: (use_list
+    (identifier) @module))
+
+(use_declaration
+  argument: (use_list
+    (scoped_identifier) @module))
+
+; use foo::bar::{a, b}
+(use_declaration
+  argument: (scoped_use_list
+    path: (_) @prefix
+    list: (use_list
+      (identifier) @module)))
+
+(use_declaration
+  argument: (scoped_use_list
+    path: (_) @prefix
+    list: (use_list
+      (scoped_identifier) @module)))
+
+; Fallback: whole use declaration text
 (use_declaration) @module
 "#;
 
@@ -67,6 +124,21 @@ const INHERIT_QUERY: &str = r#"
 (impl_item
   trait: (type_identifier) @parent
   type: (type_identifier) @child)
+
+(impl_item
+  trait: (scoped_type_identifier
+    name: (type_identifier) @parent)
+  type: (type_identifier) @child)
+
+(impl_item
+  trait: (generic_type
+    type: (type_identifier) @parent)
+  type: (type_identifier) @child)
+
+(impl_item
+  trait: (type_identifier) @parent
+  type: (generic_type
+    type: (type_identifier) @child))
 "#;
 
 const PARAM_QUERY: &str = r#"
@@ -100,15 +172,27 @@ const FIELD_ACCESS_QUERY: &str = r#"
 
 pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResult {
     let lang: tree_sitter::Language = tree_sitter_rust::LANGUAGE.into();
-
-    let def_q = Query::new(&lang, DEF_QUERY).expect("rust def query");
-    let call_q = Query::new(&lang, CALL_QUERY).expect("rust call query");
-    let import_q = Query::new(&lang, IMPORT_QUERY).expect("rust import query");
-    let inherit_q = Query::new(&lang, INHERIT_QUERY).expect("rust inherit query");
-    let param_q = Query::new(&lang, PARAM_QUERY).expect("rust param query");
-    let var_q = Query::new(&lang, VARIABLE_QUERY).expect("rust var query");
+    static DEF: OnceLock<Query> = OnceLock::new();
+    static CALL: OnceLock<Query> = OnceLock::new();
+    static IMPORT: OnceLock<Query> = OnceLock::new();
+    static INHERIT: OnceLock<Query> = OnceLock::new();
+    static PARAM: OnceLock<Query> = OnceLock::new();
+    static VAR: OnceLock<Query> = OnceLock::new();
+    let def_q = once_query(&DEF, &lang, DEF_QUERY, "rust def");
+    let call_q = once_query(&CALL, &lang, CALL_QUERY, "rust call");
+    let import_q = once_query(&IMPORT, &lang, IMPORT_QUERY, "rust import");
+    let inherit_q = once_query(&INHERIT, &lang, INHERIT_QUERY, "rust inherit");
+    let param_q = once_query(&PARAM, &lang, PARAM_QUERY, "rust param");
+    let var_q = once_query(&VAR, &lang, VARIABLE_QUERY, "rust var");
 
     let def_sets = vec![
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("method_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::Method,
+        },
         DefCaptures {
             entity: def_q.capture_index_for_name("entity").unwrap_or(0),
             name: def_q.capture_index_for_name("name").unwrap_or(1),
@@ -135,6 +219,15 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
             name: def_q.capture_index_for_name("name").unwrap_or(1),
             kind: EntityKind::Trait,
         },
+        // Real modules (mod foo)
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("mod_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::Module,
+        },
+        // impl blocks still as Module for id stability with existing graphs
         DefCaptures {
             entity: def_q
                 .capture_index_for_name("impl_entity")
@@ -163,6 +256,13 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
             name: def_q.capture_index_for_name("name").unwrap_or(1),
             kind: EntityKind::Macro,
         },
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("variant_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::EnumVariant,
+        },
     ];
 
     let mut result = extract_all(
@@ -170,32 +270,33 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
         path,
         Language::Rust,
         tree,
-        &def_q,
+        def_q,
         &def_sets,
-        &call_q,
+        call_q,
         &CallCaptures {
             call: call_q.capture_index_for_name("call").unwrap_or(0),
         },
-        &import_q,
+        import_q,
         &ImportCaptures {
             module: import_q.capture_index_for_name("module").unwrap_or(0),
             method_filter: None,
         },
-        Some(&inherit_q),
+        Some(inherit_q),
         Some(&InheritCaptures {
             child: inherit_q.capture_index_for_name("child").unwrap_or(0),
             parent: inherit_q.capture_index_for_name("parent").unwrap_or(1),
             edge_kind: EdgeKind::Implements,
         }),
-        Some(&param_q),
+        Some(param_q),
         Some(&ParamCaptures {
             param: param_q.capture_index_for_name("param").unwrap_or(0),
         }),
-        Some(&var_q),
+        Some(var_q),
         Some(&VariableCaptures {
             var: var_q.capture_index_for_name("var").unwrap_or(0),
         }),
     );
+    dedup_method_over_function(&mut result.nodes);
 
     augment_navigation_edges(source, path, tree, &mut result);
     result
@@ -252,7 +353,7 @@ fn augment_navigation_edges(
             else {
                 continue;
             };
-            let from = entity_id(&EntityKind::Function, path, &method_name, method_line);
+            let from = entity_id(&EntityKind::Method, path, &method_name, method_line);
             push_unique_edge(
                 &mut result.edges,
                 CodeEdge {
@@ -504,6 +605,29 @@ mod tests {
             .expect("function snippet should be present");
         assert!(snippet.len() <= 4096);
         assert!(snippet.contains("fn unicode()"));
+    }
+
+    #[test]
+    fn test_variable_id_uses_entity_id_prefix() {
+        let source = r#"
+            fn main() {
+                let answer = 42;
+            }
+        "#;
+        let tree = parse_rust(source);
+        let path = Path::new("vars.rs");
+        let result = extract(source, path, &tree);
+        let var = result
+            .nodes
+            .iter()
+            .find(|n| n.name == "answer" && n.kind == EntityKind::Variable)
+            .expect("let binding should produce a Variable node");
+        assert!(
+            var.id.starts_with("Variable:"),
+            "variable ids must use PascalCase EntityKind prefix, got {}",
+            var.id
+        );
+        assert!(!var.id.starts_with("var:"), "legacy lowercase var: prefix is forbidden");
     }
 
     #[test]

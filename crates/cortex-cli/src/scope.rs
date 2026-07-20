@@ -86,29 +86,19 @@ pub(crate) fn default_project_scope_root() -> Option<PathBuf> {
     crate::cli_indexing::find_git_repository_root(&cwd).or(Some(cwd))
 }
 
+/// Combine user analyze path filters with project scope.
+///
+/// Graph queries already apply `repository_path` via `Analyzer::with_repository_scope`.
+/// Injecting the project root into `include_paths` is therefore **not** needed for
+/// isolation and actively breaks tools whose rows lack extractable path fields
+/// (legacy `RETURN p` paths, sparse nodes): `matches_any_path` drops any row with
+/// zero path keys when includes are non-empty.
+///
+/// User-supplied `--include-path` / globs are preserved unchanged.
 pub(crate) fn merge_filters_with_scope(
-    mut filters: AnalyzePathFilters,
-    scope: &ProjectScope,
+    filters: AnalyzePathFilters,
+    _scope: &ProjectScope,
 ) -> AnalyzePathFilters {
-    let scope_path = match scope {
-        ProjectScope::SingleProject {
-            repository_path, ..
-        }
-        | ProjectScope::ExplicitProject {
-            repository_path, ..
-        } => repository_path.clone(),
-        ProjectScope::AllProjects { .. } => return filters,
-    };
-    if scope_path.is_empty() {
-        return filters;
-    }
-    let has_scope = filters
-        .include_paths
-        .iter()
-        .any(|p| normalize_scope_path_str(p.as_str()) == scope_path);
-    if !has_scope {
-        filters.include_paths.push(scope_path);
-    }
     filters
 }
 

@@ -280,15 +280,32 @@ impl SignatureExtractor {
                 .map(|colon_pos| after_arrow[..colon_pos].trim().to_string())
         });
 
+        let is_method = matches!(node.kind, cortex_core::EntityKind::Method)
+            || full_source.contains("(self")
+            || full_source.contains("(cls");
+        let self_type = if is_method {
+            Some(SelfType::Value)
+        } else {
+            None
+        };
+
+        // Prefer signature header (first line / up to colon) over full body
+        let signature = full_source
+            .lines()
+            .next()
+            .unwrap_or(full_source)
+            .trim_end_matches(':')
+            .to_string();
+
         Some(Signature {
-            signature: full_source.to_string(),
+            signature,
             visibility,
             parameters,
             return_type,
             is_async,
             generics: vec![],
-            is_method: false,
-            self_type: None,
+            is_method,
+            self_type,
             modifiers: if is_async {
                 vec!["async".to_string()]
             } else {
@@ -485,15 +502,29 @@ impl SignatureExtractor {
         let parameters = Self::extract_params_go(full_source, true);
         let return_type = Self::extract_return_type_go(full_source);
 
+        let is_method = matches!(node.kind, cortex_core::EntityKind::Method)
+            || full_source.contains("func (");
+        // Prefer header line for signature text
+        let signature = full_source
+            .lines()
+            .next()
+            .unwrap_or(full_source)
+            .trim()
+            .to_string();
+
         Some(Signature {
-            signature: full_source.to_string(),
+            signature,
             visibility,
             parameters,
             return_type,
             is_async: false, // Go doesn't have async keyword
             generics: vec![],
-            is_method: full_source.contains("func ("),
-            self_type: None,
+            is_method,
+            self_type: if is_method {
+                Some(SelfType::Value)
+            } else {
+                None
+            },
             modifiers: vec![],
         })
     }
@@ -559,21 +590,58 @@ impl SignatureExtractor {
     }
 
     fn extract_return_type_go(source: &str) -> Option<String> {
-        // Find the return type after closing paren of params
-        if let Some(close_paren) = source.rfind(')') {
-            let after_paren = &source[close_paren + 1..];
-            let trimmed = after_paren.trim();
-
-            // Skip to the return type
-            if trimmed.starts_with('{') {
-                return None;
+        // Header until body: skip receiver, skip name, skip param list, rest is return.
+        let header = source.split('{').next().unwrap_or(source).trim();
+        let after_func = header
+            .strip_prefix("func")
+            .map(str::trim_start)
+            .unwrap_or(header);
+        let mut i = 0usize;
+        let b = after_func.as_bytes();
+        // Optional receiver (t T)
+        if after_func.starts_with('(') {
+            i = Self::skip_balanced_parens(after_func, 0)? + 1;
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
             }
+        }
+        // Function name
+        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+            i += 1;
+        }
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        // Parameter list required
+        if i >= b.len() || b[i] != b'(' {
+            return None;
+        }
+        let close = Self::skip_balanced_parens(after_func, i)?;
+        let after = after_func[close + 1..].trim();
+        if after.is_empty() {
+            None
+        } else {
+            Some(after.to_string())
+        }
+    }
 
-            // Find end of return type (either { or end)
-            let end_pos = trimmed.find('{').unwrap_or(trimmed.len());
-            let return_type = trimmed[..end_pos].trim();
-            if !return_type.is_empty() {
-                return Some(return_type.to_string());
+    /// Index of matching `)` for `(` at `open`, or None.
+    fn skip_balanced_parens(s: &str, open: usize) -> Option<usize> {
+        let b = s.as_bytes();
+        if open >= b.len() || b[open] != b'(' {
+            return None;
+        }
+        let mut depth = 0i32;
+        for (i, &ch) in b.iter().enumerate().skip(open) {
+            match ch {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
             }
         }
         None
@@ -659,15 +727,43 @@ impl SignatureExtractor {
     }
 
     fn extract_return_type_cpp(source: &str) -> Option<String> {
-        if let Some(open_paren) = source.find('(') {
-            let before_paren = &source[..open_paren];
-            // The return type is typically the words before the function name
-            let words: Vec<&str> = before_paren.split_whitespace().collect();
-            if words.len() >= 2 {
-                // Last word is usually the function name
-                return Some(words[..words.len() - 1].join(" "));
-            } else if words.len() == 1 {
-                return Some(words[0].to_string());
+        // Prefer first non-empty line up to '(' for multi-line bodies.
+        let header = source
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('{'))
+            .unwrap_or(source);
+        if let Some(open_paren) = header.find('(') {
+            let before_paren = header[..open_paren].trim();
+            // Strip trailing function name; keep pointer stars attached to type.
+            // e.g. "int *make_buffer" → "int *", "Foo& get_ref" → "Foo&"
+            let mut tokens: Vec<&str> = before_paren.split_whitespace().collect();
+            if tokens.is_empty() {
+                return None;
+            }
+            // Drop storage-class / method qualifiers
+            while tokens
+                .first()
+                .is_some_and(|t| matches!(*t, "static" | "inline" | "extern" | "virtual" | "constexpr"))
+            {
+                tokens.remove(0);
+            }
+            if tokens.len() >= 2 {
+                // Last token is the function name (possibly with * glued: "*make")
+                let last = tokens[tokens.len() - 1];
+                let type_part = if last.starts_with('*') || last.starts_with('&') {
+                    // name was glued like *foo — put stars on type
+                    let stars: String = last.chars().take_while(|c| *c == '*' || *c == '&').collect();
+                    format!("{}{}", tokens[..tokens.len() - 1].join(" "), stars)
+                } else {
+                    tokens[..tokens.len() - 1].join(" ")
+                };
+                let t = type_part.trim();
+                if !t.is_empty() {
+                    return Some(t.to_string());
+                }
+            } else if tokens.len() == 1 {
+                return Some(tokens[0].to_string());
             }
         }
         None
@@ -1155,6 +1251,49 @@ mod tests {
         assert_eq!(sig.parameters.len(), 2);
         assert!(sig.parameters[1].is_optional);
         assert_eq!(sig.return_type, Some("Token".to_string()));
+    }
+
+    #[test]
+    fn test_go_multi_return_signature() {
+        use cortex_core::{CodeNode, EntityKind, Language};
+        let mut props = std::collections::HashMap::new();
+        props.insert("qualified_name".into(), "M".into());
+        let node = CodeNode {
+            id: "Method:t.go:M:3".into(),
+            kind: EntityKind::Method,
+            name: "M".into(),
+            path: Some("t.go".into()),
+            line_number: Some(3),
+            lang: Some(Language::Go),
+            source: Some("func (t T) M() (int, error) {\n\treturn 0, nil\n}".into()),
+            docstring: None,
+            properties: props,
+        };
+        let sig = SignatureExtractor::extract(&node, "").expect("go sig");
+        assert!(sig.is_method);
+        assert_eq!(sig.return_type.as_deref(), Some("(int, error)"));
+    }
+
+    #[test]
+    fn test_c_pointer_return_signature() {
+        use cortex_core::{CodeNode, EntityKind, Language};
+        let node = CodeNode {
+            id: "Function:p.c:make:1".into(),
+            kind: EntityKind::Function,
+            name: "make".into(),
+            path: Some("p.c".into()),
+            line_number: Some(1),
+            lang: Some(Language::C),
+            source: Some("int *make(int n) {\n  return 0;\n}".into()),
+            docstring: None,
+            properties: Default::default(),
+        };
+        let sig = SignatureExtractor::extract(&node, "").expect("c sig");
+        let ret = sig.return_type.unwrap_or_default();
+        assert!(
+            ret.contains("int") && ret.contains('*'),
+            "expected pointer return, got {ret:?}"
+        );
     }
 
     #[test]

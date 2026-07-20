@@ -1,7 +1,7 @@
 //! E2E workflow completion tests for patch_plan, impact_review, and pr_review.
 
 use cortex_a2a::wire::TaskStateWire;
-use cortex_a2a::{A2aHub, A2aPayload, SpawnSessionRequest};
+use cortex_a2a::{A2aHub, A2aPayload, SpawnSessionRequest, primary_workflow_artifact};
 use cortex_core::{A2aConfig, CortexConfig, McpToolsConfig};
 use serde_json::Value;
 use std::time::Duration;
@@ -21,9 +21,13 @@ fn test_config() -> CortexConfig {
 }
 
 async fn poll_until_completed(hub: &A2aHub, task_id: &str) -> cortex_a2a::wire::TaskWire {
-    for _ in 0..50 {
+    // Background workflow + NullA2aServices is fast; still allow headroom under load.
+    for _ in 0..100 {
         if let Ok(task) = hub.get_task_wire(task_id) {
-            if matches!(task.status.state, TaskStateWire::TaskStateCompleted) {
+            if matches!(
+                task.status.state,
+                TaskStateWire::TaskStateCompleted | TaskStateWire::TaskStateFailed
+            ) {
                 return task;
             }
         }
@@ -32,21 +36,26 @@ async fn poll_until_completed(hub: &A2aHub, task_id: &str) -> cortex_a2a::wire::
     hub.get_task_wire(task_id).expect("task should exist")
 }
 
-fn artifact_result(task: &cortex_a2a::wire::TaskWire) -> &Value {
-    for artifact in &task.artifacts {
-        if let Some(data) = artifact.parts.first().and_then(|p| p.data.as_ref()) {
-            if data.get("workflow").and_then(Value::as_str).is_some() {
-                return data;
-            }
-            if data.get("status").and_then(Value::as_str) == Some("completed") {
-                return data;
-            }
-        }
+/// Terminal workflow payload (skips spawn-time `planning` artifacts).
+fn artifact_result(task: &cortex_a2a::wire::TaskWire) -> Value {
+    if let Some(v) = primary_workflow_artifact(&task.artifacts) {
+        return v;
     }
-    task.artifacts
-        .iter()
-        .find_map(|a| a.parts.first().and_then(|p| p.data.as_ref()))
-        .expect("workflow artifact with data part")
+    // Fallback: task.result if hosts stored it (future-proof).
+    panic!(
+        "no primary workflow_result among {} artifacts: {:?}",
+        task.artifacts.len(),
+        task.artifacts
+            .iter()
+            .map(|a| (
+                a.artifact_id.as_str(),
+                a.metadata
+                    .as_ref()
+                    .and_then(|m| m.get("artifactKind"))
+                    .cloned()
+            ))
+            .collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]
@@ -72,13 +81,18 @@ async fn patch_plan_completes() {
     let result = artifact_result(&task);
     assert_eq!(
         result.get("workflow").and_then(Value::as_str),
-        Some("patch_plan")
+        Some("patch_plan"),
+        "result={result}"
     );
     assert_eq!(
         result.get("status").and_then(Value::as_str),
-        Some("completed")
+        Some("completed"),
+        "result={result}"
     );
-    assert!(result.get("capsule_uri").and_then(Value::as_str).is_some());
+    assert!(
+        result.get("capsule_uri").and_then(Value::as_str).is_some(),
+        "result={result}"
+    );
 }
 
 #[tokio::test]
@@ -104,13 +118,18 @@ async fn impact_review_completes() {
     let result = artifact_result(&task);
     assert_eq!(
         result.get("workflow").and_then(Value::as_str),
-        Some("impact_review")
+        Some("impact_review"),
+        "result={result}"
     );
     assert_eq!(
         result.get("status").and_then(Value::as_str),
-        Some("completed")
+        Some("completed"),
+        "result={result}"
     );
-    assert!(result.get("summary").and_then(Value::as_str).is_some());
+    assert!(
+        result.get("summary").and_then(Value::as_str).is_some(),
+        "result={result}"
+    );
 }
 
 #[tokio::test]
@@ -136,7 +155,8 @@ async fn pr_review_completes() {
     let result = artifact_result(&task);
     assert_eq!(
         result.get("workflow").and_then(Value::as_str),
-        Some("pr_review")
+        Some("pr_review"),
+        "result={result}"
     );
     assert!(
         result.get("delta_context").is_some(),
