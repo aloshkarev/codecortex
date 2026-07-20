@@ -1519,8 +1519,10 @@ impl CortexHandler {
             "analyze_architecture",
         );
         warnings.extend(guard.warnings.iter().cloned());
-        let allow_high_confidence_claims =
-            matches!(guard.claims, crate::intelligence::HighConfidenceClaims::Allowed);
+        let allow_high_confidence_claims = matches!(
+            guard.claims,
+            crate::intelligence::HighConfidenceClaims::Allowed
+        );
         if !allow_high_confidence_claims {
             warnings.push(
                 "Architecture metrics are informational only while index freshness is not trustworthy; do not treat distance/MI as a definitive health grade.".into(),
@@ -1544,12 +1546,11 @@ impl CortexHandler {
 
         let top_n = req.top_n.unwrap_or(20).clamp(1, 200) as usize;
         let budget = req.budget_tokens.unwrap_or(6000).clamp(500, 50_000) as usize;
-        let mut report =
-            cortex_analyzer::ArchitectureAnalyzer::from_context(context).analyze(
-                &include_paths,
-                top_n,
-                budget,
-            );
+        let mut report = cortex_analyzer::ArchitectureAnalyzer::from_context(context).analyze(
+            &include_paths,
+            top_n,
+            budget,
+        );
 
         if let Some(min_i) = req.min_instability {
             report.unstable_modules.retain(|m| {
