@@ -129,10 +129,15 @@ impl FalkorDbClient {
         let mut conn = self.connection.lock().await;
         let lock_wait = lock_t0.elapsed();
         let exec_t0 = Instant::now();
+        // FalkorDB server default TIMEOUT can be as low as 1000ms (module arg).
+        // Always pass an explicit TIMEOUT (ms) so bulk index / resolve work can finish.
+        let timeout_ms = self.query_timeout.as_millis().max(1) as u64;
         let result = tokio::time::timeout(self.query_timeout, async {
             redis::cmd("GRAPH.QUERY")
                 .arg(&self.graph_name)
                 .arg(query)
+                .arg("TIMEOUT")
+                .arg(timeout_ms)
                 .query_async(&mut *conn)
                 .await
         })

@@ -1559,12 +1559,19 @@ impl CortexHandler {
             Some(0) => 0,
             Some(n) => (n as usize).clamp(500, 2_000_000),
         };
-        let mut report =
-            cortex_analyzer::ArchitectureAnalyzer::from_context(context).analyze(
-                &include_paths,
+        let granularity = req
+            .granularity
+            .as_deref()
+            .and_then(cortex_analyzer::ModuleGranularity::parse)
+            .unwrap_or_default();
+        let mut report = cortex_analyzer::ArchitectureAnalyzer::from_context(context)
+            .analyze_with_options(cortex_analyzer::ArchitectureAnalyzeOptions {
+                include_path_prefixes: include_paths.clone(),
+                exclude_path_prefixes: req.exclude_paths.clone().unwrap_or_default(),
                 top_n,
-                budget,
-            );
+                budget_tokens: budget,
+                granularity,
+            });
 
         if let Some(min_i) = req.min_instability {
             report.unstable_modules.retain(|m| {
@@ -1582,6 +1589,7 @@ impl CortexHandler {
             "repo_path": repo_scope,
             "allow_high_confidence_claims": allow_high_confidence_claims,
             "claims": guard.claims.label(),
+            "granularity": granularity.as_str(),
             "summary": report.summary,
             "system_coupling_score": report.system_coupling_score,
             "duplication_pct": report.duplication_pct,
@@ -1590,6 +1598,7 @@ impl CortexHandler {
             "hotspots": report.hotspots,
             "modules": report.modules,
             "suggested_next_tools": report.suggested_next_tools,
+            "metric_guide": report.metric_guide,
             "top_n": top_n,
             "budget_tokens": budget,
         });

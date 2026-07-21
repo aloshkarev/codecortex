@@ -58,19 +58,40 @@ pub fn normalize_repo_relative_file(repo_scope: &str, from_file: &str) -> String
     }
     let scope = repo_scope.replace('\\', "/");
     let scope_trim = scope.trim_end_matches('/');
+
+    // Prefer exact repository_path prefix (absolute graph keys).
     if !scope_trim.is_empty() && file.starts_with(scope_trim) {
         let rel = file[scope_trim.len()..].trim_start_matches('/');
         if !rel.is_empty() {
             return rel.to_string();
         }
     }
-    // Common monorepo layout: absolute path contains /crates/...
-    if let Some(pos) = file.find("/crates/") {
-        return file[pos + 1..].to_string();
+
+    // Only use crates/ monorepo stripping when the path is already under the scope
+    // directory name, or when scope is empty/relative and the path is clearly
+    // workspace-relative. Never strip `/crates/` out of *other* projects' absolute
+    // paths — that made architecture metrics absorb foreign modules as if local.
+    let looks_repo_relative = !file.starts_with('/') && !file.contains("://");
+    if looks_repo_relative {
+        if let Some(pos) = file.find("crates/") {
+            return file[pos..].to_string();
+        }
+        return file;
     }
-    if let Some(pos) = file.find("crates/") {
-        return file[pos..].to_string();
+
+    // Absolute path outside scope: keep basename parent chain under a stable
+    // `external:` prefix so metrics never merge foreign trees into this repo.
+    if !scope_trim.is_empty() && !file.starts_with(scope_trim) {
+        // If scope basename appears as a path segment, strip from there.
+        if let Some(name) = scope_trim.rsplit('/').next() {
+            let marker = format!("/{name}/");
+            if let Some(pos) = file.find(&marker) {
+                return file[pos + marker.len()..].to_string();
+            }
+        }
+        return format!("external:{}", file.trim_start_matches('/'));
     }
+
     file
 }
 
@@ -408,10 +429,20 @@ mod tests {
     }
 
     #[test]
-    fn normalize_finds_crates_suffix() {
+    fn normalize_does_not_steal_foreign_crates_paths() {
+        // Absolute path from a *different* tree must not collapse to crates/...
         let file = "/home/user/ws/64-codecortex/crates/cortex-mcp/src/handler.rs";
+        let out = normalize_repo_relative_file("/other", file);
+        assert!(
+            out.starts_with("external:") || !out.starts_with("crates/"),
+            "foreign absolute paths must not become local crates/ keys, got {out}"
+        );
+    }
+
+    #[test]
+    fn normalize_repo_relative_crates_ok() {
         assert_eq!(
-            normalize_repo_relative_file("/other", file),
+            normalize_repo_relative_file(".", "crates/cortex-mcp/src/handler.rs"),
             "crates/cortex-mcp/src/handler.rs"
         );
     }

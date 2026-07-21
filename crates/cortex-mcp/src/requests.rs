@@ -235,12 +235,16 @@ pub struct ArchitectureReq {
     pub repo_path: Option<String>,
     /// Optional branch override for ProjectAnalysisContext
     pub branch: Option<String>,
-    /// Include only modules with these path prefixes
+    /// Include only modules with these path prefixes (e.g. `crates/cortex-analyzer`)
     pub include_paths: Option<Vec<String>>,
-    /// Soft token budget for capping module rows (`0` = unlimited / whole project; default 6000)
+    /// Exclude modules under these path prefixes
+    pub exclude_paths: Option<Vec<String>>,
+    /// Soft token budget for MI sampling (`0` with top_n=0 = unlimited; default 6000)
     pub budget_tokens: Option<u64>,
-    /// Maximum module rows (`0` = all modules / whole project; default 20 for agents)
+    /// Maximum module rows (`0` = unlimited only if budget_tokens is also 0; default 20)
     pub top_n: Option<u64>,
+    /// Module grouping: directory (default), crate, or file
+    pub granularity: Option<String>,
     /// Optional minimum instability filter for unstable_modules list
     pub min_instability: Option<f64>,
 }

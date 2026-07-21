@@ -7,7 +7,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::context::ProjectAnalysisContext;
-use crate::coupling::{CouplingAnalyzer, extract_module_from_path};
+use crate::coupling::{
+    CouplingAnalyzer, ModuleGranularity, discover_crate_roots, module_key_with_granularity,
+    path_prefix_matches,
+};
 use crate::metrics::{
     cognitive_complexity, cyclomatic_complexity, maintainability_index_from_source, metric_loc,
 };
@@ -44,8 +47,16 @@ impl ArchitectureZone {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleArchitectureMetrics {
     pub module: String,
+    /// Global afferent coupling (all modules in the loaded project graph).
     pub ca: usize,
+    /// Global efferent coupling.
     pub ce: usize,
+    /// Afferent coupling only from modules inside the current path filter / report set.
+    #[serde(default)]
+    pub ca_internal: usize,
+    /// Efferent coupling only to modules inside the current path filter / report set.
+    #[serde(default)]
+    pub ce_internal: usize,
     pub instability: f64,
     pub abstractness: f64,
     pub distance: f64,
@@ -60,6 +71,28 @@ pub struct ModuleArchitectureMetrics {
     pub avg_cyclomatic: Option<f64>,
     pub avg_cognitive: Option<f64>,
     pub sampled_loc: Option<usize>,
+}
+
+/// Options for [`ArchitectureAnalyzer::analyze_with_options`].
+#[derive(Debug, Clone, Default)]
+pub struct ArchitectureAnalyzeOptions {
+    pub include_path_prefixes: Vec<String>,
+    pub exclude_path_prefixes: Vec<String>,
+    pub top_n: usize,
+    pub budget_tokens: usize,
+    pub granularity: ModuleGranularity,
+}
+
+impl ArchitectureAnalyzeOptions {
+    pub fn new(include_path_prefixes: &[String], top_n: usize, budget_tokens: usize) -> Self {
+        Self {
+            include_path_prefixes: include_path_prefixes.to_vec(),
+            exclude_path_prefixes: Vec::new(),
+            top_n,
+            budget_tokens,
+            granularity: ModuleGranularity::Directory,
+        }
+    }
 }
 
 /// Ranked hotspot lists for agent prioritization.
@@ -104,65 +137,118 @@ pub struct ArchitectureQualityReport {
     pub unstable_modules: Vec<String>,
     pub warnings: Vec<String>,
     pub suggested_next_tools: Vec<String>,
+    /// Human/agent legend: metric meanings and healthy ranges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric_guide: Option<serde_json::Value>,
+    /// Granularity used for module keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granularity: Option<String>,
 }
 
 /// Builds architecture quality reports from project analysis context.
 pub struct ArchitectureAnalyzer {
-    coupling: CouplingAnalyzer,
     context: ProjectAnalysisContext,
 }
 
 impl ArchitectureAnalyzer {
     pub fn from_context(context: ProjectAnalysisContext) -> Self {
-        let coupling = CouplingAnalyzer::from_context(&context);
-        Self { coupling, context }
+        Self { context }
     }
 
     /// Analyze architecture metrics with path filters and budgets.
     ///
     /// **Budget semantics**
-    /// - `top_n == 0` and/or `budget_tokens == 0` → **full project**: no module-row cap,
-    ///   high MI file sampling (whole-repo analysis).
-    /// - Otherwise `max_modules = min(top_n, budget_tokens/50)` (no low artificial ceiling).
+    /// - `top_n == 0` **and** `budget_tokens == 0` → full project (no row cap).
+    /// - `top_n > 0` always caps module rows even if `budget_tokens == 0`.
+    /// - When both positive: `max_modules = min(top_n, budget_tokens/50)`.
     pub fn analyze(
         &self,
         include_path_prefixes: &[String],
         top_n: usize,
         budget_tokens: usize,
     ) -> ArchitectureQualityReport {
-        let mut warnings = Vec::new();
+        self.analyze_with_options(ArchitectureAnalyzeOptions::new(
+            include_path_prefixes,
+            top_n,
+            budget_tokens,
+        ))
+    }
 
-        let unlimited = top_n == 0 || budget_tokens == 0;
-        // When limited: ~50 tokens per module row (soft). No hard 500-module clamp —
-        // monorepos routinely exceed that for whole-project analysis.
+    /// Full architecture analysis with granularity and exclude filters.
+    pub fn analyze_with_options(
+        &self,
+        opts: ArchitectureAnalyzeOptions,
+    ) -> ArchitectureQualityReport {
+        let mut warnings = Vec::new();
+        let repo = self.context.repository_path().to_string();
+        let crate_roots = if opts.granularity == ModuleGranularity::Crate {
+            discover_crate_roots(&repo)
+        } else {
+            Vec::new()
+        };
+
+        let includes = normalize_path_filters(&opts.include_path_prefixes, &repo);
+        let excludes = normalize_path_filters(&opts.exclude_path_prefixes, &repo);
+
+        // Rebuild coupling at requested granularity when not default directory, or when
+        // raw call edges are available (always preferred for internal consistency).
+        let coupling = if opts.granularity != ModuleGranularity::Directory
+            || !self.context.symbols().call_path_edges.is_empty()
+        {
+            build_coupling_for_granularity(
+                &self.context,
+                opts.granularity,
+                &crate_roots,
+            )
+        } else {
+            CouplingAnalyzer::from_context(&self.context)
+        };
+
+        let unlimited = opts.top_n == 0 && opts.budget_tokens == 0;
         let max_modules = if unlimited {
             usize::MAX
+        } else if opts.top_n > 0 && opts.budget_tokens == 0 {
+            opts.top_n.max(1).min(50_000)
+        } else if opts.top_n == 0 {
+            (opts.budget_tokens / 50).max(1).min(50_000)
         } else {
-            top_n
+            opts.top_n
                 .max(1)
-                .min((budget_tokens / 50).max(1))
+                .min((opts.budget_tokens / 50).max(1))
                 .min(50_000)
         };
-        // Hotspot list length (still bounded so agents get a short priority list).
         let hotspot_n = if unlimited {
             100
         } else {
-            top_n.max(1).min(500)
+            opts.top_n.max(1).min(500).min(max_modules)
         };
-        // Global MI source sample budget; scales with token budget.
         let max_files = if unlimited {
             10_000
+        } else if opts.budget_tokens == 0 {
+            2_000
         } else {
-            (budget_tokens / 40).clamp(80, 5_000)
+            (opts.budget_tokens / 40).clamp(80, 5_000)
         };
-        // Files sampled per module for MI/CC.
         let files_per_module = if unlimited { 16 } else { 8 };
 
-        let all_modules: HashSet<String> = self
-            .coupling_modules()
-            .into_iter()
-            .filter(|m| path_allowed(m, include_path_prefixes))
-            .collect();
+        let key_for = |path: &str| {
+            module_key_with_granularity(path, &repo, opts.granularity, &crate_roots)
+        };
+
+        let all_modules: HashSet<String> = {
+            let mut set = coupling.known_modules();
+            for t in &self.context.symbols().type_definitions {
+                set.insert(key_for(&t.file_path));
+            }
+            for locs in self.context.symbols().definitions.values() {
+                for loc in locs {
+                    set.insert(key_for(&loc.file_path));
+                }
+            }
+            set.into_iter()
+                .filter(|m| path_allowed(m, &includes, &excludes))
+                .collect()
+        };
 
         if all_modules.is_empty() || is_sparse_architecture_index(self.context.symbols()) {
             warnings.push(architecture_data_warning(
@@ -171,12 +257,11 @@ impl ArchitectureAnalyzer {
             ));
         }
 
-        // Prefer sampling files that define the most symbols in each module.
         let mut files_by_module: HashMap<String, HashMap<String, usize>> = HashMap::new();
         for locs in self.context.symbols().definitions.values() {
             for loc in locs {
-                let module = extract_module_from_path(&loc.file_path);
-                if !path_allowed(&module, include_path_prefixes) {
+                let module = key_for(&loc.file_path);
+                if !path_allowed(&module, &includes, &excludes) {
                     continue;
                 }
                 *files_by_module
@@ -191,13 +276,16 @@ impl ArchitectureAnalyzer {
         let mut files_read = 0usize;
 
         for module in &all_modules {
-            let coupling = self.coupling.analyze_coupling(module);
-            let (type_count, abstract_type_count) = self.coupling.type_counts_for(module);
-            let zone = ArchitectureZone::classify(coupling.abstractness, coupling.instability);
+            let coupling_m = coupling.analyze_coupling(module);
+            let (type_count, abstract_type_count) = coupling.type_counts_for(module);
+            let zone =
+                ArchitectureZone::classify(coupling_m.abstractness, coupling_m.instability);
+            let (ca_internal, ce_internal) = coupling.internal_coupling(module, &all_modules);
 
-            let (methods, fields) = methods_and_fields_for_module(&self.context, module);
+            let (methods, fields) =
+                methods_and_fields_for_module(&self.context, module, &key_for);
             let (cohesion_score, lcom, cohesion_basis) =
-                compute_module_cohesion(&self.context, module, &methods, &fields, &self.coupling);
+                compute_module_cohesion(&self.context, module, &methods, &fields, &coupling);
 
             let mut mi_weighted = 0.0;
             let mut weight_sum = 0.0;
@@ -212,7 +300,6 @@ impl ArchitectureAnalyzer {
                 ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
 
                 for (file, _) in ranked.into_iter().take(files_per_module) {
-                    // Global sample budget only when limited; full-project samples every module.
                     if !unlimited && files_read >= max_files {
                         break;
                     }
@@ -224,7 +311,6 @@ impl ArchitectureAnalyzer {
                     };
                     if let Ok(source) = fs::read_to_string(&resolved) {
                         files_read += 1;
-                        // Truncate on a char boundary (UTF-8 sources may include multi-byte glyphs).
                         let snippet = if source.len() > 64_000 {
                             let mut end = 64_000;
                             while end > 0 && !source.is_char_boundary(end) {
@@ -258,11 +344,13 @@ impl ArchitectureAnalyzer {
 
             modules.push(ModuleArchitectureMetrics {
                 module: module.clone(),
-                ca: coupling.ca,
-                ce: coupling.ce,
-                instability: coupling.instability,
-                abstractness: coupling.abstractness,
-                distance: coupling.distance,
+                ca: coupling_m.ca,
+                ce: coupling_m.ce,
+                ca_internal,
+                ce_internal,
+                instability: coupling_m.instability,
+                abstractness: coupling_m.abstractness,
+                distance: coupling_m.distance,
                 zone,
                 type_count,
                 abstract_type_count,
@@ -280,15 +368,16 @@ impl ArchitectureAnalyzer {
             });
         }
 
-        if files_read >= max_files {
+        if files_read >= max_files && !unlimited {
             warnings.push(format!(
                 "Maintainability Index sampled from at most {max_files} files; results are partial."
             ));
         }
         if unlimited {
             warnings.push(format!(
-                "Full-project budget (top_n=0 or budget_tokens=0): all {} modules retained; MI sampled from {files_read} files.",
-                modules.len()
+                "Full-project budget (top_n=0 and budget_tokens=0): all {} modules retained; MI sampled from {files_read} files. Granularity={}.",
+                modules.len(),
+                opts.granularity.as_str()
             ));
         }
         if modules.iter().all(|m| m.maintainability_index.is_none()) {
@@ -296,12 +385,19 @@ impl ArchitectureAnalyzer {
                 "No source files readable for Maintainability Index; MI fields are null.".into(),
             );
         }
-        if modules.iter().any(|m| m.cohesion_basis.as_deref() == Some("call_graph")) {
+        if modules
+            .iter()
+            .any(|m| m.cohesion_basis.as_deref() == Some("call_graph"))
+        {
             warnings.push(
                 "Cohesion uses intra-module call overlap when field-access edges are unavailable."
                     .into(),
             );
         }
+        warnings.push(
+            "avg_cyclomatic/avg_cognitive are file-level means (whole sampled file), not per-function."
+                .into(),
+        );
 
         let hotspots = build_hotspots(&modules, hotspot_n);
         let hotspot_set: HashSet<&str> = hotspots
@@ -314,52 +410,56 @@ impl ArchitectureAnalyzer {
             .map(String::as_str)
             .collect();
 
-        // Prefer hotspot modules when truncating for budget; full-project keeps all.
         modules.sort_by(|a, b| {
             let a_hot = hotspot_set.contains(a.module.as_str());
             let b_hot = hotspot_set.contains(b.module.as_str());
-            b_hot.cmp(&a_hot).then_with(|| {
-                b.distance
-                    .partial_cmp(&a.distance)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+            b_hot
+                .cmp(&a_hot)
+                .then_with(|| {
+                    b.distance
+                        .partial_cmp(&a.distance)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| a.module.cmp(&b.module))
         });
 
-        if !unlimited && modules.len() > max_modules {
+        if modules.len() > max_modules {
             modules.truncate(max_modules);
             warnings.push(format!(
-                "Module rows capped at {max_modules} by budget_tokens/top_n (hotspots retained first). Use --top-n 0 --budget-tokens 0 for whole-project."
+                "Module rows capped at {max_modules} by top_n/budget_tokens (hotspots retained first). Use --top-n 0 --budget-tokens 0 for whole-project."
             ));
         }
 
         let cycle_cap = if unlimited { 500 } else { 50 };
-        let circular_dependencies: Vec<Vec<String>> = self
-            .coupling
+        // Only cycles fully inside the filtered set (no foreign module leakage).
+        let circular_dependencies: Vec<Vec<String>> = coupling
             .find_circular_dependencies()
             .into_iter()
             .filter(|cycle| {
-                cycle
-                    .iter()
-                    .any(|m| path_allowed(m, include_path_prefixes))
+                !cycle.is_empty() && cycle.iter().all(|m| all_modules.contains(m))
             })
             .take(cycle_cap)
             .collect();
 
-        let unstable_modules: Vec<String> = self
-            .coupling
+        let unstable_modules: Vec<String> = coupling
             .find_unstable_modules()
             .into_iter()
             .map(|(m, _)| m)
-            .filter(|m| path_allowed(m, include_path_prefixes))
+            .filter(|m| all_modules.contains(m))
             .collect();
 
         let summary = build_summary(&modules, circular_dependencies.len(), unstable_modules.len());
+        let system_coupling_score = if modules.is_empty() {
+            0.0
+        } else {
+            modules.iter().map(|m| m.instability).sum::<f64>() / modules.len() as f64
+        };
 
         ArchitectureQualityReport {
             summary,
             modules,
             hotspots,
-            system_coupling_score: self.coupling.system_coupling_score(),
+            system_coupling_score,
             duplication_pct: None,
             circular_dependencies,
             unstable_modules,
@@ -369,30 +469,52 @@ impl ArchitectureAnalyzer {
                 "find_dead_code".into(),
                 "get_patch_context".into(),
             ],
+            metric_guide: Some(metric_guide()),
+            granularity: Some(opts.granularity.as_str().to_string()),
+        }
+    }
+}
+
+fn build_coupling_for_granularity(
+    context: &ProjectAnalysisContext,
+    granularity: ModuleGranularity,
+    crate_roots: &[String],
+) -> CouplingAnalyzer {
+    let repo = context.repository_path();
+    let mut analyzer = CouplingAnalyzer::new();
+    let symbols = context.symbols();
+
+    let key = |path: &str| module_key_with_granularity(path, repo, granularity, crate_roots);
+
+    if !symbols.call_path_edges.is_empty() {
+        for (from, to) in &symbols.call_path_edges {
+            let from_m = key(from);
+            let to_m = key(to);
+            if from_m.starts_with("external:") || to_m.starts_with("external:") {
+                continue;
+            }
+            if from_m != to_m {
+                analyzer.add_dependency(&from_m, &to_m);
+            }
+        }
+    } else {
+        // Unit-test path: re-use precomputed directory module edges.
+        for (from, deps) in &symbols.module_dependencies {
+            for to in deps {
+                analyzer.add_dependency(from, to);
+            }
         }
     }
 
-    fn coupling_modules(&self) -> Vec<String> {
-        let mut set: HashSet<String> = HashSet::new();
-        for (m, deps) in &self.context.symbols().module_dependencies {
-            set.insert(m.clone());
-            set.extend(deps.iter().cloned());
+    for (method, fields) in &symbols.field_accesses {
+        for field in fields {
+            analyzer.add_field_access(method, field);
         }
-        for (m, deps) in &self.context.symbols().module_dependents {
-            set.insert(m.clone());
-            set.extend(deps.iter().cloned());
-        }
-        for t in &self.context.symbols().type_definitions {
-            set.insert(extract_module_from_path(&t.file_path));
-        }
-        // Seed modules from function/method definition paths when deps/types are sparse.
-        for locs in self.context.symbols().definitions.values() {
-            for loc in locs {
-                set.insert(extract_module_from_path(&loc.file_path));
-            }
-        }
-        set.into_iter().collect()
     }
+    for type_def in &symbols.type_definitions {
+        analyzer.add_type(&key(&type_def.file_path), &type_def.kind);
+    }
+    analyzer
 }
 
 /// Index is sparse when we have symbols but no cross-module dependency edges.
@@ -425,24 +547,50 @@ fn architecture_data_warning(context: &ProjectAnalysisContext, modules_empty: bo
     )
 }
 
-fn path_allowed(module: &str, prefixes: &[String]) -> bool {
-    if prefixes.is_empty() {
+fn path_allowed(module: &str, includes: &[String], excludes: &[String]) -> bool {
+    if excludes.iter().any(|p| path_prefix_matches(module, p)) {
+        return false;
+    }
+    if includes.is_empty() {
         return true;
     }
-    prefixes
-        .iter()
-        .any(|p| module.starts_with(p.as_str()) || module.contains(p.as_str()))
+    includes.iter().any(|p| path_prefix_matches(module, p))
+}
+
+fn normalize_path_filters(raw: &[String], repository_path: &str) -> Vec<String> {
+    use crate::coupling::repo_relative_path;
+    raw.iter()
+        .map(|p| {
+            let t = p.replace('\\', "/").trim().trim_end_matches('/').to_string();
+            if t.is_empty() || t == "." {
+                return String::new();
+            }
+            // Absolute → repo-relative when possible.
+            if t.starts_with('/') || (t.len() > 2 && t.as_bytes()[1] == b':') {
+                let rel = repo_relative_path(&t, repository_path);
+                if rel.starts_with("external:") {
+                    t
+                } else {
+                    rel
+                }
+            } else {
+                t.trim_start_matches("./").to_string()
+            }
+        })
+        .filter(|p| !p.is_empty() && p != ".")
+        .collect()
 }
 
 fn methods_and_fields_for_module(
     context: &ProjectAnalysisContext,
     module: &str,
+    key_for: &dyn Fn(&str) -> String,
 ) -> (Vec<String>, Vec<String>) {
     let mut methods = Vec::new();
     let mut fields = Vec::new();
     for (name, locs) in &context.symbols().definitions {
         for loc in locs {
-            if extract_module_from_path(&loc.file_path) != module {
+            if key_for(&loc.file_path) != module {
                 continue;
             }
             let kind = loc.kind.to_ascii_uppercase();
@@ -461,6 +609,65 @@ fn methods_and_fields_for_module(
     fields.sort();
     fields.dedup();
     (methods, fields)
+}
+
+/// Agent/human legend for architecture metrics (best/worst ranges).
+pub fn metric_guide() -> serde_json::Value {
+    serde_json::json!({
+        "module": "Grouping key: parent directory (directory), package root (crate), or file path (file).",
+        "ca": {
+            "name": "Afferent coupling",
+            "meaning": "Number of other modules that depend on this module (global graph).",
+            "best": "Context-dependent; leaves low–moderate; libraries may be high",
+            "worst": "High Ca + low I (zone of pain) — hard to change"
+        },
+        "ce": {
+            "name": "Efferent coupling",
+            "meaning": "Number of modules this module depends on (global graph).",
+            "best": "Lower for stable cores; leaves may be higher",
+            "worst": "Very high Ce — god package / hard to isolate"
+        },
+        "ca_internal": "Afferent coupling counting only modules inside the current path filter.",
+        "ce_internal": "Efferent coupling counting only modules inside the current path filter.",
+        "instability": {
+            "formula": "I = Ce / (Ca + Ce)",
+            "best": "Core/foundation → 0; leaves/adapters → 1",
+            "worst": "Core with I≈1 or depended-on leaf with I≈0"
+        },
+        "abstractness": {
+            "formula": "A = abstract_types / type_count (traits/interfaces/…)",
+            "best": "Stable cores should be more abstract",
+            "worst": "A≈0 everywhere — no abstraction seams"
+        },
+        "distance": {
+            "formula": "D = |A + I − 1|",
+            "best": "→ 0 (main sequence)",
+            "worst": "D ≥ 0.5–0.7 — architectural smell"
+        },
+        "zone": {
+            "main_sequence": "Healthy (neither extreme)",
+            "zone_of_pain": "A<0.3 and I<0.3 — concrete + stable; extract interfaces / reduce fan-in",
+            "zone_of_uselessness": "A>0.7 and I>0.7 — abstract but unstable; stabilize or remove"
+        },
+        "cohesion_score": { "best": "→ 1.0", "worst": "< 0.3 — split module (SRP)" },
+        "lcom": { "best": "→ 0", "worst": "→ 1 — methods do not share fields/callees" },
+        "maintainability_index": {
+            "range": "0–100 (Microsoft-style)",
+            "best": "> 65–85",
+            "worst": "< 20–40 (0 is floor)"
+        },
+        "avg_cyclomatic": "Mean file-level cyclomatic complexity of sampled sources (not per-function).",
+        "avg_cognitive": "Mean file-level cognitive complexity of sampled sources.",
+        "system_coupling_score": "Mean I over modules in this report (path-scoped).",
+        "circular_dependencies": "Module SCCs fully inside the filter; best is empty/0.",
+        "when_to_refactor": [
+            "Zone of pain + high Ca → extract interfaces; reduce dependents",
+            "I≈1 and large Ce → split facades; introduce local modules",
+            "Low cohesion / high LCOM → split by responsibility",
+            "MI < 20 with high CC/cognitive → reduce branching; extract functions",
+            "Multi-crate cycles → dependency inversion / ports"
+        ]
+    })
 }
 
 /// Prefer real field-access LCOM; otherwise call-overlap cohesion within the module.
@@ -640,6 +847,59 @@ mod tests {
     use super::*;
     use crate::context::{ProjectSymbolIndex, SymbolLocation, TypeDefInfo};
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn top_n_caps_even_when_budget_tokens_zero() {
+        let mut module_dependencies: HashMap<String, HashSet<String>> = HashMap::new();
+        for i in 0..10 {
+            module_dependencies.insert(
+                format!("m{i}"),
+                HashSet::from([format!("m{}", (i + 1) % 10)]),
+            );
+        }
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            module_dependencies,
+            ..Default::default()
+        });
+        let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 3, 0);
+        assert_eq!(report.modules.len(), 3, "top_n=3 must cap even if budget_tokens=0");
+        assert!(report.metric_guide.is_some());
+    }
+
+    #[test]
+    fn path_prefix_does_not_match_sibling_names() {
+        assert!(path_prefix_matches("crates/foo/src", "crates/foo"));
+        assert!(!path_prefix_matches("crates/foobar/src", "crates/foo"));
+        assert!(path_prefix_matches("crates/foo", "crates/foo"));
+    }
+
+    #[test]
+    fn filtered_cycles_are_fully_internal() {
+        let mut module_dependencies: HashMap<String, HashSet<String>> = HashMap::new();
+        // Internal cycle keep/a <-> keep/b; plus a larger cycle with foreign.
+        module_dependencies.insert(
+            "keep/a".into(),
+            HashSet::from(["keep/b".into(), "foreign".into()]),
+        );
+        module_dependencies.insert("keep/b".into(), HashSet::from(["keep/a".into()]));
+        module_dependencies.insert("foreign".into(), HashSet::from(["keep/a".into()]));
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            module_dependencies,
+            ..Default::default()
+        });
+        let report =
+            ArchitectureAnalyzer::from_context(context).analyze(&[String::from("keep")], 20, 4000);
+        for cycle in &report.circular_dependencies {
+            assert!(
+                cycle.iter().all(|m| m.starts_with("keep")),
+                "cycle leaked foreign modules: {cycle:?}"
+            );
+        }
+        assert!(
+            report.modules.iter().all(|m| m.module.starts_with("keep")),
+            "modules must be path-filtered"
+        );
+    }
 
     #[test]
     fn architecture_report_uses_real_abstractness() {

@@ -38,6 +38,8 @@ pub struct ProjectSymbolIndex {
     pub type_definitions: Vec<TypeDefInfo>,
     /// Method/function name → fields accessed (from FIELD_ACCESS edges) for LCOM.
     pub field_accesses: HashMap<String, HashSet<String>>,
+    /// Raw CALLS file path pairs (possibly absolute) for re-keying under crate/file granularity.
+    pub call_path_edges: Vec<(String, String)>,
 }
 
 impl ProjectSymbolIndex {
@@ -232,6 +234,9 @@ impl ProjectAnalysisContext {
                 row.get("to_path").and_then(|v| v.as_str()),
             ) {
                 if !from_path.is_empty() && !to_path.is_empty() && from_path != to_path {
+                    index
+                        .call_path_edges
+                        .push((from_path.to_string(), to_path.to_string()));
                     record_module_dep_from_paths(&mut index, from_path, to_path, repository_path);
                 }
             }
@@ -315,6 +320,10 @@ pub(crate) fn record_module_dep_from_paths(
     }
     let from_mod = module_key_from_path(from_path, repository_path);
     let to_mod = module_key_from_path(to_path, repository_path);
+    // Never couple architecture modules via foreign absolute paths.
+    if from_mod.starts_with("external:") || to_mod.starts_with("external:") {
+        return;
+    }
     if from_mod == to_mod {
         return;
     }
@@ -335,12 +344,15 @@ async fn query_definitions(
     repository_path: &str,
     branch: Option<&str>,
 ) -> Result<Vec<serde_json::Value>> {
-    let cypher_no_branch = "MATCH (f:Function)
+    // Function *and* Method — in-class/impl methods are Method after multi-lang extract.
+    let cypher_no_branch = "MATCH (f:CodeNode)
          WHERE f.repository_path = $repo
-         RETURN f.name AS name, f.path AS path, f.line_number AS line, coalesce(f.kind, 'FUNCTION') AS kind";
-    let cypher_with_branch = "MATCH (f:Function)
+           AND (f:Function OR f:Method)
+         RETURN f.name AS name, f.path AS path, f.line_number AS line, coalesce(f.kind, 'Function') AS kind";
+    let cypher_with_branch = "MATCH (f:CodeNode)
          WHERE f.repository_path = $repo AND f.branch = $branch
-         RETURN f.name AS name, f.path AS path, f.line_number AS line, coalesce(f.kind, 'FUNCTION') AS kind";
+           AND (f:Function OR f:Method)
+         RETURN f.name AS name, f.path AS path, f.line_number AS line, coalesce(f.kind, 'Function') AS kind";
 
     match branch {
         Some(br) => {
@@ -408,15 +420,22 @@ async fn query_calls(
     repository_path: &str,
     branch: Option<&str>,
 ) -> Result<Vec<serde_json::Value>> {
-    // Include paths so module Ca/Ce can be derived without a second CALLS scan.
-    let cypher_no_branch = "MATCH (caller:Function)-[:CALLS]->(callee:Function)
+    // Function|Method on both ends; require *both* ends in this repository so
+    // architecture never follows CALLS into another project's symbols.
+    let cypher_no_branch = "MATCH (caller:CodeNode)-[:CALLS]->(callee:CodeNode)
          WHERE caller.repository_path = $repo
+           AND callee.repository_path = $repo
+           AND (caller:Function OR caller:Method)
+           AND (callee:Function OR callee:Method)
          RETURN caller.name AS caller_name, callee.name AS callee_name,
                 caller.path AS from_path, callee.path AS to_path";
-    let cypher_with_branch = "MATCH (caller:Function)-[:CALLS]->(callee:Function)
+    let cypher_with_branch = "MATCH (caller:CodeNode)-[:CALLS]->(callee:CodeNode)
          WHERE caller.repository_path = $repo
+           AND callee.repository_path = $repo
            AND caller.branch = $branch
            AND callee.branch = $branch
+           AND (caller:Function OR caller:Method)
+           AND (callee:Function OR callee:Method)
          RETURN caller.name AS caller_name, callee.name AS callee_name,
                 caller.path AS from_path, callee.path AS to_path";
 
