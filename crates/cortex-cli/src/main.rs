@@ -793,20 +793,27 @@ enum AnalyzeCommand {
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
     },
-    /// Architecture and quantitative quality metrics (Martin Ca/Ce/I/A/D, MI, cycles)
+    /// Architecture and quantitative quality metrics (Martin Ca/Ce/I/A/D, MI, cycles).
+    ///
+    /// PATH filters module keys (not graph repo scope). Use `.` for whole project.
+    /// Module key = parent directory by default; see `--granularity`.
+    /// Unlimited rows only when both `--top-n 0` and `--budget-tokens 0`.
     Architecture {
-        /// Repository or subdirectory path (default: cwd / project root context)
+        /// Repository subdirectory filter (default: `.` = all modules under project scope)
         #[arg(default_value = ".")]
         path: String,
-        /// Maximum module rows to return (`0` = all modules / whole project)
+        /// Maximum module rows (`0` = unlimited only if budget_tokens is also 0)
         #[arg(long, default_value_t = 0)]
         top_n: usize,
-        /// Soft token budget for capping report size (`0` = unlimited / whole project)
+        /// Soft token budget (`0` with top_n=0 = full project; if top_n>0 still caps rows)
         #[arg(long, default_value_t = 0)]
         budget_tokens: usize,
         /// Minimum instability to highlight unstable modules (informational filter on hotspot list)
         #[arg(long)]
         min_instability: Option<f64>,
+        /// Module grouping: directory (default), crate (Cargo/package root), or file
+        #[arg(long, default_value = "directory", value_parser = ["directory", "crate", "file"])]
+        granularity: String,
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
     },
@@ -2817,6 +2824,7 @@ async fn run_analyze(
         top_n,
         budget_tokens,
         min_instability,
+        granularity,
         filters,
     } = &command
     {
@@ -2826,6 +2834,7 @@ async fn run_analyze(
             *top_n,
             *budget_tokens,
             *min_instability,
+            granularity,
             &filters.to_filters(),
             format,
             scope,
@@ -3145,6 +3154,7 @@ async fn run_analyze_architecture(
     top_n: usize,
     budget_tokens: usize,
     min_instability: Option<f64>,
+    granularity: &str,
     filters: &AnalyzePathFilters,
     format: OutputFormat,
     scope: &ProjectScope,
@@ -3153,6 +3163,7 @@ async fn run_analyze_architecture(
     // Graph repository_path must be the project root (from ProjectScope), not a
     // subdirectory PATH like crates/cortex-analyzer. include_paths still filters modules.
     let context = build_project_context(config, scope).await?;
+    let gran = cortex_analyzer::ModuleGranularity::parse(granularity).unwrap_or_default();
     let include_paths = if filters.include_paths.is_empty() {
         if path == "." {
             Vec::new()
@@ -3163,12 +3174,14 @@ async fn run_analyze_architecture(
         filters.include_paths.clone()
     };
 
-    // Pass through 0 = unlimited (full project); do not coerce with .max(1).
-    let mut report = ArchitectureAnalyzer::from_context(context).analyze(
-        &include_paths,
+    let opts = cortex_analyzer::ArchitectureAnalyzeOptions {
+        include_path_prefixes: include_paths.clone(),
+        exclude_path_prefixes: filters.exclude_paths.clone(),
         top_n,
         budget_tokens,
-    );
+        granularity: gran,
+    };
+    let mut report = ArchitectureAnalyzer::from_context(context).analyze_with_options(opts);
 
     if let Some(min_i) = min_instability {
         report
@@ -3187,7 +3200,9 @@ async fn run_analyze_architecture(
         "path": path,
         "top_n": top_n,
         "budget_tokens": budget_tokens,
+        "granularity": gran.as_str(),
         "include_paths": include_paths,
+        "exclude_paths": filters.exclude_paths,
         "summary": report.summary,
         "system_coupling_score": report.system_coupling_score,
         "duplication_pct": report.duplication_pct,
@@ -3197,6 +3212,7 @@ async fn run_analyze_architecture(
         "modules": report.modules,
         "warnings": report.warnings,
         "suggested_next_tools": report.suggested_next_tools,
+        "metric_guide": report.metric_guide,
     });
     print_formatted(format, &output)?;
     Ok(())

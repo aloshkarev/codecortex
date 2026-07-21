@@ -79,8 +79,9 @@ pub mod symbol_resolve;
 
 pub use analyzer::{AnalyzePathFilters, Analyzer};
 pub use architecture::{
-    ArchitectureAnalyzer, ArchitectureHotspots, ArchitectureQualityReport, ArchitectureSummary,
-    ArchitectureZone, ModuleArchitectureMetrics,
+    ArchitectureAnalyzeOptions, ArchitectureAnalyzer, ArchitectureHotspots,
+    ArchitectureQualityReport, ArchitectureSummary, ArchitectureZone, ModuleArchitectureMetrics,
+    metric_guide,
 };
 pub use clones::{CloneCandidate, FunctionBody, find_clone_pairs, tokenize_body};
 pub use code_smells::{
@@ -90,7 +91,8 @@ pub use code_smells::{
 pub use context::{ProjectAnalysisContext, ProjectSymbolIndex, SymbolLocation, TypeDefInfo};
 pub use coupling::{
     CohesionMetrics, CohesionType, CouplingAnalyzer, CouplingMetrics, CouplingRelation,
-    CouplingType, extract_module_from_path, is_abstract_kind, module_key_from_path,
+    CouplingType, ModuleGranularity, discover_crate_roots, extract_module_from_path,
+    is_abstract_kind, module_key_from_path, module_key_with_granularity, path_prefix_matches,
     repo_relative_path,
 };
 pub use cross_project::{

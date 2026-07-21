@@ -153,6 +153,9 @@ pub fn record_project_branch_index(project_path: &Path, report: &cortex_indexer:
     );
     let _ = registry.refresh_git_info(project_path);
     let _ = registry.cleanup_old_branches(project_path);
+    // Align sticky "current" with the project just indexed so MCP/daemon tools
+    // outside a git cwd still see the repo the user last built.
+    let _ = registry.set_current_project(project_path, Some(branch.clone()));
 
     let paths = cortex_watcher::DaemonPaths::default_paths();
     let _ = cortex_watcher::record_branch_health_indexed(&paths, project_path, branch, commit_hash);

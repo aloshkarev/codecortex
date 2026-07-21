@@ -208,7 +208,7 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
             var: var_q.capture_index_for_name("var").unwrap_or(0),
         }),
     );
-    dedup_method_over_function(&mut result.nodes);
+    dedup_method_over_function(&mut result.nodes, &mut result.edges);
     // Mark async methods/functions
     for n in &mut result.nodes {
         if matches!(n.kind, EntityKind::Function | EntityKind::Method)

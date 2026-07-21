@@ -1,0 +1,7 @@
+# Project-local Hermes MCP snippet — merge into ~/.hermes/config.yaml
+mcp_servers:
+  codecortex:
+    args:
+      - mcp
+      - start
+    command: /home/alex/.local/bin/cortex

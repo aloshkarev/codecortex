@@ -36,22 +36,23 @@ pub(crate) fn resolve_project_scope(cli: &crate::Cli) -> ProjectScope {
         };
     }
 
+    // Prefer the git root of the process cwd over sticky registry "current".
+    // Sticky current is multi-project convenience when you are *outside* a repo;
+    // standing inside codecortex must not analyze twag (or any other sticky project).
+    let cwd = std::env::current_dir().unwrap_or_default();
+    if let Some(git_root) = crate::cli_indexing::find_git_repository_root(&cwd) {
+        let branch = crate::cli_indexing::resolve_git_context(&git_root).map(|(_, b, _)| b);
+        return ProjectScope::SingleProject {
+            repository_path: crate::cli_indexing::graph_repository_scope(&git_root),
+            branch,
+        };
+    }
+
     let registry = cortex_watcher::ProjectRegistry::new();
     if let Some(project) = registry.get_current_project() {
         return ProjectScope::SingleProject {
             repository_path: crate::cli_indexing::graph_repository_scope(&project.path),
             branch: Some(project.branch),
-        };
-    }
-
-    let cwd = std::env::current_dir().unwrap_or_default();
-    if let Some(git_root) = crate::cli_indexing::find_git_repository_root(&cwd)
-        && registry.get_project(&git_root).is_some()
-    {
-        let branch = crate::cli_indexing::resolve_git_context(&git_root).map(|(_, b, _)| b);
-        return ProjectScope::SingleProject {
-            repository_path: crate::cli_indexing::graph_repository_scope(&git_root),
-            branch,
         };
     }
 
@@ -77,13 +78,16 @@ pub(crate) fn navigation_scope(scope: &ProjectScope) -> anyhow::Result<(String, 
 }
 
 pub(crate) fn default_project_scope_root() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    // Same precedence as resolve_project_scope: cwd/git root first.
+    if let Some(git_root) = crate::cli_indexing::find_git_repository_root(&cwd) {
+        return Some(git_root);
+    }
     let registry = cortex_watcher::ProjectRegistry::new();
     if let Some(project) = registry.get_current_project() {
         return Some(project.path);
     }
-
-    let cwd = std::env::current_dir().ok()?;
-    crate::cli_indexing::find_git_repository_root(&cwd).or(Some(cwd))
+    Some(cwd)
 }
 
 /// Combine user analyze path filters with project scope.
@@ -184,6 +188,21 @@ mod tests {
             assert_eq!(
                 filtered[0].get("repository").and_then(|v| v.as_str()),
                 Some(scope.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn default_project_scope_root_prefers_cwd_git_root() {
+        // When tests run inside this repo, root must be this checkout — not sticky
+        // current from ~/.cortex/project_registry.json (often another machine project).
+        let cwd = std::env::current_dir().expect("cwd");
+        if let Some(git_root) = crate::cli_indexing::find_git_repository_root(&cwd) {
+            let root = default_project_scope_root().expect("scope root");
+            assert_eq!(
+                crate::cli_indexing::graph_repository_scope(&root),
+                crate::cli_indexing::graph_repository_scope(&git_root),
+                "cwd git root must win over sticky registry current project"
             );
         }
     }

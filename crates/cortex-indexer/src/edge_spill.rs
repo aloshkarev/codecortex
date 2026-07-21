@@ -3,7 +3,7 @@
 //! Avoids holding the full `Vec<CodeEdge>` for the whole repository in memory.
 
 use cortex_core::CodeNode;
-use cortex_core::{CodeEdge, CortexError, EdgeKind, IndexedFile, Language, Result};
+use cortex_core::{CodeEdge, CortexError, IndexedFile, Language, Result};
 use cortex_graph::EdgeWriteProfile;
 use std::collections::HashSet;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -57,16 +57,15 @@ impl EdgeSpill {
             .write_all(b"\n")
             .map_err(|e| CortexError::Io(e.to_string()))?;
         self.edge_count += 1;
-        if edge.to.starts_with("call_target:")
-            && matches!(
-                edge.kind,
-                EdgeKind::Calls | EdgeKind::TypeReference | EdgeKind::FieldAccess
-            )
-        {
-            self.call_target_ids.insert(edge.to.clone());
-        }
-        if edge.kind == EdgeKind::Imports && edge.to.starts_with("module:") {
-            self.module_target_ids.insert(edge.to.clone());
+        // Upsert CallTarget/Module endpoints for any edge end that uses those
+        // synthetic id prefixes. Missing endpoints silently drop rows in
+        // bulk_upsert_edges MATCH.
+        for end in [&edge.from, &edge.to] {
+            if end.starts_with("call_target:") {
+                self.call_target_ids.insert(end.clone());
+            } else if end.starts_with("module:") {
+                self.module_target_ids.insert(end.clone());
+            }
         }
         Ok(())
     }
@@ -326,6 +325,7 @@ mod tests {
     use super::*;
     use cortex_core::EdgeKind;
     use std::collections::HashMap;
+    // EdgeKind only needed in tests (production path matches id prefixes).
 
     fn sample_edge(from: &str, to: &str, kind: EdgeKind) -> CodeEdge {
         CodeEdge {
@@ -373,13 +373,23 @@ mod tests {
                 EdgeKind::Calls,
             ))
             .unwrap();
+        // Annotates: call_target is the *from* end.
+        spill
+            .push(&sample_edge(
+                "call_target:decorator",
+                "Function:a:g:2",
+                EdgeKind::Annotates,
+            ))
+            .unwrap();
         let modules = spill.take_module_target_pairs();
         assert_eq!(modules.len(), 1);
         assert_eq!(modules[0].0, "module:std::io");
         assert_eq!(modules[0].1, "std::io");
-        let calls = spill.take_call_target_pairs();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "call_target:println");
+        let mut calls = spill.take_call_target_pairs();
+        calls.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "call_target:decorator");
+        assert_eq!(calls[1].0, "call_target:println");
     }
 
     #[test]

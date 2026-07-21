@@ -651,19 +651,47 @@ pub fn is_call_expression_callee(node: Node<'_>) -> bool {
     false
 }
 
-/// Drop free-function nodes that were also extracted as methods (same name+line).
-pub fn dedup_method_over_function(nodes: &mut Vec<CodeNode>) {
-    let method_keys: HashSet<(String, Option<u32>)> = nodes
+/// Drop free-function nodes that were also extracted as methods (same name+line+path).
+///
+/// Rewrites edge endpoints that pointed at removed Function ids onto the surviving
+/// Method id so bulk edge MATCH does not silently drop CONTAINS/CALLS/HAS_PARAMETER.
+pub fn dedup_method_over_function(nodes: &mut Vec<CodeNode>, edges: &mut Vec<CodeEdge>) {
+    let method_by_key: HashMap<(String, Option<u32>, Option<String>), String> = nodes
         .iter()
         .filter(|n| n.kind == EntityKind::Method)
-        .map(|n| (n.name.clone(), n.line_number))
+        .map(|n| {
+            (
+                (n.name.clone(), n.line_number, n.path.clone()),
+                n.id.clone(),
+            )
+        })
         .collect();
-    if method_keys.is_empty() {
+    if method_by_key.is_empty() {
         return;
     }
-    nodes.retain(|n| {
-        !(n.kind == EntityKind::Function && method_keys.contains(&(n.name.clone(), n.line_number)))
-    });
+
+    let mut remap: HashMap<String, String> = HashMap::new();
+    for n in nodes.iter().filter(|n| n.kind == EntityKind::Function) {
+        let key = (n.name.clone(), n.line_number, n.path.clone());
+        if let Some(method_id) = method_by_key.get(&key)
+            && method_id != &n.id
+        {
+            remap.insert(n.id.clone(), method_id.clone());
+        }
+    }
+    if remap.is_empty() {
+        return;
+    }
+
+    nodes.retain(|n| !remap.contains_key(&n.id));
+    for edge in edges.iter_mut() {
+        if let Some(new_id) = remap.get(&edge.from) {
+            edge.from = new_id.clone();
+        }
+        if let Some(new_id) = remap.get(&edge.to) {
+            edge.to = new_id.clone();
+        }
+    }
 }
 
 /// Emit `TYPE_REFERENCE` and `FIELD_ACCESS` edges, resolving same-file symbols when possible.
@@ -855,6 +883,49 @@ mod tests {
         let index = local_symbol_index(&nodes);
         assert_eq!(index.get("Point").unwrap(), "Struct:main.rs:Point:1");
         assert_eq!(index.get("x").unwrap(), "Variable:main.rs:x:2");
+    }
+
+    #[test]
+    fn dedup_method_remaps_edges_to_surviving_method_id() {
+        use cortex_core::{CodeEdge, EdgeKind};
+        let path = Path::new("src/a.rs");
+        let fn_id = entity_id(&EntityKind::Function, path, "foo", 10);
+        let method_id = entity_id(&EntityKind::Method, path, "foo", 10);
+        let mut nodes = vec![
+            CodeNode {
+                id: fn_id.clone(),
+                kind: EntityKind::Function,
+                name: "foo".into(),
+                path: Some(path.display().to_string()),
+                line_number: Some(10),
+                lang: Some(Language::Rust),
+                source: None,
+                docstring: None,
+                properties: HashMap::new(),
+            },
+            CodeNode {
+                id: method_id.clone(),
+                kind: EntityKind::Method,
+                name: "foo".into(),
+                path: Some(path.display().to_string()),
+                line_number: Some(10),
+                lang: Some(Language::Rust),
+                source: None,
+                docstring: None,
+                properties: HashMap::new(),
+            },
+        ];
+        let mut edges = vec![CodeEdge {
+            from: file_id(path),
+            to: fn_id.clone(),
+            kind: EdgeKind::Contains,
+            properties: HashMap::new(),
+        }];
+        super::dedup_method_over_function(&mut nodes, &mut edges);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].id, method_id);
+        assert_eq!(edges[0].to, method_id);
+        assert_ne!(edges[0].to, fn_id);
     }
 
     #[test]

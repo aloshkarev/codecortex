@@ -296,7 +296,7 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
             var: var_q.capture_index_for_name("var").unwrap_or(0),
         }),
     );
-    dedup_method_over_function(&mut result.nodes);
+    dedup_method_over_function(&mut result.nodes, &mut result.edges);
 
     augment_navigation_edges(source, path, tree, &mut result);
     result

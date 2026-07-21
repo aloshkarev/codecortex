@@ -1616,13 +1616,25 @@ impl Indexer {
                 .await
             {
                 Ok(result) => {
-                    if result.ambiguous > 0 || result.unresolved > 0 {
+                    // Residual CallTargets are normal (stdlib, ambiguous overloads, macros).
+                    // Only warn when resolution made no progress despite open CallTargets.
+                    if result.resolved == 0
+                        && (result.ambiguous > 0 || result.unresolved > 0)
+                    {
                         tracing::warn!(
                             target: "cortex_indexer::metrics",
                             resolved = result.resolved,
                             ambiguous = result.ambiguous,
                             unresolved = result.unresolved,
-                            "resolve_call_targets left some CallTargets unmerged"
+                            "resolve_call_targets left all CallTargets unmerged"
+                        );
+                    } else if result.ambiguous > 0 || result.unresolved > 0 {
+                        tracing::info!(
+                            target: "cortex_indexer::metrics",
+                            resolved = result.resolved,
+                            ambiguous = result.ambiguous,
+                            unresolved = result.unresolved,
+                            "resolve_call_targets complete with residual CallTargets (external/ambiguous)"
                         );
                     }
                     result.resolved

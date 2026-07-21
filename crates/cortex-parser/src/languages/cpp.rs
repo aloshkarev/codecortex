@@ -4,7 +4,7 @@ use super::common::{
 };
 use super::query_cache::once_query;
 use crate::parser_impl::ParseResult;
-use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
+use cortex_core::{CodeEdge, CodeNode, EdgeKind, EntityKind, Language};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -376,6 +376,30 @@ fn augment_cpp_has_field(
             continue;
         };
         let field_id = entity_id(&EntityKind::Field, path, &field_name, field_line);
+        // Field endpoints must exist as CodeNode or bulk edge MATCH drops HAS_FIELD.
+        if !result.nodes.iter().any(|n| n.id == field_id) {
+            result.nodes.push(CodeNode {
+                id: field_id.clone(),
+                kind: EntityKind::Field,
+                name: field_name.clone(),
+                path: Some(path.display().to_string()),
+                line_number: Some(field_line),
+                lang: Some(Language::Cpp),
+                source: None,
+                docstring: None,
+                properties: HashMap::new(),
+            });
+            let fid = file_id(path);
+            push_unique_edge(
+                &mut result.edges,
+                CodeEdge {
+                    from: fid,
+                    to: field_id.clone(),
+                    kind: EdgeKind::Contains,
+                    properties: HashMap::new(),
+                },
+            );
+        }
         push_unique_edge(
             &mut result.edges,
             CodeEdge {
@@ -389,18 +413,8 @@ fn augment_cpp_has_field(
 }
 
 fn dedup_method_over_function(result: &mut ParseResult) {
-    let method_keys: std::collections::HashSet<(String, Option<u32>)> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == EntityKind::Method)
-        .map(|n| (n.name.clone(), n.line_number))
-        .collect();
-    if method_keys.is_empty() {
-        return;
-    }
-    result.nodes.retain(|n| {
-        !(n.kind == EntityKind::Function && method_keys.contains(&(n.name.clone(), n.line_number)))
-    });
+    // Reuse shared remap so edges keep valid endpoints after Function drop.
+    super::common::dedup_method_over_function(&mut result.nodes, &mut result.edges);
 }
 
 fn augment_cpp_member_of(

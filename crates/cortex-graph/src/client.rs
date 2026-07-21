@@ -287,14 +287,67 @@ async fn falkordb_bulk_upsert_edges(
         bolt_executions,
     };
     if result.applied < result.attempted {
-        warn!(
-            attempted = result.attempted,
-            applied = result.applied,
-            skipped = result.attempted - result.applied,
-            "bulk_upsert_edges: fewer edges applied than attempted (missing endpoints or unsupported rel type)"
-        );
+        let skipped = result.attempted - result.applied;
+        // Sample a few missing endpoints (one shard) so logs are actionable.
+        let sample = sample_missing_edge_endpoints(clients, edges, 5).await;
+        if sample.is_empty() {
+            warn!(
+                attempted = result.attempted,
+                applied = result.applied,
+                skipped,
+                "bulk_upsert_edges: fewer edges applied than attempted (missing endpoints or unsupported rel type)"
+            );
+        } else {
+            warn!(
+                attempted = result.attempted,
+                applied = result.applied,
+                skipped,
+                sample = ?sample,
+                "bulk_upsert_edges: fewer edges applied than attempted (missing endpoints or unsupported rel type)"
+            );
+        }
     }
     Ok(result)
+}
+
+/// Return up to `limit` (from,to,miss_from,miss_to) tuples for edges whose endpoints are absent.
+async fn sample_missing_edge_endpoints(
+    clients: &[FalkorDbClient],
+    edges: &[CodeEdge],
+    limit: usize,
+) -> Vec<String> {
+    if edges.is_empty() || limit == 0 || clients.is_empty() {
+        return Vec::new();
+    }
+    let sample: Vec<&CodeEdge> = edges.iter().take(limit.saturating_mul(8).max(32)).collect();
+    let mut params = HashMap::new();
+    params.insert("batch".to_string(), build_edge_batch_param(&sample));
+    let cypher = format!(
+        "UNWIND $batch AS item
+         OPTIONAL MATCH (from:CodeNode {{id: item.from}})
+         OPTIONAL MATCH (to:CodeNode {{id: item.to}})
+         WITH item.from AS f, item.to AS t, from IS NULL AS mf, to IS NULL AS mt
+         WHERE mf OR mt
+         RETURN f, t, mf, mt
+         LIMIT {limit}"
+    );
+    let Ok(rows) = clients[0]
+        .raw_query_with_params(&cypher, Some(params))
+        .await
+    else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter_map(|row| {
+            let f = row.get("f").and_then(|v| v.as_str()).unwrap_or("?");
+            let t = row.get("t").and_then(|v| v.as_str()).unwrap_or("?");
+            let mf = row.get("mf").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mt = row.get("mt").and_then(|v| v.as_bool()).unwrap_or(false);
+            Some(format!(
+                "{f} -> {t} (miss_from={mf}, miss_to={mt})"
+            ))
+        })
+        .collect()
 }
 
 /// FalkorDB graph database client.
@@ -828,102 +881,283 @@ impl GraphClient {
 
     /// Resolve CallTargets only when the callee Function is unique after filters.
     ///
-    /// 1. Prefer same-file (`caller.path = callee.path`) when exactly one match.
-    /// 2. Else resolve when the name is unique across the repository (exactly one Function).
-    /// 3. Leave CallTarget when zero or multiple candidates remain (no multi-edge fan-out).
+    /// Strategy (FalkorDB-friendly — no per-name cartesian join over all CALLS edges):
+    /// 1. Page-load Function|Method (id, name, path) into in-memory maps.
+    /// 2. Page-load CALLS→CallTarget edges; resolve same-file then unique-name locally.
+    /// 3. Rewrite winners with UNWIND id-keyed MERGE batches (index lookups only).
     async fn resolve_call_targets_disambiguated(
         &self,
         repository_path: &str,
         branch: Option<&str>,
     ) -> Result<ResolveCallTargetsResult> {
-        let branch_pred = if branch.is_some() {
-            " AND callee.branch = $branch"
+        const PAGE: usize = 4000;
+        const REWRITE_BATCH: usize = 500;
+
+        let branch_filter = if branch.is_some() {
+            " AND n.branch = $branch"
         } else {
             ""
         };
-        let branch_pred_sf = if branch.is_some() {
-            " AND sf.branch = $branch"
+        let caller_branch = if branch.is_some() {
+            " AND caller.branch = $branch"
         } else {
             ""
         };
 
-        // Pass 1: same-file unique Function or Method.
-        let same_file_cypher = format!(
-            "MATCH (caller:CodeNode)-[old:CALLS]->(ct:CallTarget)
-             WHERE caller.repository_path = $repo
-             WITH caller, old, ct, coalesce(old.callee_name, ct.name) AS callee_name
-             MATCH (callee:CodeNode {{name: callee_name, repository_path: $repo}})
-             WHERE (callee:Function OR callee:Method) AND callee.path = caller.path{branch_pred}
-             WITH caller, old, collect(callee) AS cals
-             WHERE size(cals) = 1
-             WITH caller, old, cals[0] AS callee
-             MERGE (caller)-[r:CALLS]->(callee)
-             SET r.kind = 'Calls', r.properties = old.properties
-             DELETE old
-             RETURN count(r) AS resolved"
-        );
-
-        // Pass 2: repo-wide unique Function|Method only when no same-file candidates remain.
-        let repo_unique_cypher = format!(
-            "MATCH (caller:CodeNode)-[old:CALLS]->(ct:CallTarget)
-             WHERE caller.repository_path = $repo
-             WITH caller, old, ct, coalesce(old.callee_name, ct.name) AS callee_name
-             OPTIONAL MATCH (sf:CodeNode {{name: callee_name, repository_path: $repo}})
-             WHERE (sf:Function OR sf:Method) AND sf.path = caller.path{branch_pred_sf}
-             WITH caller, old, ct, callee_name, count(sf) AS same_file_count
-             WHERE same_file_count = 0
-             MATCH (callee:CodeNode {{name: callee_name, repository_path: $repo}})
-             WHERE (callee:Function OR callee:Method){branch_pred}
-             WITH caller, old, collect(callee) AS cals
-             WHERE size(cals) = 1
-             WITH caller, old, cals[0] AS callee
-             MERGE (caller)-[r:CALLS]->(callee)
-             SET r.kind = 'Calls', r.properties = old.properties
-             DELETE old
-             RETURN count(r) AS resolved"
-        );
-
-        // Remaining CallTargets: classify ambiguous (name hits >1) vs unresolved (0).
-        let classify_cypher = format!(
-            "MATCH (caller:CodeNode)-[rel:CALLS]->(ct:CallTarget)
-             WHERE caller.repository_path = $repo
-             WITH caller, coalesce(rel.callee_name, ct.name) AS callee_name
-             OPTIONAL MATCH (callee:CodeNode {{name: callee_name, repository_path: $repo}})
-             WHERE (callee:Function OR callee:Method){branch_pred}
-             WITH caller, callee_name, count(callee) AS n
-             RETURN
-               sum(CASE WHEN n = 0 THEN 1 ELSE 0 END) AS unresolved,
-               sum(CASE WHEN n > 1 THEN 1 ELSE 0 END) AS ambiguous"
-        );
-
-        let mut params = vec![("repo", repository_path.to_string())];
-        if let Some(br) = branch {
-            params.push(("branch", br.to_string()));
+        // --- load callees ---
+        let mut by_path_name: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
+        let mut skip = 0usize;
+        loop {
+            let cypher = format!(
+                "MATCH (n:CodeNode)
+                 WHERE n.repository_path = $repo
+                   AND (n:Function OR n:Method){branch_filter}
+                 RETURN n.id AS id, n.name AS name, n.path AS path
+                 SKIP {skip} LIMIT {PAGE}"
+            );
+            let mut params = HashMap::new();
+            params.insert(
+                "repo".to_string(),
+                GraphParam::String(repository_path.to_string()),
+            );
+            if let Some(br) = branch {
+                params.insert("branch".to_string(), GraphParam::String(br.to_string()));
+            }
+            let rows = match self.query_with_param_map(&cypher, params).await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(error = %e, "resolve_call_targets: callee page failed");
+                    break;
+                }
+            };
+            let n = rows.len();
+            for row in rows {
+                let id = row
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let name = row
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let path = row
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if id.is_empty() || name.is_empty() {
+                    continue;
+                }
+                by_path_name
+                    .entry((path, name.clone()))
+                    .or_default()
+                    .push(id.clone());
+                by_name.entry(name).or_default().push(id);
+            }
+            if n < PAGE {
+                break;
+            }
+            skip += n;
         }
 
-        let same_file = self
-            .sum_named_count(
-                self.query_with_params(&same_file_cypher, params.clone())
-                    .await?,
-                "resolved",
-            )?;
-        let repo_unique = self
-            .sum_named_count(
-                self.query_with_params(&repo_unique_cypher, params.clone())
-                    .await?,
-                "resolved",
-            )?;
-        let classify_rows = self
-            .query_with_params(&classify_cypher, params)
-            .await?;
-        let unresolved = self.sum_named_count(classify_rows.clone(), "unresolved")?;
-        let ambiguous = self.sum_named_count(classify_rows, "ambiguous")?;
+        let multi_names: std::collections::HashSet<String> = by_name
+            .iter()
+            .filter_map(|(k, ids)| {
+                let mut uniq = ids.clone();
+                uniq.sort();
+                uniq.dedup();
+                if uniq.len() > 1 {
+                    Some(k.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let unique_path_name: HashMap<(String, String), String> = by_path_name
+            .into_iter()
+            .filter_map(|(k, mut ids)| {
+                ids.sort();
+                ids.dedup();
+                if ids.len() == 1 {
+                    Some((k, ids.pop().unwrap()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let unique_name: HashMap<String, String> = by_name
+            .into_iter()
+            .filter_map(|(k, mut ids)| {
+                ids.sort();
+                ids.dedup();
+                if ids.len() == 1 {
+                    Some((k, ids.pop().unwrap()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        // --- page CALLS→CallTarget and decide rewrites ---
+        #[derive(Clone)]
+        struct Rewrite {
+            caller: String,
+            ct: String,
+            callee: String,
+            callee_name: String,
+        }
+        let mut rewrites: Vec<Rewrite> = Vec::new();
+        let mut ambiguous = 0usize;
+        let mut unresolved = 0usize;
+        skip = 0;
+        loop {
+            // Embed SKIP/LIMIT literals — FalkorDB is more reliable than $params here.
+            let cypher = format!(
+                "MATCH (caller:CodeNode)-[old:CALLS]->(ct:CallTarget)
+                 WHERE caller.repository_path = $repo{caller_branch}
+                 RETURN caller.id AS caller_id, caller.path AS caller_path,
+                        ct.id AS ct_id, coalesce(old.callee_name, ct.name) AS callee_name
+                 SKIP {skip} LIMIT {PAGE}"
+            );
+            let mut params = HashMap::new();
+            params.insert(
+                "repo".to_string(),
+                GraphParam::String(repository_path.to_string()),
+            );
+            if let Some(br) = branch {
+                params.insert("branch".to_string(), GraphParam::String(br.to_string()));
+            }
+            let rows = match self.query_with_param_map(&cypher, params).await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(error = %e, "resolve_call_targets: edge page failed");
+                    break;
+                }
+            };
+            let n = rows.len();
+            for row in rows {
+                let caller = row
+                    .get("caller_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let caller_path = row
+                    .get("caller_path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let ct = row
+                    .get("ct_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let callee_name = row
+                    .get("callee_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if caller.is_empty() || ct.is_empty() || callee_name.is_empty() {
+                    unresolved += 1;
+                    continue;
+                }
+                // Prefer same-file unique match, else repo-unique name.
+                let resolved_id = unique_path_name
+                    .get(&(caller_path, callee_name.clone()))
+                    .cloned()
+                    .or_else(|| unique_name.get(&callee_name).cloned());
+                match resolved_id {
+                    Some(callee) => rewrites.push(Rewrite {
+                        caller,
+                        ct,
+                        callee,
+                        callee_name,
+                    }),
+                    None if multi_names.contains(&callee_name) => ambiguous += 1,
+                    None => unresolved += 1,
+                }
+            }
+            if n < PAGE {
+                break;
+            }
+            skip += n;
+        }
+
+        // --- apply rewrites in small id-keyed batches ---
+        let mut resolved = 0usize;
+        for chunk in rewrites.chunks(REWRITE_BATCH) {
+            let items: Vec<GraphParam> = chunk
+                .iter()
+                .map(|rw| {
+                    let mut item = HashMap::new();
+                    item.insert("caller".to_string(), GraphParam::String(rw.caller.clone()));
+                    item.insert("ct".to_string(), GraphParam::String(rw.ct.clone()));
+                    item.insert("callee".to_string(), GraphParam::String(rw.callee.clone()));
+                    item.insert(
+                        "callee_name".to_string(),
+                        GraphParam::String(rw.callee_name.clone()),
+                    );
+                    GraphParam::Map(item)
+                })
+                .collect();
+            let mut params = HashMap::new();
+            params.insert("batch".to_string(), GraphParam::List(items));
+            let cypher = "UNWIND $batch AS item
+                 MATCH (caller:CodeNode {id: item.caller})-[old:CALLS]->(ct:CallTarget {id: item.ct})
+                 MATCH (callee:CodeNode {id: item.callee})
+                 MERGE (caller)-[r:CALLS]->(callee)
+                 SET r.kind = 'Calls',
+                     r.properties = old.properties,
+                     r.callee_name = coalesce(old.callee_name, item.callee_name)
+                 DELETE old
+                 RETURN count(*) AS resolved";
+            match self.query_with_param_map(cypher, params).await {
+                Ok(rows) => resolved += self.sum_named_count(rows, "resolved")?,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        batch = chunk.len(),
+                        "resolve_call_targets: rewrite batch failed"
+                    );
+                }
+            }
+        }
+
+        // Authoritative residual after rewrites.
+        let mut classify_params = vec![("repo", repository_path.to_string())];
+        if let Some(br) = branch {
+            classify_params.push(("branch", br.to_string()));
+        }
+        let classify = format!(
+            "MATCH (caller:CodeNode)-[:CALLS]->(ct:CallTarget)
+             WHERE caller.repository_path = $repo{caller_branch}
+             RETURN count(*) AS unresolved"
+        );
+        let residual = match self.query_with_params(&classify, classify_params).await {
+            Ok(rows) => self.sum_named_count(rows, "unresolved")?,
+            Err(_) => unresolved + ambiguous,
+        };
 
         Ok(ResolveCallTargetsResult {
-            resolved: same_file + repo_unique,
+            resolved,
             ambiguous,
-            unresolved,
+            unresolved: residual,
         })
+    }
+
+    async fn query_with_param_map(
+        &self,
+        cypher: &str,
+        params: HashMap<String, GraphParam>,
+    ) -> Result<Vec<Value>> {
+        let clients = falkordb_clients(self.driver.as_ref()).ok_or_else(|| {
+            CortexError::Database("internal: falkordb driver without clients".to_string())
+        })?;
+        clients[0]
+            .raw_query_with_params(cypher, Some(params))
+            .await
     }
 
     fn sum_named_count(&self, rows: Vec<Value>, field: &str) -> Result<usize> {

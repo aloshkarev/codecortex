@@ -217,6 +217,42 @@ impl CouplingAnalyzer {
         )
     }
 
+    /// Afferent/efferent counts restricted to modules in `allowed` (path-scoped coupling).
+    pub fn internal_coupling(&self, module: &str, allowed: &HashSet<String>) -> (usize, usize) {
+        let ca = self
+            .dependents
+            .get(module)
+            .map(|s| s.iter().filter(|d| allowed.contains(*d)).count())
+            .unwrap_or(0);
+        let ce = self
+            .dependencies
+            .get(module)
+            .map(|s| s.iter().filter(|d| allowed.contains(*d)).count())
+            .unwrap_or(0);
+        (ca, ce)
+    }
+
+    /// Mean instability over an explicit module set (path-scoped system score).
+    pub fn system_coupling_score_for(&self, modules: &HashSet<String>) -> f64 {
+        if modules.is_empty() {
+            return 0.0;
+        }
+        let total: f64 = modules
+            .iter()
+            .map(|m| self.analyze_coupling(m).instability)
+            .sum();
+        total / modules.len() as f64
+    }
+
+    /// All modules that appear in dependencies, dependents, or type counts.
+    pub fn known_modules(&self) -> HashSet<String> {
+        let mut set = HashSet::new();
+        set.extend(self.dependencies.keys().cloned());
+        set.extend(self.dependents.keys().cloned());
+        set.extend(self.type_counts.keys().cloned());
+        set
+    }
+
     /// Calculate coupling metrics for a module
     pub fn analyze_coupling(&self, module: &str) -> CouplingMetrics {
         let ca = self.dependents.get(module).map(|s| s.len()).unwrap_or(0);
@@ -502,6 +538,38 @@ impl CouplingAnalyzer {
     }
 }
 
+/// How architecture groups files into modules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleGranularity {
+    /// Parent directory of each file (historical default).
+    #[default]
+    Directory,
+    /// Package/crate root (Cargo.toml, package.json, go.mod, …).
+    Crate,
+    /// One module row per source file.
+    File,
+}
+
+impl ModuleGranularity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Directory => "directory",
+            Self::Crate => "crate",
+            Self::File => "file",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "directory" | "dir" | "folder" => Some(Self::Directory),
+            "crate" | "package" | "pkg" => Some(Self::Crate),
+            "file" => Some(Self::File),
+            _ => None,
+        }
+    }
+}
+
 /// Extract a module key from a file path (parent directory, or `"root"`).
 pub fn extract_module_from_path(path: &str) -> String {
     let normalized = path.replace('\\', "/");
@@ -527,6 +595,125 @@ pub fn repo_relative_path(path: &str, repository_path: &str) -> String {
 /// Module key from a (possibly absolute) graph path under `repository_path`.
 pub fn module_key_from_path(path: &str, repository_path: &str) -> String {
     extract_module_from_path(&repo_relative_path(path, repository_path))
+}
+
+/// Module key with configurable granularity (directory / crate / file).
+pub fn module_key_with_granularity(
+    path: &str,
+    repository_path: &str,
+    granularity: ModuleGranularity,
+    crate_roots: &[String],
+) -> String {
+    let rel = repo_relative_path(path, repository_path);
+    if rel.starts_with("external:") {
+        return rel;
+    }
+    match granularity {
+        ModuleGranularity::Directory => extract_module_from_path(&rel),
+        ModuleGranularity::File => {
+            let t = rel.trim_end_matches('/');
+            if t.is_empty() {
+                "root".to_string()
+            } else {
+                t.to_string()
+            }
+        }
+        ModuleGranularity::Crate => {
+            let mut best: Option<&str> = None;
+            for root in crate_roots {
+                if rel == *root || rel.starts_with(&format!("{root}/")) {
+                    if best.map(|b| root.len() > b.len()).unwrap_or(true) {
+                        best = Some(root.as_str());
+                    }
+                }
+            }
+            best.map(str::to_string)
+                .unwrap_or_else(|| extract_module_from_path(&rel))
+        }
+    }
+}
+
+/// Discover package/crate roots under `repository_path` (repo-relative paths).
+///
+/// Looks for Cargo.toml, package.json, go.mod, pyproject.toml, setup.py, CMakeLists.txt.
+pub fn discover_crate_roots(repository_path: &str) -> Vec<String> {
+    use std::path::{Path, PathBuf};
+    let root = Path::new(repository_path);
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let markers = [
+        "Cargo.toml",
+        "package.json",
+        "go.mod",
+        "pyproject.toml",
+        "setup.py",
+        "CMakeLists.txt",
+    ];
+    let skip_dirs = [
+        ".git",
+        "target",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "dist",
+        "build",
+        ".cortex",
+    ];
+    let mut roots: Vec<String> = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let meta = match std::fs::read_dir(&dir) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let mut is_pkg = false;
+        let mut children: Vec<PathBuf> = Vec::new();
+        for entry in meta.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                if skip_dirs.iter().any(|s| *s == name_str) {
+                    continue;
+                }
+                children.push(entry.path());
+            } else if markers.iter().any(|m| *m == name_str) {
+                is_pkg = true;
+            }
+        }
+        if is_pkg {
+            if let Ok(rel) = dir.strip_prefix(root) {
+                let key = rel.to_string_lossy().replace('\\', "/");
+                if key.is_empty() {
+                    roots.push(".".to_string());
+                } else {
+                    roots.push(key);
+                }
+            }
+        }
+        // Do not recurse into nested packages' whole trees for discovery of *this*
+        // package's children — still walk children to find nested crates (Cargo workspace).
+        stack.extend(children);
+    }
+    roots.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    roots.dedup();
+    roots
+}
+
+/// True when `module` matches include prefix with path-segment boundary
+/// (`crates/foo` matches `crates/foo` and `crates/foo/src`, not `crates/foobar`).
+pub fn path_prefix_matches(module: &str, prefix: &str) -> bool {
+    let p = prefix
+        .replace('\\', "/")
+        .trim()
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_string();
+    if p.is_empty() || p == "." {
+        return true;
+    }
+    module == p || module.starts_with(&format!("{p}/"))
 }
 
 /// Trait / interface / abstract classifiers count toward abstractness A.
