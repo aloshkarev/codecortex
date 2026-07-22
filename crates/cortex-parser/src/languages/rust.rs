@@ -20,6 +20,17 @@ const DEF_QUERY: &str = r#"
     (function_item
       name: (identifier) @name) @method_entity))
 
+; Trait method signatures (no body) and default implementations
+(trait_item
+  body: (declaration_list
+    (function_signature_item
+      name: (identifier) @name) @method_entity))
+
+(trait_item
+  body: (declaration_list
+    (function_item
+      name: (identifier) @name) @method_entity))
+
 (struct_item
   name: (type_identifier) @name) @struct_entity
 
@@ -29,8 +40,9 @@ const DEF_QUERY: &str = r#"
 (trait_item
   name: (type_identifier) @name) @trait_entity
 
-(impl_item
-  type: (type_identifier) @name) @impl_entity
+; Struct / tuple-struct named fields
+(field_declaration
+  name: (field_identifier) @name) @field_entity
 
 (type_item
   name: (type_identifier) @name) @type_alias_entity
@@ -70,12 +82,23 @@ const CALL_QUERY: &str = r#"
     function: (scoped_identifier
       name: (identifier) @call)))
 
+; turbofish method: obj.method::<T>()
+(call_expression
+  function: (generic_function
+    function: (field_expression
+      field: (field_identifier) @call)))
+
 (call_expression
   function: (field_expression
     field: (field_identifier) @call))
 
 (macro_invocation
   macro: (identifier) @call)
+
+; path macros: tracing::info!, crate::assert_ok!
+(macro_invocation
+  macro: (scoped_identifier
+    name: (identifier) @call))
 "#;
 
 const IMPORT_QUERY: &str = r#"
@@ -103,7 +126,11 @@ const IMPORT_QUERY: &str = r#"
   argument: (use_list
     (scoped_identifier) @module))
 
-; use foo::bar::{a, b}
+; use foo::bar::{a, b} — path alone (mod_resolve maps modules); leaves joined in augment
+(use_declaration
+  argument: (scoped_use_list
+    path: (_) @module))
+
 (use_declaration
   argument: (scoped_use_list
     path: (_) @prefix
@@ -116,7 +143,16 @@ const IMPORT_QUERY: &str = r#"
     list: (use_list
       (scoped_identifier) @module)))
 
-; Fallback: whole use declaration text
+; use foo::*
+(use_declaration
+  argument: (use_wildcard
+    (scoped_identifier) @module))
+
+(use_declaration
+  argument: (use_wildcard
+    (identifier) @module))
+
+; Fallback: whole use declaration text (last resort; may be noisy)
 (use_declaration) @module
 "#;
 
@@ -139,6 +175,17 @@ const INHERIT_QUERY: &str = r#"
   trait: (type_identifier) @parent
   type: (generic_type
     type: (type_identifier) @child))
+
+(impl_item
+  trait: (type_identifier) @parent
+  type: (scoped_type_identifier
+    name: (type_identifier) @child))
+
+(impl_item
+  trait: (scoped_type_identifier
+    name: (type_identifier) @parent)
+  type: (scoped_type_identifier
+    name: (type_identifier) @child))
 "#;
 
 const PARAM_QUERY: &str = r#"
@@ -159,7 +206,58 @@ const MEMBER_OF_QUERY: &str = r#"
   body: (declaration_list
     (function_item
       name: (identifier) @method) @method_entity))
+
+(impl_item
+  type: (generic_type
+    type: (type_identifier) @parent)
+  body: (declaration_list
+    (function_item
+      name: (identifier) @method) @method_entity))
+
+; Multi-file crates: impl crate::widgets::Widget { … } — leaf type name as parent_type
+(impl_item
+  type: (scoped_type_identifier
+    name: (type_identifier) @parent)
+  body: (declaration_list
+    (function_item
+      name: (identifier) @method) @method_entity))
+
+(impl_item
+  type: (generic_type
+    type: (scoped_type_identifier
+      name: (type_identifier) @parent))
+  body: (declaration_list
+    (function_item
+      name: (identifier) @method) @method_entity))
+
+(trait_item
+  name: (type_identifier) @parent
+  body: (declaration_list
+    (function_signature_item
+      name: (identifier) @method) @method_entity))
+
+(trait_item
+  name: (type_identifier) @parent
+  body: (declaration_list
+    (function_item
+      name: (identifier) @method) @method_entity))
 "#;
+
+const HAS_FIELD_QUERY: &str = r#"
+(struct_item
+  name: (type_identifier) @type
+  body: (field_declaration_list
+    (field_declaration
+      name: (field_identifier) @field)))
+
+(enum_variant
+  name: (identifier) @type
+  body: (field_declaration_list
+    (field_declaration
+      name: (field_identifier) @field)))
+"#;
+
+// Attributes are attached via walk_rust_function_attrs (more reliable than fragile queries).
 
 const TYPE_REF_QUERY: &str = r#"
 (type_identifier) @type_ref
@@ -219,18 +317,10 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
             name: def_q.capture_index_for_name("name").unwrap_or(1),
             kind: EntityKind::Trait,
         },
-        // Real modules (mod foo)
+        // Real modules only (mod foo) — bare impl Type is no longer a Module entity
         DefCaptures {
             entity: def_q
                 .capture_index_for_name("mod_entity")
-                .unwrap_or(u32::MAX),
-            name: def_q.capture_index_for_name("name").unwrap_or(1),
-            kind: EntityKind::Module,
-        },
-        // impl blocks still as Module for id stability with existing graphs
-        DefCaptures {
-            entity: def_q
-                .capture_index_for_name("impl_entity")
                 .unwrap_or(u32::MAX),
             name: def_q.capture_index_for_name("name").unwrap_or(1),
             kind: EntityKind::Module,
@@ -262,6 +352,13 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
                 .unwrap_or(u32::MAX),
             name: def_q.capture_index_for_name("name").unwrap_or(1),
             kind: EntityKind::EnumVariant,
+        },
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("field_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::Field,
         },
     ];
 
@@ -298,8 +395,121 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
     );
     dedup_method_over_function(&mut result.nodes, &mut result.edges);
 
+    augment_rust_import_paths(source, path, tree, &mut result);
     augment_navigation_edges(source, path, tree, &mut result);
+    // parent_type now available — finish self.method() qualifiers
+    stamp_self_call_qualifiers(&mut result);
+    augment_rust_has_field(source, path, tree, &mut result);
+    augment_rust_attributes(source, path, tree, &mut result);
     result
+}
+
+/// After MemberOf stamps `parent_type`, set `callee_qualifier` on `self.method()` CALLS.
+fn stamp_self_call_qualifiers(result: &mut ParseResult) {
+    let parent_of: std::collections::HashMap<String, String> = result
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            n.properties
+                .get("parent_type")
+                .map(|p| (n.id.clone(), p.clone()))
+        })
+        .collect();
+    for edge in &mut result.edges {
+        if edge.kind != EdgeKind::Calls {
+            continue;
+        }
+        if edge.properties.get("receiver_self").map(String::as_str) != Some("true") {
+            continue;
+        }
+        if edge.properties.contains_key("callee_qualifier") {
+            continue;
+        }
+        if let Some(pt) = parent_of.get(&edge.from) {
+            edge.properties
+                .insert("callee_qualifier".into(), pt.clone());
+            edge.properties
+                .insert("callee_kind".into(), "qualified".into());
+        }
+    }
+}
+
+/// Rebuild `crate::path::{Leaf}` imports as full paths for multi-file mod_resolve.
+fn augment_rust_import_paths(
+    source: &str,
+    path: &Path,
+    tree: &tree_sitter::Tree,
+    result: &mut ParseResult,
+) {
+    let lang: tree_sitter::Language = tree_sitter_rust::LANGUAGE.into();
+    let qstr = r#"
+(use_declaration
+  argument: (scoped_use_list
+    path: (_) @prefix
+    list: (use_list
+      (identifier) @leaf)))
+
+(use_declaration
+  argument: (scoped_use_list
+    path: (_) @prefix
+    list: (use_list
+      (scoped_identifier) @leaf)))
+"#;
+    let Ok(q) = Query::new(&lang, qstr) else {
+        return;
+    };
+    let src = source.as_bytes();
+    let fid = file_id(path);
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(&q, tree.root_node(), src);
+    let mut extra: Vec<(String, u32)> = Vec::new();
+    while let Some(m) = matches.next() {
+        let mut prefix = None::<String>;
+        let mut leaf = None::<String>;
+        let mut line = 1u32;
+        for cap in m.captures.iter() {
+            let name = q.capture_names()[cap.index as usize];
+            let text = super::common::node_text(cap.node, src).trim().to_string();
+            if name == "prefix" {
+                prefix = Some(text);
+            } else if name == "leaf" {
+                leaf = Some(text);
+                line = cap.node.start_position().row as u32 + 1;
+            }
+        }
+        let (Some(prefix), Some(leaf)) = (prefix, leaf) else {
+            continue;
+        };
+        // leaf may be nested scoped — take full text; join
+        let full = if leaf.starts_with(&format!("{prefix}::")) {
+            leaf
+        } else {
+            format!("{prefix}::{leaf}")
+        };
+        if !result.imports.iter().any(|i| i == &full) {
+            result.imports.push(full.clone());
+        }
+        extra.push((full, line));
+    }
+    for (full, line) in extra {
+        let to = format!("module:{full}");
+        if result
+            .edges
+            .iter()
+            .any(|e| e.kind == EdgeKind::Imports && e.to == to)
+        {
+            continue;
+        }
+        result.edges.push(CodeEdge {
+            from: fid.clone(),
+            to,
+            kind: EdgeKind::Imports,
+            properties: HashMap::from([
+                ("module".into(), full),
+                ("line_number".into(), line.to_string()),
+            ]),
+        });
+    }
 }
 
 fn augment_navigation_edges(
@@ -312,8 +522,18 @@ fn augment_navigation_edges(
     let src = source.as_bytes();
     let root = tree.root_node();
     let fid = file_id(path);
+    let module_path = {
+        let mut s = path.to_string_lossy().replace('\\', "/");
+        if let Some(stripped) = s.strip_suffix(".rs") {
+            s = stripped.to_string();
+        }
+        if s.ends_with("/mod") {
+            s.truncate(s.len() - 4);
+        }
+        s.trim_matches('/').replace('/', "::")
+    };
 
-    // MEMBER_OF edges from impl methods to parent type.
+    // MEMBER_OF edges from impl/trait methods to parent type; parent-aware QN.
     if let Ok(member_q) = Query::new(&lang, MEMBER_OF_QUERY) {
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(&member_q, root, src);
@@ -336,6 +556,19 @@ fn augment_navigation_edges(
             else {
                 continue;
             };
+            let from = entity_id(&EntityKind::Method, path, &method_name, method_line);
+            // Always stamp parent_type (type may live in another file — indexer MemberOf).
+            if let Some(node) = result.nodes.iter_mut().find(|n| n.id == from) {
+                let qn = if module_path.is_empty() {
+                    format!("{parent_name}::{method_name}")
+                } else {
+                    format!("{module_path}::{parent_name}::{method_name}")
+                };
+                node.properties.insert("qualified_name".into(), qn);
+                node.properties
+                    .insert("parent_type".into(), parent_name.clone());
+            }
+            // Same-file MemberOf only when the type node is present in this TU.
             let Some(parent) = result
                 .nodes
                 .iter()
@@ -353,7 +586,6 @@ fn augment_navigation_edges(
             else {
                 continue;
             };
-            let from = entity_id(&EntityKind::Method, path, &method_name, method_line);
             push_unique_edge(
                 &mut result.edges,
                 CodeEdge {
@@ -376,6 +608,214 @@ fn augment_navigation_edges(
         &result.nodes,
         &mut result.edges,
     );
+}
+
+fn augment_rust_has_field(
+    source: &str,
+    path: &Path,
+    tree: &tree_sitter::Tree,
+    result: &mut ParseResult,
+) {
+    let lang: tree_sitter::Language = tree_sitter_rust::LANGUAGE.into();
+    static Q: OnceLock<Query> = OnceLock::new();
+    let q = once_query(&Q, &lang, HAS_FIELD_QUERY, "rust has_field");
+    let src = source.as_bytes();
+    let root = tree.root_node();
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(q, root, src);
+    while let Some(m) = matches.next() {
+        let mut type_name = None::<String>;
+        let mut field_name = None::<String>;
+        let mut field_line = None::<u32>;
+        for cap in m.captures.iter() {
+            let cap_name = &q.capture_names()[cap.index as usize];
+            if *cap_name == "type" {
+                type_name = Some(super::common::node_text(cap.node, src).trim().to_string());
+            } else if *cap_name == "field" {
+                field_name = Some(super::common::node_text(cap.node, src).trim().to_string());
+                field_line = Some(cap.node.start_position().row as u32 + 1);
+            }
+        }
+        let (Some(type_name), Some(field_name), Some(field_line)) =
+            (type_name, field_name, field_line)
+        else {
+            continue;
+        };
+        let Some(parent_id) = result
+            .nodes
+            .iter()
+            .find(|n| {
+                matches!(
+                    n.kind,
+                    EntityKind::Struct | EntityKind::Enum | EntityKind::EnumVariant | EntityKind::Class
+                ) && n.name == type_name
+            })
+            .map(|n| n.id.clone())
+        else {
+            continue;
+        };
+        let field_id = entity_id(&EntityKind::Field, path, &field_name, field_line);
+        // Ensure Field node exists (DEF query usually already created it)
+        if !result.nodes.iter().any(|n| n.id == field_id) {
+            result.nodes.push(cortex_core::CodeNode {
+                id: field_id.clone(),
+                kind: EntityKind::Field,
+                name: field_name,
+                path: Some(path.display().to_string()),
+                line_number: Some(field_line),
+                lang: Some(Language::Rust),
+                source: None,
+                docstring: None,
+                properties: HashMap::new(),
+            });
+        }
+        push_unique_edge(
+            &mut result.edges,
+            CodeEdge {
+                from: parent_id,
+                to: field_id,
+                kind: EdgeKind::HasField,
+                properties: HashMap::new(),
+            },
+        );
+    }
+}
+
+fn augment_rust_attributes(
+    source: &str,
+    path: &Path,
+    tree: &tree_sitter::Tree,
+    result: &mut ParseResult,
+) {
+    walk_rust_function_attrs(source, path, tree, result);
+}
+
+fn parse_attr_item_text(text: &str) -> Vec<String> {
+    let mut attrs = Vec::new();
+    let t = text.trim();
+    let inner = t
+        .strip_prefix("#[")
+        .or_else(|| t.strip_prefix("#!["))
+        .unwrap_or(t)
+        .trim_end_matches(']')
+        .trim();
+    // Path before arguments: test, tokio::test, cfg(test)
+    let path_part = inner.split(['(', '=', ' ']).next().unwrap_or(inner).trim();
+    if !path_part.is_empty() {
+        attrs.push(path_part.to_string());
+        if let Some(leaf) = path_part.rsplit("::").next() {
+            if leaf != path_part {
+                attrs.push(leaf.to_string());
+            }
+        }
+    }
+    attrs
+}
+
+fn apply_attrs_to_fn(
+    path: &Path,
+    name: &str,
+    line: u32,
+    attrs: &[String],
+    result: &mut ParseResult,
+) {
+    if attrs.is_empty() {
+        return;
+    }
+    let joined = attrs.join(",");
+    // Exact test attrs only (avoid bare cfg(test) alone marking non-tests)
+    let is_test = attrs.iter().any(|a| {
+        a == "test"
+            || a.ends_with("::test")
+            || a == "tokio::test"
+            || a == "async_std::test"
+            || a == "rstest"
+            || a.ends_with("::rstest")
+            || a == "test_case"
+            || a.starts_with("test_case")
+            || a.ends_with("::test_case")
+            || (a.starts_with("cfg_attr") && a.contains("test"))
+    });
+    for kind in [EntityKind::Function, EntityKind::Method] {
+        let id = entity_id(&kind, path, name, line);
+        if let Some(n) = result.nodes.iter_mut().find(|n| n.id == id) {
+            n.properties.insert("annotations".into(), joined.clone());
+            if is_test {
+                n.properties.insert("is_test".into(), "true".into());
+            }
+        }
+    }
+}
+
+fn walk_rust_function_attrs(
+    source: &str,
+    path: &Path,
+    tree: &tree_sitter::Tree,
+    result: &mut ParseResult,
+) {
+    let src = source.as_bytes();
+    // In tree-sitter-rust, attribute_item is often a *sibling* of function_item
+    // (or method) under declaration_list / source_file, not a child of the fn.
+    let mut stack = vec![tree.root_node()];
+    while let Some(parent) = stack.pop() {
+        let mut pending_attrs: Vec<String> = Vec::new();
+        let mut cursor = parent.walk();
+        // Include unnamed children so we don't drop structure; we only care about named kinds
+        let children: Vec<_> = parent.children(&mut cursor).collect();
+        for child in children {
+            match child.kind() {
+                "attribute_item" | "inner_attribute_item" => {
+                    let text = super::common::node_text(child, src);
+                    pending_attrs.extend(parse_attr_item_text(text));
+                }
+                "function_item" | "function_signature_item" => {
+                    // Also attrs nested as children of the function (some grammar versions)
+                    let mut nested = pending_attrs.clone();
+                    let mut fc = child.walk();
+                    for sub in child.children(&mut fc) {
+                        if sub.kind() == "attribute_item" {
+                            nested.extend(parse_attr_item_text(super::common::node_text(sub, src)));
+                        }
+                    }
+                    let name = child
+                        .child_by_field_name("name")
+                        .map(|n| super::common::node_text(n, src).trim().to_string());
+                    if let Some(name) = name {
+                        let line = child.start_position().row as u32 + 1;
+                        apply_attrs_to_fn(path, &name, line, &nested, result);
+                    }
+                    pending_attrs.clear();
+                    if child.is_named() {
+                        stack.push(child);
+                    }
+                }
+                other if other.ends_with("_item")
+                    || other == "declaration_list"
+                    || other == "source_file"
+                    || other == "impl_item"
+                    || other == "trait_item"
+                    || other == "mod_item" =>
+                {
+                    // Attributes apply only to the immediately following item
+                    if other != "attribute_item" {
+                        pending_attrs.clear();
+                    }
+                    if child.is_named() {
+                        stack.push(child);
+                    }
+                }
+                _ => {
+                    // Non-item nodes clear pending attrs (e.g. comments might not)
+                    if child.is_named()
+                        && !matches!(child.kind(), "line_comment" | "block_comment")
+                    {
+                        pending_attrs.clear();
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -482,11 +922,105 @@ mod tests {
         let path = Path::new("point.rs");
         let result = extract(source, path, &tree);
 
+        // Bare impl Type must NOT create a Module entity (re-index note for old graphs)
+        assert!(
+            !result
+                .nodes
+                .iter()
+                .any(|n| n.name == "Point" && n.kind == EntityKind::Module),
+            "impl blocks must not be Module entities"
+        );
         assert!(
             result
                 .nodes
                 .iter()
-                .any(|n| n.name == "Point" && n.kind == EntityKind::Module)
+                .any(|n| n.name == "new" && n.kind == EntityKind::Method)
+        );
+        assert!(
+            result
+                .edges
+                .iter()
+                .any(|e| matches!(e.kind, EdgeKind::MemberOf))
+        );
+    }
+
+    #[test]
+    fn test_parse_struct_fields_has_field() {
+        let source = r#"
+            struct Point {
+                x: i32,
+                y: i32,
+            }
+        "#;
+        let tree = parse_rust(source);
+        let path = Path::new("point.rs");
+        let result = extract(source, path, &tree);
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "x" && n.kind == EntityKind::Field)
+        );
+        assert!(
+            result
+                .edges
+                .iter()
+                .any(|e| matches!(e.kind, EdgeKind::HasField)),
+            "struct fields need HasField edges"
+        );
+    }
+
+    #[test]
+    fn test_parse_trait_methods_member_of() {
+        let source = r#"
+            trait Drawable {
+                fn draw(&self);
+                fn label(&self) -> &'static str { "d" }
+            }
+        "#;
+        let tree = parse_rust(source);
+        let path = Path::new("drawable.rs");
+        let result = extract(source, path, &tree);
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "draw" && n.kind == EntityKind::Method),
+            "trait method signatures should be Method nodes"
+        );
+        assert!(
+            result.edges.iter().any(|e| {
+                matches!(e.kind, EdgeKind::MemberOf)
+                    && result
+                        .nodes
+                        .iter()
+                        .any(|n| n.id == e.to && n.name == "Drawable" && n.kind == EntityKind::Trait)
+            }),
+            "trait methods should MemberOf trait"
+        );
+    }
+
+    #[test]
+    fn test_parse_test_attribute() {
+        let source = r#"
+            #[test]
+            fn it_works() {
+                assert_eq!(2 + 2, 4);
+            }
+        "#;
+        let tree = parse_rust(source);
+        let path = Path::new("lib.rs");
+        let result = extract(source, path, &tree);
+        let f = result
+            .nodes
+            .iter()
+            .find(|n| n.name == "it_works")
+            .expect("test fn");
+        assert_eq!(
+            f.properties.get("is_test").map(String::as_str),
+            Some("true"),
+            "#[test] should set is_test; annotations={:?}",
+            f.properties.get("annotations")
         );
     }
 
@@ -705,6 +1239,214 @@ mod tests {
                 .iter()
                 .any(|e| { e.kind == EdgeKind::TypeReference && e.to == profile.id }),
             "TYPE_REFERENCE should resolve same-file struct without call_target placeholder"
+        );
+    }
+
+    #[test]
+    fn impl_methods_stamp_parent_type_without_local_struct() {
+        // Struct defined elsewhere; impl-only file should still set parent_type for MemberOf.
+        let source = r#"
+            impl Widget {
+                pub fn run(&self) {}
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("widget_impl.rs"), &tree);
+        let run = result
+            .nodes
+            .iter()
+            .find(|n| n.name == "run" && n.kind == EntityKind::Method)
+            .expect("impl method");
+        assert_eq!(
+            run.properties.get("parent_type").map(String::as_str),
+            Some("Widget")
+        );
+    }
+
+    #[test]
+    fn scoped_impl_stamps_parent_type_leaf() {
+        let source = r#"
+            impl crate::widgets::Widget {
+                pub fn run(&self) {}
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("widgets/impls.rs"), &tree);
+        let run = result
+            .nodes
+            .iter()
+            .find(|n| n.name == "run" && n.kind == EntityKind::Method)
+            .expect("scoped impl method");
+        assert_eq!(
+            run.properties.get("parent_type").map(String::as_str),
+            Some("Widget"),
+            "leaf type name expected for cross-file MemberOf, got {:?}",
+            run.properties.get("parent_type")
+        );
+    }
+
+    #[test]
+    fn scoped_impl_memberof_when_struct_in_file() {
+        let source = r#"
+            pub struct Widget;
+            impl crate::file::Widget {
+                pub fn x(&self) {}
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("file.rs"), &tree);
+        assert!(
+            result.edges.iter().any(|e| e.kind == EdgeKind::MemberOf),
+            "same-file Struct Widget should get MemberOf from scoped impl"
+        );
+    }
+
+    #[test]
+    fn ufcs_and_self_calls_set_callee_qualifier() {
+        let source = r#"
+            struct Widget;
+            impl Widget {
+                fn run(&self) {
+                    self.helper();
+                }
+                fn helper(&self) {}
+            }
+            fn free() {
+                Widget::run(&Widget);
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("w.rs"), &tree);
+        let ufcs = result.edges.iter().find(|e| {
+            e.kind == EdgeKind::Calls
+                && e.properties.get("callee_name").map(String::as_str) == Some("run")
+                && e.from.contains("free")
+        });
+        assert!(
+            ufcs.map(|e| e.properties.get("callee_qualifier").map(String::as_str))
+                .flatten()
+                == Some("Widget"),
+            "UFCS Widget::run should set callee_qualifier=Widget, got {:?}",
+            result
+                .edges
+                .iter()
+                .filter(|e| e.kind == EdgeKind::Calls)
+                .map(|e| (&e.properties, &e.from))
+                .collect::<Vec<_>>()
+        );
+        let self_call = result.edges.iter().find(|e| {
+            e.kind == EdgeKind::Calls
+                && e.properties.get("callee_name").map(String::as_str) == Some("helper")
+        });
+        assert!(
+            self_call
+                .and_then(|e| e.properties.get("callee_qualifier"))
+                .map(String::as_str)
+                == Some("Widget"),
+            "self.helper() inside impl Widget should qualify Widget"
+        );
+    }
+
+    #[test]
+    fn remote_trait_impl_emits_implements_with_props() {
+        // Type and trait not defined in this TU — still emit Implements for index resolve.
+        let source = r#"
+            impl crate::draw::Drawable for crate::geom::Point {
+                fn draw(&self) {}
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("impls.rs"), &tree);
+        assert!(
+            result.edges.iter().any(|e| e.kind == EdgeKind::Implements),
+            "remote impl should still emit Implements, edges={:?}",
+            result
+                .edges
+                .iter()
+                .map(|e| format!("{:?}", e.kind))
+                .collect::<Vec<_>>()
+        );
+        let imp = result
+            .edges
+            .iter()
+            .find(|e| e.kind == EdgeKind::Implements)
+            .unwrap();
+        assert_eq!(
+            imp.properties.get("implemented_type").map(String::as_str),
+            Some("Point")
+        );
+        assert_eq!(
+            imp.properties.get("implements_trait").map(String::as_str),
+            Some("Drawable")
+        );
+        let draw = result
+            .nodes
+            .iter()
+            .find(|n| n.name == "draw" && n.kind == EntityKind::Method)
+            .expect("draw method");
+        assert_eq!(
+            draw.properties.get("parent_type").map(String::as_str),
+            Some("Point")
+        );
+    }
+
+    #[test]
+    fn grouped_use_reconstructs_full_paths() {
+        let source = r#"
+            use crate::widgets::{Button, Label};
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("imports.rs"), &tree);
+        assert!(
+            result
+                .imports
+                .iter()
+                .any(|m| m == "crate::widgets::Button" || m.contains("crate::widgets")),
+            "expected reconstructed crate::widgets paths, got {:?}",
+            result.imports
+        );
+        assert!(
+            result.edges.iter().any(|e| {
+                e.kind == EdgeKind::Imports
+                    && (e.to.contains("crate::widgets::Button")
+                        || e.properties
+                            .get("module")
+                            .map(|m| m.contains("crate::widgets"))
+                            .unwrap_or(false))
+            }),
+            "IMPORTS edges should carry full paths"
+        );
+    }
+
+    #[test]
+    fn same_file_macro_call_resolves_to_macro_node() {
+        let source = r#"
+            macro_rules! my_macro {
+                () => {};
+            }
+            fn use_it() {
+                my_macro!();
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("m.rs"), &tree);
+        let macro_node = result
+            .nodes
+            .iter()
+            .find(|n| n.name == "my_macro" && n.kind == EntityKind::Macro)
+            .expect("macro");
+        assert!(
+            result
+                .edges
+                .iter()
+                .any(|e| e.kind == EdgeKind::Calls && e.to == macro_node.id),
+            "same-file unique macro call should CALL the Macro node, got {:?}",
+            result
+                .edges
+                .iter()
+                .filter(|e| e.kind == EdgeKind::Calls)
+                .map(|e| &e.to)
+                .collect::<Vec<_>>()
         );
     }
 }

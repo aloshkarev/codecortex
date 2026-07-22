@@ -89,6 +89,7 @@ mod a2a_host;
 pub mod a2a_http;
 pub mod a2a_services;
 pub mod agent_pack;
+pub mod embedded_pack;
 pub mod editor_config;
 mod audit;
 mod cache;
@@ -127,8 +128,14 @@ mod tools;
 mod vector_service;
 
 pub use agent_pack::{
-    AgentPackInstallOptions, AgentPackInstallResult, RecommendedActivation, install_agent_pack,
-    recommended_activation, resolve_agent_pack,
+    AgentPackInstallOptions, AgentPackInstallResult, RecommendedActivation, classify_pack_source,
+    install_agent_pack, materialize_agent_pack, pack_layout_valid, recommended_activation,
+    resolve_agent_pack, resolve_or_materialize_agent_pack,
+};
+pub use embedded_pack::{
+    EmbeddedPackStatus, PackSource, default_cache_dir, embedded_pack_status, ensure_extracted_pack,
+    extract_embedded_pack, extract_pack_force, has_embedded_pack, pack_content_hash,
+    pack_crate_version,
 };
 pub use editor_config::{
     configure_editors, detect_editors, workspace_editor_status, CursorMcpOptions,

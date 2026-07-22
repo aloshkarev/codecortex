@@ -963,9 +963,14 @@ Install Cursor skills, subagents, advisory hooks, rules, and project MCP config 
 
 ## Resolution order
 
-1. `CORTEX_AGENT_PACK` environment variable (absolute path to `plugin/codecortex` layout)
-2. Walk parents from the repo for `plugin/codecortex`
-3. `../share/codecortex-agent-pack` next to the `cortex` binary
+1. Explicit `agent_pack_root` / `--pack`
+2. `CORTEX_AGENT_PACK` environment variable (`plugin/codecortex` or share layout)
+3. Walk parents from the repo for `plugin/codecortex` (dev checkout)
+4. `share/codecortex-agent-pack` next to the `cortex` binary (or Nix `$out/share/...`)
+5. XDG cache `~/.local/share/codecortex/agent-pack` when it matches this binary
+6. **Extract compile-time embedded pack** into that cache (binary-only install)
+
+CLI: `cortex workspace pack status|extract|path` · `cortex workspace bootstrap`
 
 ## MCP tools
 
@@ -979,11 +984,13 @@ Install Cursor skills, subagents, advisory hooks, rules, and project MCP config 
 
 Generated configs use **`codecortex`** pointing at `cortex mcp start` with `cwd` set to the repo root. Enable globally in `~/.cursor/mcp.json` per docs/INTEGRATION.md if needed.
 
-## Shell fallback
+## Shell fallback (dev)
 
 ```bash
 ./plugin/codecortex/cursor/install.sh
 export CORTEX_AGENT_PACK=/path/to/plugin/codecortex
+# Or rely on embedded pack (no env needed after install.sh / nix build):
+cortex workspace bootstrap
 ```
 
 ## Watch

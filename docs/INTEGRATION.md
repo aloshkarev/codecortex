@@ -117,7 +117,17 @@ Start with preflights + discovery (always):
 | MCP (recommended) | `workspace_setup` with `install_agent_pack: true`, `generate_configs: true` (or `manage_codecortex(action="bootstrap", install_agent_pack=true)`) |
 | CLI | `cortex workspace bootstrap` (fetches profile via Analyzer, calls `recommended_activation` + catalogs, writes manifest, full A2A spawn + catalogs if `[a2a]` enabled) |
 | Shell (pack) | Use `cortex workspace bootstrap` (auto for all editors + profile). Legacy pack install scripts (cursor/install.sh, grok/install.sh) only if needed for extras. |
-| Env | `CORTEX_AGENT_PACK=...` |
+| Env | `CORTEX_AGENT_PACK=...` (optional; binary embeds the pack by default) |
+| Inspect | `cortex workspace pack status\|extract\|path` |
+
+### Agent pack resolution (install)
+
+1. Explicit `--pack` / MCP `agent_pack_root`
+2. `CORTEX_AGENT_PACK`
+3. Walk parents for `plugin/codecortex` (dev checkout)
+4. `share/codecortex-agent-pack` next to the binary (or Nix `$out/share/...`)
+5. XDG cache `~/.local/share/codecortex/agent-pack` when it matches this binary’s content hash
+6. **Extract compile-time embedded pack** into that cache (binary-only install)
 
 **One-flow A2A + patch**: bootstrap (or manage) spawns A2A (wait_for_completion) with profile + rich catalogs (by_language/by_task/defaults from workspace/pack/share/servers.toml); result patches `.ai-sync.toml` [activation]. Quality: always precede edits with `get_patch_context` (scoped + budget) and check response freshness.
 

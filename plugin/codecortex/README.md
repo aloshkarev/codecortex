@@ -1,4 +1,4 @@
-# CodeCortex plugin (v1.1)
+# CodeCortex plugin (v1.2)
 
 Maximize CodeCortex MCP across editors (Cursor, Gemini, Codex, Hermes, Grok, Zed, Claude): skills, subagents, hooks, rules, MCP, and full autoconfig via `cortex workspace bootstrap`.
 
@@ -11,6 +11,8 @@ Maximize CodeCortex MCP across editors (Cursor, Gemini, Codex, Hermes, Grok, Zed
 ## Full Automation (all editors: cursor, gemini, codex, hermes, grok, zed, claude)
 
 Use `cortex workspace bootstrap [--targets cursor,zed,grok,hermes,codex,gemini,claude,cli]` (recommended, profile-driven for all).
+
+**Binary-only installs:** the agent pack is **compile-time embedded** in `cortex` (from `share/codecortex-agent-pack`). Bootstrap extracts it to `~/.local/share/codecortex/agent-pack` when no on-disk pack is found. Inspect with `cortex workspace pack status`.
 
 Legacy direct pack installs (use only if bootstrap not available; --symlink is optional/legacy):
 

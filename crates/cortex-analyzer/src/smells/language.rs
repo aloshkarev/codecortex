@@ -43,7 +43,8 @@ impl SourceLanguage {
             Some("json") => Self::Json,
             Some("sh") | Some("bash") | Some("zsh") => Self::Shell,
             Some("m") | Some("mm") => Self::ObjectiveC,
-            Some("c") | Some("cc") | Some("cpp") | Some("h") | Some("hpp") => Self::CLike,
+            Some("c") | Some("cc") | Some("cpp") | Some("cxx") | Some("h") | Some("hpp")
+            | Some("hh") | Some("hxx") | Some("inl") => Self::CLike,
             _ => Self::Unknown,
         }
     }

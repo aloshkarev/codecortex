@@ -10,7 +10,7 @@ Multi-language source parsing for CodeCortex via Tree-sitter. Emits `cortex_core
 |----------|------------|---------|
 | Rust | `.rs` | `lang-rust` |
 | C | `.c`, `.h` | `lang-c` |
-| C++ | `.cpp`, `.hpp`, `.cc`, `.cxx` | `lang-cpp` |
+| C++ | `.cpp`, `.hpp`, `.cc`, `.cxx`, `.hh`, `.hxx` | `lang-cpp` |
 | Python | `.py` | `lang-python` |
 | Go | `.go` | `lang-go` |
 | TypeScript | `.ts`, `.tsx` | `lang-typescript` |
@@ -27,12 +27,22 @@ Default feature `full` enables all of the above.
 
 ## What is extracted
 
-Depending on grammar coverage: functions/methods, classes/structs/traits/interfaces/enums, modules, constants, macros, parameters, variables, plus edges:
+Depending on grammar coverage: functions/methods, classes/structs/traits/interfaces/enums, modules, constants, macros, parameters, variables, fields, enum variants, plus edges:
 
-- `CONTAINS`, `CALLS`, `IMPORTS`, `INHERITS` / `IMPLEMENTS`
+- `CONTAINS`, `CALLS`, `IMPORTS`, `INHERITS` / `IMPLEMENTS`, `HAS_FIELD`
 - Navigation: `MEMBER_OF`, `TYPE_REFERENCE`, `FIELD_ACCESS`, `HAS_PARAMETER`
 
-Entities carry `qualified_name` and (for functions) `cyclomatic_complexity` in properties. Source snippets are truncated at 4096 UTF-8 bytes.
+**Rust / C / C++ (full structural support):**
+
+| | Rust | C | C++ |
+|--|------|---|-----|
+| Methods | impl + trait | n/a | in-class + out-of-line |
+| Fields + HasField | ✓ | ✓ | ✓ |
+| Macros | `macro_rules!` | `#define` | `#define` |
+| Inherit / Implements | trait impl | — | class + struct bases |
+| Test attrs | `#[test]` → `is_test` | — | — |
+
+Bare `impl Type` is **not** emitted as a Module entity (re-index after upgrading). Entities carry `qualified_name` (methods: `mod::Type::method` when parent known) and `cyclomatic_complexity`. Source snippets truncated at 4096 UTF-8 bytes.
 
 ## ID contract (kind casing)
 

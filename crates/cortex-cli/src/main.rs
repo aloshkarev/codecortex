@@ -98,7 +98,9 @@ use cortex_graph::{BundleStore, CrossProjectQueryBuilder, GraphClient, is_branch
 use cortex_indexer::{IndexChangePlan, Indexer};
 use cortex_mcp::{
     AgentPackInstallOptions, EditorConfigureMode, EditorConfigureOptions, configure_editors,
-    install_agent_pack, load_savings_report, reset_savings, resolve_agent_pack, tool_cards,
+    classify_pack_source, embedded_pack_status, extract_pack_force, install_agent_pack,
+    load_savings_report, materialize_agent_pack, reset_savings, resolve_agent_pack,
+    resolve_or_materialize_agent_pack, tool_cards,
     tool_names, workspace_editor_status,
 };
 use cortex_watcher::WatchSession;
@@ -532,6 +534,39 @@ enum WorkspaceCommand {
         /// Project root (default: current directory)
         #[arg(value_name = "PATH")]
         path: Option<PathBuf>,
+    },
+    /// Inspect / extract the compile-time embedded agent pack (skills, agents, hooks, rules)
+    Pack {
+        #[command(subcommand)]
+        command: PackCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PackCommand {
+    /// Show embedded pack version, hash, cache path, and resolved disk source
+    Status {
+        /// Project root used for on-disk resolve (default: current directory)
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+    },
+    /// Extract embedded pack to XDG cache (or --dir); use --force to rewrite
+    Extract {
+        /// Destination directory (default: ~/.local/share/codecortex/agent-pack)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Always rewrite even when cache already matches this binary
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print resolved pack root (materializes embedded pack if needed)
+    Path {
+        /// Project root used for on-disk resolve (default: current directory)
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+        /// Do not extract embedded pack; only print if already on disk
+        #[arg(long)]
+        no_materialize: bool,
     },
 }
 
@@ -1309,6 +1344,103 @@ async fn run_workspace_command(
             mcp_only,
         } => run_workspace_update(path, pack, targets, mcp_only, format).await,
         WorkspaceCommand::Status { path } => run_workspace_status(path, format),
+        WorkspaceCommand::Pack { command } => run_workspace_pack(command, format),
+    }
+}
+
+fn run_workspace_pack(command: PackCommand, format: OutputFormat) -> anyhow::Result<()> {
+    match command {
+        PackCommand::Status { path } => {
+            let repo_path =
+                path.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let emb = embedded_pack_status();
+            let resolved = resolve_agent_pack(&repo_path, None);
+            let source = resolved
+                .as_ref()
+                .map(|p| format!("{:?}", classify_pack_source(p)).to_lowercase())
+                .unwrap_or_else(|| {
+                    if emb.embedded {
+                        "embedded_pending".to_string()
+                    } else {
+                        "missing".to_string()
+                    }
+                });
+            let out = serde_json::json!({
+                "embedded": emb,
+                "resolved_path": resolved.as_ref().map(|p| p.display().to_string()),
+                "source": source,
+            });
+            match format {
+                OutputFormat::Json | OutputFormat::JsonPretty | OutputFormat::Yaml => {
+                    print_formatted(format, &out)?;
+                }
+                OutputFormat::Table => {
+                    println!("Agent pack status");
+                    println!("  embedded:      {}", emb.embedded);
+                    println!("  version:       {}", emb.crate_version);
+                    println!("  content_hash:  {}", emb.content_hash);
+                    println!("  file_count:    {}", emb.file_count);
+                    println!("  cache_dir:     {}", emb.cache_dir);
+                    println!("  cache_valid:   {}", emb.cache_valid);
+                    println!(
+                        "  resolved:      {}",
+                        resolved
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "(none — run extract or bootstrap)".into())
+                    );
+                    println!("  source:        {source}");
+                }
+            }
+            Ok(())
+        }
+        PackCommand::Extract { dir, force } => {
+            let path = if force {
+                extract_pack_force(dir.as_deref()).map_err(anyhow::Error::msg)?
+            } else if let Some(d) = dir.as_deref() {
+                cortex_mcp::extract_embedded_pack(d, false).map_err(anyhow::Error::msg)?
+            } else {
+                materialize_agent_pack().map_err(anyhow::Error::msg)?
+            };
+            let out = serde_json::json!({
+                "path": path.display().to_string(),
+                "force": force,
+            });
+            match format {
+                OutputFormat::Table => {
+                    println!("Agent pack extracted to {}", path.display());
+                }
+                _ => print_formatted(format, &out)?,
+            }
+            Ok(())
+        }
+        PackCommand::Path {
+            path,
+            no_materialize,
+        } => {
+            let repo_path =
+                path.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let pack = if no_materialize {
+                resolve_agent_pack(&repo_path, None).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "agent pack not on disk (cache empty). Run: cortex workspace pack extract"
+                    )
+                })?
+            } else {
+                resolve_or_materialize_agent_pack(&repo_path, None).map_err(anyhow::Error::msg)?
+            };
+            let out = serde_json::json!({
+                "path": pack.display().to_string(),
+                "source": format!("{:?}", classify_pack_source(&pack)).to_lowercase(),
+            });
+            match format {
+                OutputFormat::Table => {
+                    println!("{}", pack.display());
+                }
+                _ => print_formatted(format, &out)?,
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1324,9 +1456,9 @@ async fn run_workspace_bootstrap(
         path.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let pack_root = match pack {
         Some(p) => p,
-        None => resolve_agent_pack(&repo_path, None).ok_or_else(|| {
+        None => resolve_or_materialize_agent_pack(&repo_path, None).map_err(|e| {
             anyhow::anyhow!(
-                "agent pack not found: set CORTEX_AGENT_PACK or run from a repo containing plugin/codecortex"
+                "agent pack not found: {e}. Set CORTEX_AGENT_PACK, run from a repo with plugin/codecortex, or rebuild cortex with share/codecortex-agent-pack embedded."
             )
         })?,
     };
@@ -1731,9 +1863,9 @@ async fn run_workspace_update(
     if !mcp_only {
         let pack_root = match pack {
             Some(p) => p,
-            None => resolve_agent_pack(&repo_path, None).ok_or_else(|| {
+            None => resolve_or_materialize_agent_pack(&repo_path, None).map_err(|e| {
                 anyhow::anyhow!(
-                    "agent pack not found: set CORTEX_AGENT_PACK or run from a repo containing plugin/codecortex"
+                    "agent pack not found: {e}. Set CORTEX_AGENT_PACK or rebuild with embedded share/codecortex-agent-pack."
                 )
             })?,
         };

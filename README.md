@@ -1,4 +1,4 @@
-# CodeCortex (v1.1)
+# CodeCortex (v1.2)
 
 <!-- BEGIN: Implemented Workspace Variant -->
 
@@ -279,7 +279,7 @@ See [AGENTS.md](AGENTS.md) for the default discover → act → verify loop and 
 
 **Editor-specific hooks and rules:** [docs/cursor/](docs/cursor/) and shared hooks — installed per-target via bootstrap (`.cursor/`, `.grok/`, workspace sync for zed etc.). See `docs/INTEGRATION.md` and `cortex workspace bootstrap --targets ...`.
 
-**Plugin (Claude Code + Cursor + Grok etc.):** [plugin/codecortex/](plugin/codecortex/) — skills, agents, hooks, rules, MCP (with subdirs for cursor/grok); use `cortex workspace bootstrap` for full multi-editor setup. Sync via `plugin/codecortex/scripts/sync-from-docs.sh`.
+**Plugin (Claude Code + Cursor + Grok etc.):** [plugin/codecortex/](plugin/codecortex/) — skills, agents, hooks, rules, MCP (with subdirs for cursor/grok); use `cortex workspace bootstrap` for full multi-editor setup. The pack is **embedded in the `cortex` binary** (from `share/codecortex-agent-pack`) so new machines do not need a source checkout — see `cortex workspace pack status`. Sync via `plugin/codecortex/scripts/sync-from-docs.sh` / `make agent-pack`.
 
 ## Additional docs
 

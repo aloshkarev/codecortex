@@ -1,0 +1,23 @@
+[package]
+name = "cortex-clang"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "libclang-backed C/C++ frontend for CodeCortex (AST, overrides, CFG)"
+
+[features]
+default = ["clang-cpp"]
+# Runtime libclang binding. Disable for pure-Rust CI without LLVM.
+clang-cpp = ["dep:clang"]
+
+[dependencies]
+cortex-core = { path = "../cortex-core", default-features = false }
+# Need at least one language feature so Parser match is non-empty; full is fine for tests.
+cortex-parser = { path = "../cortex-parser" }
+thiserror.workspace = true
+tracing.workspace = true
+clang = { version = "2", optional = true, features = ["clang_3_6"] }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -105,12 +105,42 @@ cortex doctor
 cortex mcp tools
 ```
 
+## Agent pack (skills, agents, hooks, rules)
+
+The `cortex` binary **embeds** the CodeCortex agent pack at compile time
+(`share/codecortex-agent-pack`). On first bootstrap it extracts to
+`~/.local/share/codecortex/agent-pack` (or `$XDG_DATA_HOME/codecortex/agent-pack`).
+
+No source checkout or `CORTEX_AGENT_PACK` is required for a normal install.
+
+```bash
+# Inspect embedded pack / cache
+cortex workspace pack status
+cortex workspace pack extract   # optional force materialize
+
+# Install skills, subagents, hooks, rules + MCP into a project
+cd /path/to/repo
+cortex workspace bootstrap --targets cursor,grok,hermes,codex,gemini,claude
+```
+
+Resolution order when installing:
+
+1. `--pack` / `CORTEX_AGENT_PACK`
+2. Walk-up `plugin/codecortex` (dev checkout)
+3. Share tree next to the binary (optional packaging layout)
+4. XDG cache if it matches this binary
+5. Extract embedded pack into the XDG cache
+
+See [INTEGRATION.md](INTEGRATION.md) for editor-specific details and MCP tools
+(`manage_codecortex`, `workspace_setup`).
+
 ## First run
 
 ```bash
 cortex index /path/to/repo --force
 cortex find name main
 cortex analyze callers authenticate
+cortex workspace bootstrap --targets cursor,grok
 ```
 
 ## Integration clients

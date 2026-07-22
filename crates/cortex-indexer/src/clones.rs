@@ -119,6 +119,7 @@ mod tests {
                 properties: HashMap::new(),
             }],
             edges: vec![],
+            parse_has_error: false,
         };
         acc.push_file(&file);
         assert_eq!(acc.bodies().len(), 1);

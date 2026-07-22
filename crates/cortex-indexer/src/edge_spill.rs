@@ -99,13 +99,14 @@ impl EdgeSpill {
 
     /// Flush and stream edges in chunks to `write_edges`.
     ///
-    /// Returns `(edges_written, bolt_write_executions, optional_read/bolt_split)`.
+    /// Returns `(edges_attempted, edges_applied, bolt_write_executions, optional_read/bolt_split)`.
+    /// When `applied < attempted`, some endpoints were missing (MATCH filtered them out).
     pub(crate) async fn stream_to_writer(
         mut self,
         writer: &cortex_graph::NodeWriter,
         chunk_size: usize,
         mut profile: Option<&mut EdgeWriteProfile>,
-    ) -> Result<(u64, u64, Option<EdgeSpillFlushDetail>)> {
+    ) -> Result<(u64, u64, u64, Option<EdgeSpillFlushDetail>)> {
         self.writer
             .flush()
             .map_err(|e| CortexError::Io(e.to_string()))?;
@@ -119,7 +120,8 @@ impl EdgeSpill {
 
         let mut reader = file;
         let mut chunk: Vec<CodeEdge> = Vec::with_capacity(chunk_size.max(1));
-        let mut written: u64 = 0;
+        let mut attempted: u64 = 0;
+        let mut applied: u64 = 0;
         let mut bolt_executions: u64 = 0;
         let profile_on = profile.is_some();
         let mut read_time = std::time::Duration::ZERO;
@@ -144,7 +146,8 @@ impl EdgeSpill {
                 if profile_on {
                     bolt_time += t_bolt.elapsed();
                 }
-                written += edge_result.attempted;
+                attempted += edge_result.attempted;
+                applied += edge_result.applied;
                 chunk.clear();
             }
         }
@@ -155,7 +158,8 @@ impl EdgeSpill {
             if profile_on {
                 bolt_time += t_bolt.elapsed();
             }
-            written += edge_result.attempted;
+            attempted += edge_result.attempted;
+            applied += edge_result.applied;
             chunk.clear();
         }
 
@@ -167,7 +171,7 @@ impl EdgeSpill {
         } else {
             None
         };
-        Ok((written, bolt_executions, detail))
+        Ok((attempted, applied, bolt_executions, detail))
     }
 }
 
@@ -420,6 +424,7 @@ mod tests {
                 properties: HashMap::new(),
             }],
             edges: Vec::new(),
+            parse_has_error: false,
         };
         let rec = DeferredFileRecord::from(&file);
         assert!(rec.nodes_rmp.is_some());

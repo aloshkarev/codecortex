@@ -1,4 +1,4 @@
-# cortex-cli (v1.1)
+# cortex-cli (v1.2)
 
 `cortex-cli` is the main command-line interface for CodeCortex.
 

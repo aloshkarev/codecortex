@@ -35,7 +35,7 @@
 
         cortex = pkgs.rustPlatform.buildRustPackage {
           pname = "cortex";
-          version = "1.1.0";
+          version = "1.2.0";
           src = ./.;
 
           cargoLock = {
@@ -85,6 +85,11 @@
             fi
             install -Dm755 "$CORTEX_BIN_PATH" "$out/bin/cortex"
             ln -s "$out/bin/cortex" "$out/bin/cortex-cli"
+            # Optional on-disk pack (binary also embeds share/ via rust-embed)
+            if [ -d share/codecortex-agent-pack ]; then
+              mkdir -p "$out/share"
+              cp -a share/codecortex-agent-pack "$out/share/"
+            fi
             runHook postInstall
           '';
 

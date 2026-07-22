@@ -1,4 +1,4 @@
-.PHONY: all build install clean clean-all prune test release run-mcp run-falkordb stop-falkordb status help mcp-bootstrap mcp-smoke mcp-semantic-audit mcp-semantic-pr mcp-vector-semantic-pr retrieval-eval retrieval-eval-strict perf-regression mcp-audit-all cortexignore-git-oracle measure-init measure-session-start measure-session-end measure-report measure-mcp-capture measure-bootstrap fmt lint check cortex-cli-minimal nix-build nix-check
+.PHONY: all build install clean clean-all prune test release run-mcp run-falkordb stop-falkordb status help mcp-bootstrap mcp-smoke mcp-semantic-audit mcp-semantic-pr mcp-vector-semantic-pr retrieval-eval retrieval-eval-strict perf-regression mcp-audit-all cortexignore-git-oracle measure-init measure-session-start measure-session-end measure-report measure-mcp-capture measure-bootstrap fmt lint check cortex-cli-minimal nix-build nix-check completions
 
 # Directories
 BIN_DIR := $(HOME)/.local/bin
@@ -48,6 +48,20 @@ install: release
 	@chmod +x $(CORTEX_BIN)
 	@echo "Installed to $(CORTEX_BIN)"
 
+# Regenerate shell completions from cortex-cli (covers mcp/workspace CLI surface)
+# Output: completions/{cortex.bash,cortex.zsh,_cortex,cortex.fish,cortex.elv,cortex.ps1}
+completions: release
+	@mkdir -p completions
+	@CORTEX_GEN=target/release/cortex-cli; \
+	if [ -n "$(NIX_BIN)" ] && [ -x result/bin/cortex ]; then CORTEX_GEN=result/bin/cortex; fi; \
+	"$$CORTEX_GEN" completion bash > completions/cortex.bash; \
+	"$$CORTEX_GEN" completion zsh > completions/cortex.zsh; \
+	cp completions/cortex.zsh completions/_cortex; \
+	"$$CORTEX_GEN" completion fish > completions/cortex.fish; \
+	"$$CORTEX_GEN" completion elvish > completions/cortex.elv; \
+	"$$CORTEX_GEN" completion powershell > completions/cortex.ps1; \
+	echo "Wrote completions for cortex (cortex-cli + mcp surface) to completions/"
+
 # Uninstall binary
 uninstall:
 	@rm -f $(CORTEX_BIN)
@@ -82,9 +96,16 @@ prune:
 run-mcp:
 	cargo run -p cortex-cli -- mcp start
 
-# Bootstrap index + vector + MCP server for a repo
+# Sync docs → plugin → share (source of truth for the binary-embedded agent pack)
 agent-pack:
 	@./plugin/codecortex/scripts/sync-from-docs.sh
+
+# Verify share layout used by rust-embed in cortex-mcp
+verify-agent-pack:
+	@test -d share/codecortex-agent-pack/skills || (echo "missing share/codecortex-agent-pack/skills — run make agent-pack"; exit 1)
+	@test -d share/codecortex-agent-pack/cursor || (echo "missing share/codecortex-agent-pack/cursor — run make agent-pack"; exit 1)
+	@test -d share/codecortex-agent-pack/agents || (echo "missing share/codecortex-agent-pack/agents — run make agent-pack"; exit 1)
+	@echo "OK agent pack layout at share/codecortex-agent-pack"
 
 mcp-bootstrap:
 	@if [ -z "$(REPO)" ]; then \
@@ -322,6 +343,7 @@ help:
 	@echo "  release      Build release binary"
 	@echo "  test         Run tests"
 	@echo "  install      Install binary to ~/.local/bin"
+	@echo "  completions  Regenerate shell completions into completions/"
 	@echo "  uninstall    Remove installed binary"
 	@echo "  clean        Remove build artifacts"
 	@echo "  clean-all    Nuke target/ (use when >10-20GB)"

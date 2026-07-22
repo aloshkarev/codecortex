@@ -175,6 +175,7 @@ fn decode_entity_kind(value: &str) -> EntityKind {
         "Module" => EntityKind::Module,
         "Property" => EntityKind::Property,
         "Field" => EntityKind::Field,
+        "BasicBlock" => EntityKind::BasicBlock,
         // CallTarget is an ephemeral graph label, not a real EntityKind.
         // Map to File to avoid losing the node entirely on decode.
         "CallTarget" => EntityKind::File,
@@ -206,6 +207,12 @@ fn decode_edge_kind(value: &str) -> EdgeKind {
         "HAS_PROPERTY" => EdgeKind::HasProperty,
         "DOCUMENTS" => EdgeKind::Documents,
         "ANNOTATES" => EdgeKind::Annotates,
+        "MEMBER_OF" => EdgeKind::MemberOf,
+        "TYPE_REFERENCE" => EdgeKind::TypeReference,
+        "FIELD_ACCESS" => EdgeKind::FieldAccess,
+        "SIMILAR_TO" => EdgeKind::SimilarTo,
+        "OVERRIDES" => EdgeKind::Overrides,
+        "CONTROL_FLOW" => EdgeKind::ControlFlow,
         other => {
             tracing::warn!(
                 kind = other,
@@ -258,6 +265,7 @@ mod tests {
         assert_eq!(decode_entity_kind("Module"), EntityKind::Module);
         assert_eq!(decode_entity_kind("Property"), EntityKind::Property);
         assert_eq!(decode_entity_kind("Field"), EntityKind::Field);
+        assert_eq!(decode_entity_kind("BasicBlock"), EntityKind::BasicBlock);
         assert_eq!(decode_entity_kind("Unknown"), EntityKind::File);
         assert_eq!(decode_entity_kind(""), EntityKind::File);
     }
@@ -280,6 +288,12 @@ mod tests {
         assert_eq!(decode_edge_kind("HAS_PROPERTY"), EdgeKind::HasProperty);
         assert_eq!(decode_edge_kind("DOCUMENTS"), EdgeKind::Documents);
         assert_eq!(decode_edge_kind("ANNOTATES"), EdgeKind::Annotates);
+        assert_eq!(decode_edge_kind("MEMBER_OF"), EdgeKind::MemberOf);
+        assert_eq!(decode_edge_kind("TYPE_REFERENCE"), EdgeKind::TypeReference);
+        assert_eq!(decode_edge_kind("FIELD_ACCESS"), EdgeKind::FieldAccess);
+        assert_eq!(decode_edge_kind("SIMILAR_TO"), EdgeKind::SimilarTo);
+        assert_eq!(decode_edge_kind("OVERRIDES"), EdgeKind::Overrides);
+        assert_eq!(decode_edge_kind("CONTROL_FLOW"), EdgeKind::ControlFlow);
         assert_eq!(decode_edge_kind("Unknown"), EdgeKind::Contains);
         assert_eq!(decode_edge_kind(""), EdgeKind::Contains);
     }
