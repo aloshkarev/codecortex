@@ -180,17 +180,25 @@ impl CompileCommand {
         }
     }
 
-    /// Extract include paths from this compile command
-    pub fn include_paths(&self) -> Vec<PathBuf> {
-        let mut paths = Vec::new();
-
-        let args: Vec<String> = if let Some(ref args) = self.arguments {
+    /// Full argv for this compile command (compiler binary first when present).
+    pub fn argv(&self) -> Vec<String> {
+        if let Some(ref args) = self.arguments {
             args.clone()
         } else if let Some(ref cmd) = self.command {
             shlex::split(cmd).unwrap_or_default()
         } else {
+            Vec::new()
+        }
+    }
+
+    /// Extract include paths from this compile command
+    pub fn include_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+
+        let args: Vec<String> = self.argv();
+        if args.is_empty() {
             return paths;
-        };
+        }
 
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
@@ -336,9 +344,9 @@ impl BuildDetector {
             config.source_dirs.push(self.root.join("Tests"));
         }
 
-        if detected.contains(&BuildSystem::CMake) || detected.contains(&BuildSystem::Make) {
-            self.load_compile_commands(&mut config);
-        }
+        // Always try compile_commands.json when present (Meson/Ninja/Bear may not
+        // set CMake/Make in the build-system enum).
+        self.load_compile_commands(&mut config);
 
         config.build_systems = detected
             .into_iter()
@@ -594,8 +602,12 @@ impl BuildDetector {
         let locations = [
             self.root.join("compile_commands.json"),
             self.root.join("build/compile_commands.json"),
+            self.root.join("build/debug/compile_commands.json"),
+            self.root.join("build/release/compile_commands.json"),
             self.root.join("cmake-build-debug/compile_commands.json"),
+            self.root.join("cmake-build-release/compile_commands.json"),
             self.root.join("out/build/compile_commands.json"),
+            self.root.join("out/compile_commands.json"),
         ];
 
         for path in locations {

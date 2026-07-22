@@ -1,5 +1,6 @@
 use crate::agent_pack::{
     AgentPackInstallOptions, AgentPackInstallResult, install_agent_pack, resolve_agent_pack,
+    resolve_or_materialize_agent_pack,
 };
 use crate::cache::{CacheHierarchy, L1Cache};
 
@@ -3373,9 +3374,8 @@ impl CortexHandler {
 
         if install_pack {
             let pack_override = req.agent_pack_root.as_deref().map(PathBuf::from);
-            let pack_root = resolve_agent_pack(&repo_path, pack_override.as_deref());
-            match pack_root {
-                Some(root) => {
+            match resolve_or_materialize_agent_pack(&repo_path, pack_override.as_deref()) {
+                Ok(root) => {
                     let mut opts =
                         AgentPackInstallOptions::for_repo(&repo_path, &root);
                     opts.overwrite = overwrite;
@@ -3395,10 +3395,9 @@ impl CortexHandler {
                         Err(e) => warnings.push(format!("agent pack install failed: {e}")),
                     }
                 }
-                None => warnings.push(
-                    "agent pack not found: set CORTEX_AGENT_PACK or run from a repo containing plugin/codecortex"
-                        .to_string(),
-                ),
+                Err(e) => warnings.push(format!(
+                    "agent pack not found and embed extract failed: {e} (set CORTEX_AGENT_PACK or rebuild with share/codecortex-agent-pack)"
+                )),
             }
             let manifest_path = repo_path.join(".ai-sync.toml");
             let should_write = !manifest_path.exists() || overwrite;
@@ -4327,7 +4326,9 @@ Impact: get_impact_graph on {tops}.
             let mut pack_result = None;
             if req.install_agent_pack.unwrap_or(true) {
                 let pack_override = req.agent_pack_root.as_deref().map(PathBuf::from);
-                if let Some(root) = resolve_agent_pack(&repo_path, pack_override.as_deref()) {
+                if let Ok(root) =
+                    resolve_or_materialize_agent_pack(&repo_path, pack_override.as_deref())
+                {
                     let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &root);
                     opts.overwrite = true;
                     opts.non_interactive = true;
@@ -4349,41 +4350,41 @@ Impact: get_impact_graph on {tops}.
 
         if action == "bootstrap" && req.install_agent_pack.unwrap_or(true) {
             let pack_override = req.agent_pack_root.as_deref().map(PathBuf::from);
-            if let Some(root) = resolve_agent_pack(&repo_path, pack_override.as_deref()) {
-                let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &root);
-                opts.profile = project_profile.clone();
-                let targets = req.targets.clone().unwrap_or_else(|| {
-                    vec!["cursor".to_string(), "grok".to_string()]
-                });
-                // Also run editor MCP writers (Hermes YAML / Cursor merge)
-                let _editor = crate::editor_config::configure_editors(
-                    crate::editor_config::EditorConfigureOptions {
-                        repo_path: repo_path.clone(),
-                        targets: targets.clone(),
-                        mode: crate::editor_config::EditorConfigureMode::Install,
-                        home: std::env::var_os("HOME").map(PathBuf::from),
-                        command: None,
-                        backup: false,
-                        include_safe_defaults: true,
-                    },
-                );
-                opts.targets = Some(targets);
-                match install_agent_pack(opts) {
-                    Ok(result) => {
-                        next_steps.push(format!(
-                            "Agent pack installed from {} ({} files).",
-                            result.agent_pack_root,
-                            result.installed.len()
-                        ));
-                        agent_pack = Some(result);
+            match resolve_or_materialize_agent_pack(&repo_path, pack_override.as_deref()) {
+                Ok(root) => {
+                    let mut opts = AgentPackInstallOptions::for_repo(&repo_path, &root);
+                    opts.profile = project_profile.clone();
+                    let targets = req.targets.clone().unwrap_or_else(|| {
+                        vec!["cursor".to_string(), "grok".to_string()]
+                    });
+                    // Also run editor MCP writers (Hermes YAML / Cursor merge)
+                    let _editor = crate::editor_config::configure_editors(
+                        crate::editor_config::EditorConfigureOptions {
+                            repo_path: repo_path.clone(),
+                            targets: targets.clone(),
+                            mode: crate::editor_config::EditorConfigureMode::Install,
+                            home: std::env::var_os("HOME").map(PathBuf::from),
+                            command: None,
+                            backup: false,
+                            include_safe_defaults: true,
+                        },
+                    );
+                    opts.targets = Some(targets);
+                    match install_agent_pack(opts) {
+                        Ok(result) => {
+                            next_steps.push(format!(
+                                "Agent pack installed from {} ({} files).",
+                                result.agent_pack_root,
+                                result.installed.len()
+                            ));
+                            agent_pack = Some(result);
+                        }
+                        Err(e) => warnings.push(format!("agent pack: {e}")),
                     }
-                    Err(e) => warnings.push(format!("agent pack: {e}")),
                 }
-            } else {
-                warnings.push(
-                    "agent pack not found — set CORTEX_AGENT_PACK or use plugin/codecortex/cursor/install.sh"
-                        .to_string(),
-                );
+                Err(e) => warnings.push(format!(
+                    "agent pack not found and embed extract failed: {e} (set CORTEX_AGENT_PACK or rebuild with share/codecortex-agent-pack)"
+                )),
             }
             if let Some(p) = &project_profile {
                 // Phase 2: manifest from profile also in manage bootstrap
@@ -4736,8 +4737,10 @@ agents = [{}]
                 .next()
                 .unwrap_or(edge.callee_fqn.as_str());
             let q = format!(
-                "MATCH (a:Function {{name:'{}'}}), (b:Function {{name:'{}'}})
-                 WHERE a.path STARTS WITH '{}' AND b.path STARTS WITH '{}'
+                "MATCH (a), (b)
+                 WHERE (a:Function OR a:Method) AND a.name='{}'
+                   AND (b:Function OR b:Method) AND b.name='{}'
+                   AND a.path STARTS WITH '{}' AND b.path STARTS WITH '{}'
                  MERGE (a)-[r:CALLS]->(b)
                  SET r.kind='Calls',
                      r.source='lsp',
@@ -5190,8 +5193,8 @@ agents = [{}]
         if let Ok(results) = client
             .query_with_params(
                 &format!(
-                    "MATCH (t:Function)-[:TESTS]->(s {{name: $symbol}})
-                     WHERE t.repository_path = $repo
+                    "MATCH (t)-[:TESTS]->(s {{name: $symbol}})
+                     WHERE (t:Function OR t:Method) AND t.repository_path = $repo
                      RETURN t.name AS name, t.path AS path, t.source AS source, t.line_number AS line
                      LIMIT {max_results}"
                 ),
@@ -5239,11 +5242,13 @@ agents = [{}]
             if let Ok(results) = client
                 .query_with_params(
                     &format!(
-                        "MATCH (t:Function)
-                         WHERE t.name CONTAINS $pattern
+                        "MATCH (t)
+                         WHERE (t:Function OR t:Method)
+                           AND t.name CONTAINS $pattern
                            AND t.repository_path = $repo
                            AND (t.path CONTAINS 'test' OR t.path CONTAINS 'tests'
-                                OR t.path CONTAINS '_test' OR t.path CONTAINS 'spec')
+                                OR t.path CONTAINS '_test' OR t.path CONTAINS 'spec'
+                                OR coalesce(t.is_test, '') = 'true')
                          RETURN t.name AS name, t.path AS path, t.source AS source, t.line_number AS line
                          LIMIT {remaining}"
                     ),
@@ -5283,8 +5288,9 @@ agents = [{}]
             if let Ok(results) = client
                 .query_with_params(
                     &format!(
-                        "MATCH (t:Function)
-                         WHERE t.repository_path = $repo
+                        "MATCH (t)
+                         WHERE (t:Function OR t:Method)
+                           AND t.repository_path = $repo
                            AND t.path CONTAINS 'integration'
                            AND (t.name CONTAINS $symbol OR t.source CONTAINS $symbol)
                          RETURN t.name AS name, t.path AS path, t.source AS source, t.line_number AS line
@@ -5822,8 +5828,9 @@ agents = [{}]
         let mut tests = Vec::new();
 
         let test_query = format!(
-            "MATCH (t:Function) \
-             WHERE (t.name CONTAINS 'test_' OR t.path CONTAINS 'test') \
+            "MATCH (t) \
+             WHERE (t:Function OR t:Method) \
+             AND (t.name CONTAINS 'test_' OR t.path CONTAINS 'test' OR coalesce(t.is_test,'') = 'true') \
              AND t.path STARTS WITH '{}' \
              AND (t.name CONTAINS '{}' OR t.source CONTAINS '{}') \
              RETURN t.name LIMIT 10",

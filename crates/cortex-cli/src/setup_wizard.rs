@@ -839,13 +839,13 @@ pub fn run_setup_wizard(config: &mut CortexConfig) -> Result<()> {
 
     if editor_choice == 0 {
         println!(
-            "{} For full Cursor experience (including subagents): run the Cursor plugin install from plugin/codecortex/cursor/install.sh or share pack.",
+            "{} For full Cursor experience (skills/agents/hooks/rules): `cortex workspace bootstrap --targets cursor` (pack is embedded in the binary).",
             "Tip:".yellow()
         );
     }
     if editor_choice == grok_index {
         println!(
-            "{} For full Grok experience (hooks, skills, agents, plugins): run plugin/codecortex/grok/install.sh [--symlink] from project root. Grok Build auto-picks AGENTS.md + .grok/ contents + MCP.",
+            "{} For full Grok experience (hooks, skills, agents): `cortex workspace bootstrap --targets grok` (embedded pack; Grok auto-discovers .grok/ + AGENTS.md + MCP).",
             "Tip:".yellow()
         );
         // For Grok we also ensure .grok/ exists early so follow-on tools (and the mcp-with-a2a file) have a home.
@@ -955,7 +955,10 @@ CORTEX_FALKORDB_PASSWORD={}
     println!("  1. Run 'cortex doctor' to verify your setup");
     println!("  2. Run 'cortex index /path/to/code' to index a repository (enables profile)");
     println!(
-        "  3. Run 'cortex workspace bootstrap' (or MCP manage_codecortex bootstrap + install_agent_pack) for profile-driven agents/skills/hooks + .ai-sync.toml"
+        "  3. Run 'cortex workspace bootstrap' (embedded agent pack; or MCP manage_codecortex bootstrap + install_agent_pack) for agents/skills/hooks/rules + .ai-sync.toml"
+    );
+    println!(
+        "     Optional: 'cortex workspace pack status' to inspect the embedded pack / XDG cache"
     );
     println!("  4. Run 'cortex mcp start' to start the MCP server");
     println!(

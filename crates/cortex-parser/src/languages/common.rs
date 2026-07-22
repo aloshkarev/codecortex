@@ -30,6 +30,78 @@ pub fn node_text<'a>(node: Node<'_>, source: &'a [u8]) -> &'a str {
     std::str::from_utf8(&source[node.byte_range()]).unwrap_or_default()
 }
 
+/// Best-effort call qualifier (`Class` in `Class::method`, `mod` in `mod::fn`).
+/// Also returns `"self"` for `self.method()` so the call pass can map to `parent_type`.
+fn call_qualifier(call_node: Node<'_>, src: &[u8]) -> Option<String> {
+    let mut cur = call_node;
+    // Walk up a few levels looking for scoped/qualified identifier or field receiver
+    for _ in 0..5 {
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        let pk = parent.kind();
+        // self.foo / receiver.foo — only treat `self` as a special qualifier marker
+        if pk == "field_expression" {
+            if let Some(value) = parent.child_by_field_name("value") {
+                let t = node_text(value, src).trim();
+                if t == "self" || t == "Self" {
+                    return Some("self".to_string());
+                }
+            }
+        }
+        // generic_function wrapping scoped_identifier: Type::method::<T>
+        if pk == "generic_function" {
+            if let Some(func) = parent.child_by_field_name("function") {
+                if func.kind() == "scoped_identifier" || func.kind() == "qualified_identifier" {
+                    if let Some(scope) = func.child_by_field_name("scope") {
+                        let t = node_text(scope, src).trim();
+                        let leaf = t.rsplit("::").next().unwrap_or(t).trim();
+                        if !leaf.is_empty() {
+                            return Some(leaf.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if pk == "scoped_identifier"
+            || pk == "qualified_identifier"
+            || pk == "scoped_type_identifier"
+        {
+            // Prefer named scope field, else first named child that is not the call leaf
+            if let Some(scope) = parent.child_by_field_name("scope") {
+                let t = node_text(scope, src).trim();
+                if !t.is_empty() {
+                    // Take last segment of nested scope (crate::widgets::Widget → Widget)
+                    let leaf = t.rsplit("::").next().unwrap_or(t).trim();
+                    if !leaf.is_empty() {
+                        return Some(leaf.to_string());
+                    }
+                }
+            }
+            let mut walk = parent.walk();
+            for child in parent.named_children(&mut walk) {
+                if child.id() == call_node.id() {
+                    continue;
+                }
+                let ck = child.kind();
+                if ck == "identifier"
+                    || ck == "type_identifier"
+                    || ck == "namespace_identifier"
+                    || ck == "scoped_identifier"
+                {
+                    let t = node_text(child, src).trim();
+                    let leaf = t.rsplit("::").next().unwrap_or(t).trim();
+                    if !leaf.is_empty() && leaf != node_text(call_node, src).trim() {
+                        return Some(leaf.to_string());
+                    }
+                }
+            }
+        }
+        cur = parent;
+    }
+    None
+}
+
 // ── node / edge constructors ──────────────────────────────────────────────────
 
 pub fn make_file_node(source: &str, path: &Path, lang: Language) -> CodeNode {
@@ -276,7 +348,7 @@ pub fn extract_all(
                 let cc = matches!(dc.kind, EntityKind::Function | EntityKind::Method)
                     .then(|| cortex_core::compute_cyclomatic_complexity(snippet));
 
-                let node =
+                let mut node =
                     make_entity_node(dc.kind.clone(), &name, path, line, lang, Some(snippet), cc);
                 let nid = node.id.clone();
                 if seen_edge_ids.insert(format!("{fid}|CONTAINS|{nid}")) {
@@ -297,6 +369,22 @@ pub fn extract_all(
 
                 if matches!(dc.kind, EntityKind::Function | EntityKind::Method) {
                     fn_ranges.push((nid, entity_node.byte_range()));
+                    // Stamp prototype vs definition for resolve quality (C/C++/trait sigs)
+                    let nk = entity_node.kind();
+                    if nk.contains("definition")
+                        || nk == "function_item"
+                        || nk == "function_definition"
+                    {
+                        node.properties
+                            .insert("is_definition".into(), "true".into());
+                    } else if nk.contains("declaration")
+                        || nk == "function_signature_item"
+                        || nk == "field_declaration"
+                        || nk == "declaration"
+                    {
+                        node.properties
+                            .insert("is_prototype".into(), "true".into());
+                    }
                 }
                 if seen_node_ids.insert(node.id.clone()) {
                     nodes.push(node);
@@ -306,21 +394,46 @@ pub fn extract_all(
         }
     }
 
-    // Unique same-file function names only → real node IDs. Overloads /
-    // multiple methods with the same name stay as call_target: placeholders
-    // so we never last-wins wire CALLS to the wrong definition.
-    let mut name_counts: HashMap<String, u32> = HashMap::new();
-    let mut name_to_id: HashMap<String, String> = HashMap::new();
-    for n in nodes
-        .iter()
-        .filter(|n| matches!(n.kind, EntityKind::Function | EntityKind::Method))
-    {
-        *name_counts.entry(n.name.clone()).or_insert(0) += 1;
-        name_to_id.insert(n.name.clone(), n.id.clone());
+    // Same-file CALL targets: unique bare names → real ids.
+    // If multiple same name (header proto + def in one TU), prefer unique *definition*.
+    // Overloads / multi methods without a unique def stay call_target: placeholders.
+    let mut by_name: HashMap<String, Vec<&CodeNode>> = HashMap::new();
+    for n in nodes.iter().filter(|n| {
+        matches!(
+            n.kind,
+            EntityKind::Function | EntityKind::Method | EntityKind::Macro
+        )
+    }) {
+        by_name.entry(n.name.clone()).or_default().push(n);
     }
-    let local_fn_ids: HashMap<String, String> = name_to_id
+    let local_fn_ids: HashMap<String, String> = by_name
         .into_iter()
-        .filter(|(name, _)| name_counts.get(name).copied().unwrap_or(0) == 1)
+        .filter_map(|(name, cands)| {
+            if cands.len() == 1 {
+                return Some((name, cands[0].id.clone()));
+            }
+            // Prefer unique is_definition among candidates
+            let defs: Vec<_> = cands
+                .iter()
+                .filter(|n| {
+                    n.properties.get("is_definition").map(String::as_str) == Some("true")
+                })
+                .collect();
+            if defs.len() == 1 {
+                return Some((name, defs[0].id.clone()));
+            }
+            // Prefer unique non-prototype
+            let non_proto: Vec<_> = cands
+                .iter()
+                .filter(|n| {
+                    n.properties.get("is_prototype").map(String::as_str) != Some("true")
+                })
+                .collect();
+            if non_proto.len() == 1 {
+                return Some((name, non_proto[0].id.clone()));
+            }
+            None
+        })
         .collect();
 
     // ── pass 2: calls scoped to each function's byte range ───────────────────
@@ -340,16 +453,41 @@ pub fn extract_all(
             }
             calls.push(callee.clone());
             let line = call_node.start_position().row as u32 + 1;
+            // Qualifier from scoped/qualified parent (Class::foo). self.foo is deferred:
+            // parent_type is stamped after this pass (Rust/C++ MemberOf augment).
+            let mut qualifier = call_qualifier(call_node, src);
+            let receiver_self = qualifier.as_deref() == Some("self");
+            if receiver_self {
+                qualifier = nodes
+                    .iter()
+                    .find(|n| n.id == *fn_id)
+                    .and_then(|n| n.properties.get("parent_type").cloned());
+            }
             // Resolve same-file calls only when the name is unique in this file.
             // Ambiguous names and cross-file calls use call_target: placeholders
             // (resolved later by the indexer post-processing pass).
             let to_id = local_fn_ids
                 .get(&callee)
                 .cloned()
-                .unwrap_or_else(|| format!("call_target:{callee}"));
+                .unwrap_or_else(|| {
+                    if let Some(ref q) = qualifier {
+                        format!("call_target:{q}::{callee}")
+                    } else {
+                        format!("call_target:{callee}")
+                    }
+                });
             let mut props = HashMap::new();
             props.insert("callee_name".into(), callee.clone());
             props.insert("line_number".into(), line.to_string());
+            if let Some(q) = qualifier {
+                props.insert("callee_qualifier".into(), q);
+                props.insert("callee_kind".into(), "qualified".into());
+            } else {
+                props.insert("callee_kind".into(), "free".into());
+            }
+            if receiver_self {
+                props.insert("receiver_self".into(), "true".into());
+            }
             let e = CodeEdge {
                 from: fn_id.clone(),
                 to: to_id,
@@ -422,13 +560,28 @@ pub fn extract_all(
             if child_name.is_empty() || parent_name.is_empty() {
                 continue;
             }
-            let Some(from_id) = named_entities.get(&child_name).cloned() else {
-                continue;
-            };
-            let to_id = named_entities
-                .get(&parent_name)
+            // Leaf names for multi-file resolve (crate::foo::Type → Type)
+            let child_leaf = child_name
+                .rsplit("::")
+                .next()
+                .unwrap_or(&child_name)
+                .to_string();
+            let parent_leaf = parent_name
+                .rsplit("::")
+                .next()
+                .unwrap_or(&parent_name)
+                .to_string();
+            // Remote types: still emit Implements/Inherits to CallTarget so index can rewrite.
+            let from_id = named_entities
+                .get(&child_leaf)
+                .or_else(|| named_entities.get(&child_name))
                 .cloned()
-                .unwrap_or_else(|| format!("call_target:{parent_name}"));
+                .unwrap_or_else(|| format!("call_target:{child_leaf}"));
+            let to_id = named_entities
+                .get(&parent_leaf)
+                .or_else(|| named_entities.get(&parent_name))
+                .cloned()
+                .unwrap_or_else(|| format!("call_target:{parent_leaf}"));
             let edge_key = format!(
                 "{}|{}|{}",
                 from_id,
@@ -438,11 +591,19 @@ pub fn extract_all(
             if !seen_edge_ids.insert(edge_key) {
                 continue;
             }
+            let mut props = HashMap::new();
+            // Stamp for cross-file Implements resolve (Rust trait impls)
+            if inherit_cap.edge_kind == EdgeKind::Implements {
+                props.insert("implemented_type".into(), child_leaf);
+                props.insert("implements_trait".into(), parent_leaf);
+            } else {
+                props.insert("symbol_name".into(), parent_leaf);
+            }
             edges.push(CodeEdge {
                 from: from_id,
                 to: to_id,
                 kind: inherit_cap.edge_kind.clone(),
-                properties: HashMap::new(),
+                properties: props,
             });
         }
     }

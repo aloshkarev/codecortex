@@ -1,4 +1,4 @@
-# cortex-mcp (v1.1)
+# cortex-mcp (v1.2)
 
 `cortex-mcp` exposes CodeCortex functionality as MCP tools.
 

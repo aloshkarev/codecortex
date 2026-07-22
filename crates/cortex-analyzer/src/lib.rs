@@ -64,6 +64,7 @@
 
 mod analyzer;
 pub mod architecture;
+pub mod test_symbols;
 pub mod clones;
 pub mod code_smells;
 pub mod context;

@@ -64,7 +64,17 @@ impl AgentPackInstallOptions {
     }
 }
 
-/// Resolve the agent pack root directory.
+/// Resolve the agent pack root directory (on-disk only; does not extract).
+///
+/// Order:
+/// 1. explicit `override_root`
+/// 2. `CORTEX_AGENT_PACK`
+/// 3. walk parents for `plugin/codecortex`
+/// 4. `exe_dir/share/codecortex-agent-pack`
+/// 5. XDG cache when valid and matching this binary's embedded pack hash
+///
+/// For bootstrap/install, prefer [`resolve_or_materialize_agent_pack`] so a
+/// binary-only install can extract the compile-time embedded pack.
 pub fn resolve_agent_pack(repo_path: &Path, override_root: Option<&Path>) -> Option<PathBuf> {
     if let Some(root) = override_root {
         let p = root.to_path_buf();
@@ -91,10 +101,62 @@ pub fn resolve_agent_pack(repo_path: &Path, override_root: Option<&Path>) -> Opt
             if pack_layout_valid(&share) {
                 return Some(share);
             }
+            // Also try $out/share/codecortex-agent-pack (Nix-style: bin/../share/...)
+            if let Some(prefix) = parent.parent() {
+                let nix_share = prefix.join(SHARE_RELATIVE);
+                if pack_layout_valid(&nix_share) {
+                    return Some(nix_share);
+                }
+            }
         }
     }
 
+    let cache = crate::embedded_pack::default_cache_dir();
+    if crate::embedded_pack::cache_matches_binary(&cache) && pack_layout_valid(&cache) {
+        return Some(cache);
+    }
+
     None
+}
+
+/// Classify how a resolved pack path was found (best-effort for status CLI).
+pub fn classify_pack_source(path: &Path) -> crate::embedded_pack::PackSource {
+    use crate::embedded_pack::PackSource;
+    if let Ok(env) = std::env::var("CORTEX_AGENT_PACK") {
+        if Path::new(&env) == path {
+            return PackSource::Env;
+        }
+    }
+    let path_str = path.to_string_lossy();
+    if path_str.contains("plugin/codecortex") {
+        return PackSource::Plugin;
+    }
+    if path_str.contains("share/codecortex-agent-pack") {
+        return PackSource::Share;
+    }
+    let cache = crate::embedded_pack::default_cache_dir();
+    if path == cache || path.starts_with(&cache) {
+        return PackSource::Cache;
+    }
+    PackSource::Override
+}
+
+/// Resolve on-disk pack, or extract the compile-time embedded pack to the
+/// XDG cache when no disk pack is available.
+pub fn resolve_or_materialize_agent_pack(
+    repo_path: &Path,
+    override_root: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(p) = resolve_agent_pack(repo_path, override_root) {
+        return Ok(p);
+    }
+    materialize_agent_pack()
+}
+
+/// Extract the embedded agent pack into the default cache (if needed) and
+/// return that path. Errors if the binary has no embed or extract fails.
+pub fn materialize_agent_pack() -> Result<PathBuf, String> {
+    crate::embedded_pack::ensure_extracted_pack()
 }
 
 fn find_pack_walking_up(start: &Path) -> Option<PathBuf> {
@@ -111,7 +173,8 @@ fn find_pack_walking_up(start: &Path) -> Option<PathBuf> {
     None
 }
 
-fn pack_layout_valid(root: &Path) -> bool {
+/// True when `root` has the minimum agent-pack layout (`skills/` + `cursor/`).
+pub fn pack_layout_valid(root: &Path) -> bool {
     root.join("skills").is_dir() && root.join("cursor").is_dir()
 }
 

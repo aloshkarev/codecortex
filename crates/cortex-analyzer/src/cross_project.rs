@@ -172,11 +172,12 @@ impl CrossProjectAnalyzer {
         let rows = self
             .graph
             .query_with_param(
-                "MATCH (f:Function {repository_path: $repo})
-                 WHERE f.visibility IS NULL
+                "MATCH (f)
+                 WHERE (f:Function OR f:Method) AND f.repository_path = $repo
+                   AND (f.visibility IS NULL
                     OR f.visibility = ''
                     OR f.visibility = 'public'
-                    OR f.visibility = 'pub'
+                    OR f.visibility = 'pub')
                  RETURN DISTINCT f.name AS name
                  ORDER BY name",
                 "repo",

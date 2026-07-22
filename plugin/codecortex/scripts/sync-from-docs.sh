@@ -9,25 +9,45 @@ REPO_ROOT="$(cd "${PLUGIN_ROOT}/../.." && pwd)"
 SKILLS_SRC="${REPO_ROOT}/docs/skills"
 AGENTS_SRC="${REPO_ROOT}/docs/agents"
 HOOKS_SRC="${REPO_ROOT}/docs/cursor/hooks"
-RULES_SRC="${REPO_ROOT}/.cursor/rules"
+# Canonical rules: docs/cursor/rules (preferred), then plugin rules, then live .cursor/rules
+RULES_SRC="${REPO_ROOT}/docs/cursor/rules"
+if [[ ! -d "${RULES_SRC}" ]] || ! compgen -G "${RULES_SRC}/codecortex-*.mdc" >/dev/null 2>&1; then
+  if compgen -G "${PLUGIN_ROOT}/cursor/rules/codecortex-*.mdc" >/dev/null 2>&1; then
+    RULES_SRC="${PLUGIN_ROOT}/cursor/rules"
+  elif compgen -G "${REPO_ROOT}/.cursor/rules/codecortex-*.mdc" >/dev/null 2>&1; then
+    RULES_SRC="${REPO_ROOT}/.cursor/rules"
+  fi
+fi
 RULES_INDEX_SRC="${REPO_ROOT}/docs/cursor/RULES-INDEX.md"
 
 echo "Syncing CodeCortex plugin from ${REPO_ROOT}"
+echo "  rules source: ${RULES_SRC}"
 
-# Skills (preserve plugin-only codecortex-setup)
+# Skills (preserve plugin-only codecortex-setup / codecortex-hermes)
 SETUP_TMP=""
+HERMES_TMP=""
 if [[ -d "${PLUGIN_ROOT}/skills/codecortex-setup" ]]; then
   SETUP_TMP="$(mktemp -d)"
   cp -a "${PLUGIN_ROOT}/skills/codecortex-setup" "${SETUP_TMP}/"
 fi
+if [[ -d "${PLUGIN_ROOT}/skills/codecortex-hermes" ]]; then
+  HERMES_TMP="$(mktemp -d)"
+  cp -a "${PLUGIN_ROOT}/skills/codecortex-hermes" "${HERMES_TMP}/"
+fi
 rm -rf "${PLUGIN_ROOT}/skills"
 mkdir -p "${PLUGIN_ROOT}/skills"
-for d in codecortex codecortex-indexing codecortex-workflows; do
-  cp -a "${SKILLS_SRC}/${d}" "${PLUGIN_ROOT}/skills/"
+for d in codecortex codecortex-indexing codecortex-workflows codecortex-prompt-engineering; do
+  if [[ -d "${SKILLS_SRC}/${d}" ]]; then
+    cp -a "${SKILLS_SRC}/${d}" "${PLUGIN_ROOT}/skills/"
+  fi
 done
 if [[ -n "${SETUP_TMP}" ]]; then
   cp -a "${SETUP_TMP}/codecortex-setup" "${PLUGIN_ROOT}/skills/"
   rm -rf "${SETUP_TMP}"
+fi
+if [[ -n "${HERMES_TMP}" ]]; then
+  cp -a "${HERMES_TMP}/codecortex-hermes" "${PLUGIN_ROOT}/skills/"
+  rm -rf "${HERMES_TMP}"
 fi
 
 # Agents (plugin-relative paths in body)
@@ -140,10 +160,17 @@ cat > "${PLUGIN_ROOT}/cursor/hooks.json" <<'EOF'
 }
 EOF
 
-# Cursor rules
+# Cursor rules (skip self-copy when source is already plugin/cursor/rules)
 mkdir -p "${PLUGIN_ROOT}/cursor/rules"
-cp -a "${RULES_SRC}"/codecortex-*.mdc "${PLUGIN_ROOT}/cursor/rules/"
+if [[ "$(cd "${RULES_SRC}" 2>/dev/null && pwd)" != "$(cd "${PLUGIN_ROOT}/cursor/rules" && pwd)" ]]; then
+  if compgen -G "${RULES_SRC}/codecortex-*.mdc" >/dev/null 2>&1; then
+    cp -a "${RULES_SRC}"/codecortex-*.mdc "${PLUGIN_ROOT}/cursor/rules/"
+  else
+    echo "warning: no codecortex-*.mdc under ${RULES_SRC}; keeping existing plugin rules" >&2
+  fi
+fi
 for f in "${PLUGIN_ROOT}/cursor/rules/"*.mdc; do
+  [[ -f "$f" ]] || continue
   sed -i \
     -e 's|docs/skills/|skills/|g' \
     -e 's|docs/agents/|agents/|g' \

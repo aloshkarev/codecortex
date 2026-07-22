@@ -1,4 +1,4 @@
-# cortex-a2a (v1.1)
+# cortex-a2a (v1.2)
 
 CodeCortex Agent-to-Agent (A2A) orchestration: in-process role runners, task store, event bus, cooperation artifacts, and JSON wire types aligned with A2A v1.0.
 

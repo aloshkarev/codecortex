@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["clang-cpp"]
+# Hybrid C++ frontend: libclang when compile_commands + libclang available.
+clang-cpp = ["dep:cortex-clang"]
+
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
@@ -12,6 +17,7 @@ cortex-analyzer = { path = "../cortex-analyzer" }
 cortex-core = { path = "../cortex-core" }
 cortex-graph = { path = "../cortex-graph" }
 cortex-parser = { path = "../cortex-parser" }
+cortex-clang = { path = "../cortex-clang", optional = true }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

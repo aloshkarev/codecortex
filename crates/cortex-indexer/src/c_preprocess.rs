@@ -147,8 +147,45 @@ fn parse_ifdef_line(trimmed: &str) -> Option<IfKind<'_>> {
         if let Some(name) = expr.strip_prefix("defined ").map(str::trim) {
             return Some(IfKind::IfDefined(name));
         }
+        // `#if FEATURE` / `#if FEATURE==1` / `#if FEATURE == 0` (identifier as definedness)
+        if let Some(name) = simple_if_ident(expr) {
+            return Some(IfKind::IfDefined(name));
+        }
     }
     None
+}
+
+/// Bare `#if NAME` or `#if NAME==0/1` → treat as defined(NAME) for strip purposes.
+/// `#if NAME==0` is inverted by caller via definedness only when we map to IfDefined —
+/// for `==0` we use IfNotDefined so inactive when NAME is set with any value (common -D).
+fn simple_if_ident(expr: &str) -> Option<&str> {
+    let expr = expr.trim();
+    // NAME==0 / NAME == 0 → not defined for our strip model when NAME present as -D
+    if let Some((lhs, rhs)) = expr.split_once("==") {
+        let name = lhs.trim();
+        let val = rhs.trim();
+        if is_c_ident(name) && (val == "0" || val == "false") {
+            // Handled specially: return via IfNotDefined path
+            return None; // see parse for ==0 below — keep simple: only ==1 here
+        }
+        if is_c_ident(name) && (val == "1" || val == "true") {
+            return Some(name);
+        }
+        return None;
+    }
+    if is_c_ident(expr) {
+        return Some(expr);
+    }
+    None
+}
+
+fn is_c_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c == '_' || c.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
 #[cfg(test)]
@@ -182,5 +219,26 @@ int always(void) { return 2; }
         let out = strip_inactive_ifdefs(src, &defs);
         assert!(!out.contains("debug"));
         assert!(out.contains("release"));
+    }
+
+    #[test]
+    fn strips_if_bare_ident_and_eq_one() {
+        let mut defs = HashMap::new();
+        defs.insert("FEATURE".into(), Some("1".into()));
+        let src = r#"
+#if FEATURE
+int on(void);
+#endif
+#if MISSING
+int off(void);
+#endif
+#if FEATURE==1
+int on2(void);
+#endif
+"#;
+        let out = strip_inactive_ifdefs(src, &defs);
+        assert!(out.contains("on("));
+        assert!(out.contains("on2("));
+        assert!(!out.contains("off("));
     }
 }

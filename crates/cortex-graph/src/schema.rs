@@ -87,6 +87,21 @@ const NAVIGATION_SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE INDEX ON :Class(qualified_name);",
     "CREATE INDEX ON :Method(qualified_name);",
     "CREATE INDEX ON :Struct(qualified_name);",
+    // Method/type indexes for resolve + analyzer (mirror Function/Class)
+    "CREATE INDEX ON :Method(name);",
+    "CREATE INDEX ON :Method(path);",
+    "CREATE INDEX ON :Method(repository_path);",
+    "CREATE INDEX ON :Method(parent_type);",
+    "CREATE INDEX ON :Method(is_test);",
+    "CREATE INDEX ON :Function(is_test);",
+    "CREATE INDEX ON :Function(is_prototype);",
+    "CREATE INDEX ON :Function(is_definition);",
+    "CREATE INDEX ON :Struct(name);",
+    "CREATE INDEX ON :Field(name);",
+    "CREATE INDEX ON :Trait(name);",
+    "CREATE INDEX ON :Enum(name);",
+    "CREATE INDEX ON :CodeNode(is_test);",
+    "CREATE INDEX ON :CodeNode(parent_type);",
 ];
 
 /// Record of an indexed branch stored in the graph
@@ -262,7 +277,11 @@ fn index_row_has_label_property(row: &Value, want_label: &str, want_prop: &str) 
         {
             label_ok = true;
         }
-        if (kn == "property" || (kn.contains("property") && !kn.contains("edge")))
+        // FalkorDB returns either singular "property" or plural "properties"
+        // (often a string list like "[id, path, kind, name]").
+        if (kn == "property"
+            || kn == "properties"
+            || (kn.contains("propert") && !kn.contains("edge")))
             && json_value_matches_str(v, want_prop)
         {
             prop_ok = true;
@@ -273,11 +292,27 @@ fn index_row_has_label_property(row: &Value, want_label: &str, want_prop: &str) 
 
 fn json_value_matches_str(v: &Value, want: &str) -> bool {
     match v {
-        Value::String(s) => s == want,
-        Value::Array(items) => items
-            .first()
-            .and_then(|x| x.as_str())
-            .is_some_and(|s| s == want),
+        Value::String(s) => {
+            if s == want {
+                return true;
+            }
+            // FalkorDB db.indexes(): properties field as string "[id, path, kind]"
+            let trimmed = s.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                return trimmed[1..trimmed.len() - 1]
+                    .split(',')
+                    .map(str::trim)
+                    .any(|p| p == want);
+            }
+            // Fallback: token presence (avoid matching "id" inside "qualified_id")
+            trimmed
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|p| p == want)
+        }
+        Value::Array(items) => items.iter().any(|x| match x {
+            Value::String(s) => s == want,
+            _ => false,
+        }),
         _ => false,
     }
 }
@@ -967,6 +1002,25 @@ mod tests {
         let row2 = serde_json::json!({"label": "File", "property": "path"});
         assert!(!super::index_row_has_label_property(
             &row2, "CodeNode", "id"
+        ));
+    }
+
+    #[test]
+    fn index_row_detects_falkordb_properties_list_string() {
+        // Live FalkorDB shape from CALL db.indexes()
+        let row = serde_json::json!({
+            "label": "CodeNode",
+            "properties": "[id, path, kind, name, branch, repository_path]",
+            "status": "OPERATIONAL",
+            "types": "{id: [RANGE], path: [RANGE]}"
+        });
+        assert!(
+            super::index_row_has_label_property(&row, "CodeNode", "id"),
+            "must detect id inside properties list string"
+        );
+        assert!(super::index_row_has_label_property(&row, "CodeNode", "path"));
+        assert!(!super::index_row_has_label_property(
+            &row, "CodeNode", "missing"
         ));
     }
 }

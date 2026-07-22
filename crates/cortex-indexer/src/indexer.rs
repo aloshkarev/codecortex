@@ -385,13 +385,20 @@ pub struct IndexReport {
     /// `falkordb_unwind_batch_max`, `CortexConfig::falkordb_write_pool_size` greater than 1
     /// (parallel edge shards), or fewer edges show here.
     pub phase_edge_flush_secs: f64,
-    /// Number of edges written during [`Self::phase_edge_flush_secs`].
+    /// Number of edges **attempted** during [`Self::phase_edge_flush_secs`].
     pub edges_flushed: u64,
+    /// Edges that successfully MATCHED both endpoints and were written.
+    /// When `edges_applied < edges_flushed`, endpoints were missing (silent graph holes).
+    #[serde(default)]
+    pub edges_applied: u64,
     /// Count of graph write executions during edge flush (Memgraph Bolt `UNWIND` per rel type;
     /// Grafeo native flush: one per chunk). Also exposed as query executions in reports — not
     /// Compare to [`Self::edges_flushed`] when
     /// tuning batches.
     pub edge_flush_bolt_executions: u64,
+    /// Prototypes linked to definitions (`canonical_id`) this run.
+    #[serde(default)]
+    pub prototypes_linked: usize,
     pub phase_resolve_call_targets_secs: f64,
     pub phase_resolve_type_references_secs: f64,
     pub phase_resolve_field_accesses_secs: f64,
@@ -534,6 +541,52 @@ impl ParseBatchContext {
             .or_else(|| cortex_core::Language::from_path(path))
             .ok_or_else(|| CortexError::UnsupportedLanguage(path.display().to_string()))?;
 
+        // Prefer clang AST for C++ (and C) when feature + libclang + compile_commands entry.
+        #[cfg(feature = "clang-cpp")]
+        if matches!(language, Language::C | Language::Cpp) {
+            if let Some(cmd) = lookup_compile_command(self.compile_cmd_index.as_ref(), path) {
+                if cortex_clang::probe_libclang() {
+                    let is_cpp = language == Language::Cpp;
+                    let argv = cmd.argv();
+                    let args = cortex_clang::clang_args_from_compile_argv(&argv, is_cpp);
+                    let opts = cortex_clang::ClangParseOptions {
+                        directory: cmd.directory.clone(),
+                        args,
+                        is_cpp,
+                    };
+                    match cortex_clang::parse_cpp_file(path, &opts) {
+                        Ok(parsed) => {
+                            if parsed.has_error {
+                                self.parse_error_files.fetch_add(1, Ordering::Relaxed);
+                                self.parse_error_nodes.fetch_add(
+                                    parsed.error_node_count as usize,
+                                    Ordering::Relaxed,
+                                );
+                            }
+                            let mut nodes = parsed.nodes;
+                            let edges = parsed.edges;
+                            stamp_file_compile_props(&mut nodes, path, cmd, parsed.has_error);
+                            return Ok(Some(IndexedFile {
+                                path: path.display().to_string(),
+                                language,
+                                content_hash: hash,
+                                nodes,
+                                edges,
+                                parse_has_error: parsed.has_error,
+                            }));
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                path = %path.display(),
+                                error = %e,
+                                "clang parse failed; falling back to tree-sitter"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         // Optional light ifdef strip for C/C++ when compile_commands defines exist.
         let source_for_parse = if matches!(language, Language::C | Language::Cpp) {
             if let Some(cmd) = lookup_compile_command(self.compile_cmd_index.as_ref(), path) {
@@ -576,6 +629,7 @@ impl ParseBatchContext {
             content_hash: hash,
             nodes,
             edges,
+            parse_has_error: parsed.has_error,
         }))
     }
 }
@@ -642,19 +696,70 @@ fn stamp_file_compile_props(
     }
 }
 
+/// Stamp visibility/signature properties from snippet using SignatureExtractor.
+fn stamp_signatures_on_file(file: &mut IndexedFile) {
+    for node in &mut file.nodes {
+        if !matches!(
+            node.kind,
+            EntityKind::Function | EntityKind::Method | EntityKind::Struct | EntityKind::Class
+        ) {
+            continue;
+        }
+        let snippet = node.source.clone().unwrap_or_default();
+        if snippet.is_empty() {
+            continue;
+        }
+        if let Some(sig) = cortex_parser::SignatureExtractor::extract(node, &snippet) {
+            node.properties
+                .insert("visibility".into(), sig.visibility.to_string());
+            if !sig.signature.is_empty() {
+                let truncated: String = sig.signature.chars().take(512).collect();
+                node.properties.insert("signature".into(), truncated);
+            }
+            if sig.is_async {
+                node.properties.insert("is_async".into(), "true".into());
+            }
+            if sig.is_method {
+                node.properties.insert("is_method".into(), "true".into());
+            }
+        }
+    }
+}
+
 fn stamp_file_error_flag(nodes: &mut [CodeNode], path: &Path, has_error: bool) {
     if !has_error {
         return;
     }
     let path_str = path.display().to_string();
+    let path_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let mut stamped = false;
     for node in nodes.iter_mut() {
-        if node.kind == EntityKind::File
-            && node
-                .path
-                .as_deref()
-                .map(|p| p == path_str || p.ends_with(&path_str))
-                .unwrap_or(false)
-        {
+        if node.kind != EntityKind::File {
+            continue;
+        }
+        let matches = node
+            .path
+            .as_deref()
+            .map(|p| {
+                p == path_str
+                    || p.ends_with(&path_str)
+                    || path_str.ends_with(p)
+                    || (!path_name.is_empty() && p.ends_with(path_name))
+            })
+            .unwrap_or(false)
+            || node.id.starts_with("file:");
+        if matches {
+            node.properties
+                .insert("parse_has_error".into(), "true".into());
+            stamped = true;
+        }
+    }
+    // Ensure at least one File shell carries the flag (collect_file_nodes may re-add later).
+    if !stamped {
+        if let Some(node) = nodes.iter_mut().find(|n| n.kind == EntityKind::File) {
             node.properties
                 .insert("parse_has_error".into(), "true".into());
         }
@@ -970,7 +1075,9 @@ impl Indexer {
                     call_targets_upserted: 0,
                     phase_edge_flush_secs: 0.0,
                     edges_flushed: 0,
+                    edges_applied: 0,
                     edge_flush_bolt_executions: 0,
+                    prototypes_linked: 0,
                     phase_resolve_call_targets_secs: 0.0,
                     phase_resolve_type_references_secs: 0.0,
                     phase_resolve_field_accesses_secs: 0.0,
@@ -1218,6 +1325,15 @@ impl Indexer {
             processed: Arc::clone(&processed),
         });
         let files_arc = Arc::new(files);
+        let include_index = crate::include_resolve::IncludeIndex::from_paths(
+            files_arc.iter().cloned(),
+            &root,
+        );
+        // Project-wide -I from build detection
+        let project_include_dirs: Vec<std::path::PathBuf> = {
+            let detector = crate::build_detector::BuildDetector::new(&root);
+            detector.detect().include_paths
+        };
         let chunk_count = files_arc.len().div_ceil(parse_batch_size);
         let pipeline_on = config.indexer_parse_pipeline_depth > 0;
 
@@ -1227,6 +1343,13 @@ impl Indexer {
             >,
         > = None;
 
+        // Accumulate type/method nodes for cross-TU C++ MemberOf after all files parse.
+        let mut member_of_nodes: Vec<CodeNode> = Vec::new();
+        // Type nodes for dual-end IMPLEMENTS rewrite (Rust multi-file trait impls).
+        let mut type_nodes_for_implements: Vec<CodeNode> = Vec::new();
+        let mut pending_implements: Vec<CodeEdge> = Vec::new();
+        // All callables for global prototype↔definition linking (cross-file).
+        let mut all_callables: Vec<CodeNode> = Vec::new();
         let parse_loop_t0 = Instant::now();
         for i in 0..chunk_count {
             if timed_out.load(Ordering::Relaxed) {
@@ -1297,6 +1420,64 @@ impl Indexer {
                 match item {
                     Ok(Some(mut file)) => {
                         indexed_file_count += 1;
+                        // Resolve C/C++ includes and Rust mods before spilling edges
+                        let file_path = std::path::PathBuf::from(&file.path);
+                        let mut extra_inc = project_include_dirs.clone();
+                        if let Some(cmd) =
+                            lookup_compile_command(compile_cmd_index.as_ref(), &file_path)
+                        {
+                            extra_inc.extend(cmd.resolved_include_paths());
+                        }
+                        let _ = crate::include_resolve::resolve_imports_on_file(
+                            &mut file,
+                            &include_index,
+                            &extra_inc,
+                        );
+                        let _ = crate::mod_resolve::resolve_rust_mods_on_file(&mut file, &root);
+                        // Unify parser absolute `file:…` edge ends with root-relative File shells
+                        let _ = crate::include_resolve::rewrite_file_endpoint_ids(&mut file, &root);
+                        // C/C++: root-relative entity paths/ids so clang + tree-sitter share canonical_id
+                        if matches!(file.language, Language::C | Language::Cpp) {
+                            let _ =
+                                crate::include_resolve::normalize_entity_paths(&mut file, &root);
+                        }
+                        stamp_signatures_on_file(&mut file);
+                        // Per-file link first (same-TU duals); global pass after loop.
+                        let _ = crate::prototype_link::link_prototypes_to_definitions(
+                            &mut file.nodes,
+                        );
+                        for n in &file.nodes {
+                            if matches!(n.kind, EntityKind::Class | EntityKind::Struct)
+                                || (matches!(n.kind, EntityKind::Method | EntityKind::Function)
+                                    && n.properties.contains_key("parent_type"))
+                            {
+                                member_of_nodes.push(n.clone());
+                            }
+                            if matches!(
+                                n.kind,
+                                EntityKind::Class
+                                    | EntityKind::Struct
+                                    | EntityKind::Trait
+                                    | EntityKind::Enum
+                                    | EntityKind::TypeAlias
+                                    | EntityKind::Interface
+                            ) {
+                                type_nodes_for_implements.push(n.clone());
+                            }
+                            if matches!(n.kind, EntityKind::Function | EntityKind::Method) {
+                                all_callables.push(n.clone());
+                            }
+                        }
+                        // Buffer IMPLEMENTS for dual-end CallTarget rewrite after all types known
+                        let mut keep_edges = Vec::with_capacity(file.edges.len());
+                        for e in file.edges.drain(..) {
+                            if e.kind == EdgeKind::Implements {
+                                pending_implements.push(e);
+                            } else {
+                                keep_edges.push(e);
+                            }
+                        }
+                        file.edges = keep_edges;
                         symbol_count += file.nodes.len();
                         if let Some(acc) = clone_acc.as_mut() {
                             acc.push_file(&file);
@@ -1346,6 +1527,89 @@ impl Indexer {
             phase_node_write += t_write.elapsed();
         }
         let phase_parse_loop_wall_secs = parse_loop_t0.elapsed().as_secs_f64();
+
+        // Global prototype↔definition link (header + .c/.cpp across files).
+        // On the inline path, re-upsert immediately so `canonical_id` lands as bulk props.
+        // On the deferred spill path, nodes are wiped by branch delete before replay — hold
+        // linked callables and re-upsert *after* `replay_deferred_node_spill` instead.
+        let prototypes_linked =
+            crate::prototype_link::link_prototypes_to_definitions(&mut all_callables);
+        let linked_callables: Vec<CodeNode> = all_callables
+            .into_iter()
+            .filter(|n| n.properties.contains_key("canonical_id"))
+            .collect();
+        if !linked_callables.is_empty() && !defer_node_writes {
+            self.writer.write_nodes(&linked_callables).await?;
+            info!(
+                target: "cortex_indexer::metrics",
+                phase = "prototype_link",
+                linked = prototypes_linked,
+                upserted = linked_callables.len(),
+                "cross-file prototype→definition canonical_id"
+            );
+        }
+
+        // Cross-TU MemberOf for C++ out-of-line methods (class in .h, body in .cpp).
+        // Incremental reindex of a lone .cpp does not re-parse the header — hydrate
+        // Class/Struct by parent_type name from the existing graph when missing in-batch.
+        let missing_parents =
+            crate::member_of_resolve::missing_parent_type_names(&member_of_nodes);
+        if !missing_parents.is_empty() {
+            match self
+                .client
+                .load_class_struct_by_names(&repository_path, branch.as_deref(), &missing_parents)
+                .await
+            {
+                Ok(hydrated) if !hydrated.is_empty() => {
+                    info!(
+                        target: "cortex_indexer::metrics",
+                        phase = "member_of_hydrate",
+                        names = missing_parents.len(),
+                        hydrated = hydrated.len(),
+                        "hydrated Class/Struct from graph for cross-TU MemberOf"
+                    );
+                    member_of_nodes.extend(hydrated);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "member_of hydrate failed; cross-TU MemberOf may be incomplete"
+                    );
+                }
+            }
+        }
+        let cross_tu_edges =
+            crate::member_of_resolve::resolve_cross_file_member_of(&member_of_nodes);
+        for edge in &cross_tu_edges {
+            edge_spill.push(edge)?;
+        }
+        if !cross_tu_edges.is_empty() {
+            info!(
+                target: "cortex_indexer::metrics",
+                phase = "cross_tu_member_of",
+                count = cross_tu_edges.len(),
+                "MemberOf edges for parent_type methods"
+            );
+        }
+
+        // Dual-end IMPLEMENTS rewrite (Rust multi-file trait impls with CallTarget shells)
+        let implements_rewritten = crate::implements_resolve::resolve_implements_calltargets(
+            &type_nodes_for_implements,
+            &mut pending_implements,
+        );
+        for edge in &pending_implements {
+            edge_spill.push(edge)?;
+        }
+        if !pending_implements.is_empty() {
+            info!(
+                target: "cortex_indexer::metrics",
+                phase = "implements_resolve",
+                total = pending_implements.len(),
+                rewritten = implements_rewritten,
+                "IMPLEMENTS CallTarget endpoints rewritten onto unique types"
+            );
+        }
 
         info!(
             target: "cortex_indexer::metrics",
@@ -1456,6 +1720,18 @@ impl Indexer {
                 deferred_collect_secs = collect_secs;
                 deferred_write_nodes_secs = write_secs;
             }
+            // Spill was written before global prototype link; re-upsert linked callables so
+            // force+deferred rebuilds keep cross-TU canonical_id (not only per-file stamps).
+            if !timed_out && !linked_callables.is_empty() {
+                self.writer.write_nodes(&linked_callables).await?;
+                info!(
+                    target: "cortex_indexer::metrics",
+                    phase = "prototype_link_deferred",
+                    linked = prototypes_linked,
+                    upserted = linked_callables.len(),
+                    "cross-file prototype→definition canonical_id after deferred replay"
+                );
+            }
             phase_deferred_node_write_secs = t_def.elapsed().as_secs_f64();
         }
 
@@ -1464,6 +1740,7 @@ impl Indexer {
         let mut call_targets_upserted = 0usize;
         let mut phase_call_targets_secs = 0.0;
         let mut edges_written = 0u64;
+        let mut edges_applied = 0u64;
         let mut edge_flush_bolt_executions = 0u64;
         let mut phase_edge_flush_secs = 0.0;
         let mut edge_spill_read_secs = 0.0;
@@ -1549,7 +1826,13 @@ impl Indexer {
             let call_targets = edge_spill.take_call_target_pairs();
             call_targets_upserted = call_targets.len();
             let ct_phase = Instant::now();
-            self.client.bulk_upsert_call_targets(&call_targets).await?;
+            self.client
+                .bulk_upsert_call_targets(
+                    &call_targets,
+                    Some(repository_path.as_str()),
+                    branch.as_deref(),
+                )
+                .await?;
             phase_call_targets_secs = ct_phase.elapsed().as_secs_f64();
             info!(
                 target: "cortex_indexer::metrics",
@@ -1566,12 +1849,26 @@ impl Indexer {
             } else {
                 None
             };
-            let (written, bolt_execs, edge_flush_detail) = edge_spill
+            let (attempted, applied, bolt_execs, edge_flush_detail) = edge_spill
                 .stream_to_writer(&self.writer, write_chunk, edge_bolt_profile.as_mut())
                 .await?;
-            edges_written = written;
+            edges_written = attempted;
+            edges_applied = applied;
             edge_flush_bolt_executions = bolt_execs;
             phase_edge_flush_secs = edge_flush_t0.elapsed().as_secs_f64();
+            if edges_written > 0 && edges_applied < edges_written {
+                let skipped = edges_written - edges_applied;
+                let ratio = edges_applied as f64 / edges_written as f64;
+                if ratio < 0.99 {
+                    tracing::warn!(
+                        attempted = edges_written,
+                        applied = edges_applied,
+                        skipped,
+                        ratio,
+                        "edge flush applied/attempted below 0.99 — missing endpoints?"
+                    );
+                }
+            }
             if let Some(detail) = edge_flush_detail {
                 let mut by_rel = edge_bolt_profile
                     .map(|p| {
@@ -1710,6 +2007,29 @@ impl Indexer {
                 elapsed_ms = field_elapsed.as_millis() as u64,
                 "index phase"
             );
+            // Cross-file INHERITS/IMPLEMENTS that still point at CallTarget placeholders
+            match self
+                .client
+                .resolve_inherit_implements(&repository_path, branch.as_deref())
+                .await
+            {
+                Ok(n) if n > 0 => {
+                    info!(
+                        target: "cortex_indexer::metrics",
+                        phase = "resolve_inherit_implements",
+                        resolved = n,
+                        "INHERITS/IMPLEMENTS CallTargets rewritten to unique types"
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        target: "cortex_indexer::metrics",
+                        error = %e,
+                        "resolve_inherit_implements failed"
+                    );
+                }
+            }
             rss_log("after_resolve");
         }
 
@@ -1835,7 +2155,9 @@ impl Indexer {
             call_targets_upserted,
             phase_edge_flush_secs,
             edges_flushed: edges_written,
+            edges_applied,
             edge_flush_bolt_executions,
+            prototypes_linked,
             phase_resolve_call_targets_secs,
             phase_resolve_type_references_secs,
             phase_resolve_field_accesses_secs,
@@ -2146,7 +2468,7 @@ fn append_file_and_directory_nodes(
     record: &crate::edge_spill::DeferredFileRecord,
 ) -> Result<()> {
     let file_path = PathBuf::from(&record.path);
-    let file_id = format!("file:{}", record.path);
+    let file_id = crate::include_resolve::graph_file_id(root, &file_path);
 
     nodes.push(CodeNode {
         id: file_id,
@@ -2225,7 +2547,7 @@ fn spill_file_edges(
     file: &mut IndexedFile,
 ) -> Result<()> {
     let file_path = PathBuf::from(&file.path);
-    let file_id = format!("file:{}", file.path);
+    let file_id = crate::include_resolve::graph_file_id(root, &file_path);
 
     let chain = directory_chain(root, &file_path);
     let mut parent = repo_id.to_string();
@@ -2269,7 +2591,23 @@ fn collect_file_nodes(
     file: &mut IndexedFile,
 ) -> Result<()> {
     let record = crate::edge_spill::DeferredFileRecord::from(&*file);
+    let shell_start = nodes.len();
     append_file_and_directory_nodes(root, branch, repository_path, seen_dirs, nodes, &record)?;
+
+    // Propagate parse errors onto the stable File shell (parser File nodes may be
+    // dropped by rewrite_file_endpoint_ids / dual File upserts).
+    let parse_err = file.parse_has_error
+        || file.nodes.iter().any(|n| {
+            n.properties.get("parse_has_error").map(String::as_str) == Some("true")
+        });
+    if parse_err {
+        for n in nodes.iter_mut().skip(shell_start) {
+            if n.kind == EntityKind::File {
+                n.properties
+                    .insert("parse_has_error".into(), "true".into());
+            }
+        }
+    }
 
     let branch_props = build_branch_properties(branch, repository_path);
     for node in &mut file.nodes {
@@ -2805,6 +3143,7 @@ mod tests {
             content_hash: "abc123".to_string(),
             nodes: Vec::new(),
             edges: Vec::new(),
+            parse_has_error: false,
         }];
 
         write_cache_entries(
@@ -3161,6 +3500,7 @@ mod tests {
                 kind: EdgeKind::Calls,
                 properties: HashMap::new(),
             }],
+            parse_has_error: false,
         };
         spill_file_edges(
             root,

@@ -6,7 +6,9 @@ use crate::falkordb::FalkorDbClient;
 use crate::falkordb_params::GraphParam;
 use crate::schema;
 use anyhow::Context;
-use cortex_core::{CodeEdge, CodeNode, CortexConfig, CortexError, Repository, Result};
+use cortex_core::{
+    CodeEdge, CodeNode, CortexConfig, CortexError, EntityKind, Repository, Result,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -65,7 +67,26 @@ const FALKORDB_NODE_UNWIND_FULL: &str = "UNWIND $batch AS item
      n.visibility = item.visibility,
      n.properties = item.properties,
      n.branch = item.branch,
-     n.repository_path = item.repository_path";
+     n.repository_path = item.repository_path,
+     n.is_test = item.is_test,
+     n.parent_type = item.parent_type,
+     n.signature = item.signature,
+     n.is_async = item.is_async,
+     n.is_method = item.is_method,
+     n.is_prototype = item.is_prototype,
+     n.is_definition = item.is_definition,
+     n.annotations = item.annotations,
+     n.mod_file = item.mod_file,
+     n.canonical_id = item.canonical_id,
+     n.is_virtual = item.is_virtual,
+     n.is_pure_virtual = item.is_pure_virtual,
+     n.is_override = item.is_override,
+     n.is_final = item.is_final,
+     n.clang_usr = item.clang_usr,
+     n.parse_backend = item.parse_backend,
+     n.is_static = item.is_static,
+     n.linkage = item.linkage,
+     n.parse_has_error = item.parse_has_error";
 
 const FALKORDB_NODE_UNWIND_SLIM: &str = "UNWIND $batch AS item
  MERGE (n:CodeNode {id: item.id})
@@ -79,7 +100,26 @@ const FALKORDB_NODE_UNWIND_SLIM: &str = "UNWIND $batch AS item
      n.qualified_name = item.qualified_name,
      n.visibility = item.visibility,
      n.branch = item.branch,
-     n.repository_path = item.repository_path";
+     n.repository_path = item.repository_path,
+     n.is_test = item.is_test,
+     n.parent_type = item.parent_type,
+     n.signature = item.signature,
+     n.is_async = item.is_async,
+     n.is_method = item.is_method,
+     n.is_prototype = item.is_prototype,
+     n.is_definition = item.is_definition,
+     n.annotations = item.annotations,
+     n.mod_file = item.mod_file,
+     n.canonical_id = item.canonical_id,
+     n.is_virtual = item.is_virtual,
+     n.is_pure_virtual = item.is_pure_virtual,
+     n.is_override = item.is_override,
+     n.is_final = item.is_final,
+     n.clang_usr = item.clang_usr,
+     n.parse_backend = item.parse_backend,
+     n.is_static = item.is_static,
+     n.linkage = item.linkage,
+     n.parse_has_error = item.parse_has_error";
 
 async fn falkordb_execute_node_unwind_batch(
     client: &FalkorDbClient,
@@ -170,6 +210,8 @@ const FALKOR_EDGE_REL_TYPES: &[&str] = &[
     "TYPE_REFERENCE",
     "FIELD_ACCESS",
     "SIMILAR_TO",
+    "OVERRIDES",
+    "CONTROL_FLOW",
 ];
 
 /// Result of a bulk edge upsert: how many edges were submitted vs matched both endpoints.
@@ -198,7 +240,8 @@ fn falkordb_mixed_rel_edge_cypher() -> &'static str {
             s.push_str(&format!(
                 "FOREACH (_ IN CASE item.rel WHEN '{rt}' THEN [1] ELSE [] END |\n\
                    MERGE (from)-[r:{rt}]->(to) SET r.kind = item.kind, r.properties = item.properties, \
-r.callee_name = item.callee_name, r.symbol_name = item.symbol_name)\n"
+r.callee_name = item.callee_name, r.symbol_name = item.symbol_name, \
+r.callee_qualifier = item.callee_qualifier)\n"
             ));
         }
         s.push_str("RETURN count(*) AS applied");
@@ -583,12 +626,25 @@ impl GraphClient {
         Ok(())
     }
 
-    /// Upsert a call target node.
-    pub async fn upsert_call_target(&self, id: &str, name: &str) -> Result<()> {
+    /// Upsert a call target node (optionally scoped to a repository/branch).
+    pub async fn upsert_call_target(
+        &self,
+        id: &str,
+        name: &str,
+        repository_path: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<()> {
         let cypher = "MERGE (n:CallTarget {id: $id})
-             SET n:CodeNode, n.kind = 'CallTarget', n.name = $name"
+             SET n:CodeNode, n.kind = 'CallTarget', n.name = $name,
+                 n.repository_path = CASE WHEN $repo = '' THEN n.repository_path ELSE $repo END,
+                 n.branch = CASE WHEN $branch = '' THEN n.branch ELSE $branch END"
             .to_string();
-        let params = vec![("id", id.to_string()), ("name", name.to_string())];
+        let params = vec![
+            ("id", id.to_string()),
+            ("name", name.to_string()),
+            ("repo", repository_path.unwrap_or("").to_string()),
+            ("branch", branch.unwrap_or("").to_string()),
+        ];
         self.query_with_params(&cypher, params).await?;
         Ok(())
     }
@@ -687,6 +743,7 @@ impl GraphClient {
             .get("visibility")
             .cloned()
             .unwrap_or_default();
+        let qprop = |k: &str| node.properties.get(k).cloned().unwrap_or_default();
 
         let cypher = format!(
             "MERGE (n:CodeNode {{id: $id}})
@@ -699,7 +756,17 @@ impl GraphClient {
                  n.visibility = $visibility,
                  n.properties = $properties,
                  n.branch = $branch,
-                 n.repository_path = $repository_path"
+                 n.repository_path = $repository_path,
+                 n.is_test = $is_test,
+                 n.parent_type = $parent_type,
+                 n.signature = $signature,
+                 n.is_async = $is_async,
+                 n.is_method = $is_method,
+                 n.is_prototype = $is_prototype,
+                 n.is_definition = $is_definition,
+                 n.annotations = $annotations,
+                 n.mod_file = $mod_file,
+                 n.canonical_id = $canonical_id"
         );
 
         let params = vec![
@@ -728,6 +795,19 @@ impl GraphClient {
             ("visibility", visibility),
             ("branch", branch),
             ("repository_path", repository_path),
+            ("is_test", qprop("is_test")),
+            ("parent_type", qprop("parent_type")),
+            (
+                "signature",
+                qprop("signature").chars().take(512).collect::<String>(),
+            ),
+            ("is_async", qprop("is_async")),
+            ("is_method", qprop("is_method")),
+            ("is_prototype", qprop("is_prototype")),
+            ("is_definition", qprop("is_definition")),
+            ("annotations", qprop("annotations")),
+            ("mod_file", qprop("mod_file")),
+            ("canonical_id", qprop("canonical_id")),
         ];
 
         self.query_with_params(&cypher, params).await?;
@@ -741,7 +821,8 @@ impl GraphClient {
             "MATCH (from:CodeNode {{id: $from}}), (to:CodeNode {{id: $to}})
              MERGE (from)-[r:{rel_type}]->(to)
              SET r.kind = $kind, r.properties = $properties,
-                 r.callee_name = $callee_name, r.symbol_name = $symbol_name"
+                 r.callee_name = $callee_name, r.symbol_name = $symbol_name,
+                 r.callee_qualifier = $callee_qualifier"
         );
 
         let params = vec![
@@ -763,6 +844,13 @@ impl GraphClient {
                 "symbol_name",
                 edge.properties
                     .get("symbol_name")
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            (
+                "callee_qualifier",
+                edge.properties
+                    .get("callee_qualifier")
                     .cloned()
                     .unwrap_or_default(),
             ),
@@ -803,12 +891,123 @@ impl GraphClient {
     }
 
     /// Bulk-upsert call-target placeholders before edge resolution.
-    pub async fn bulk_upsert_call_targets(&self, targets: &[(String, String)]) -> Result<()> {
+    ///
+    /// When `repository_path` / `branch` are set, stamps them on each CallTarget so
+    /// multi-repo graphs can filter residual targets without global name collisions.
+    pub async fn bulk_upsert_call_targets(
+        &self,
+        targets: &[(String, String)],
+        repository_path: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<()> {
         if targets.is_empty() {
             return Ok(());
         }
         let client = falkordb_primary(self.driver.as_ref()).expect("falkordb driver");
-        bulk_upsert_call_targets_unwind(client, targets).await
+        bulk_upsert_call_targets_unwind(
+            client,
+            targets,
+            repository_path.unwrap_or(""),
+            branch.unwrap_or(""),
+        )
+        .await
+    }
+
+    /// Load Class/Struct nodes by name for incremental MemberOf hydrate.
+    ///
+    /// Returns lightweight [`CodeNode`] stubs (id, kind, name, path) suitable for
+    /// `member_of_resolve::resolve_cross_file_member_of`. Empty `names` → empty vec.
+    pub async fn load_class_struct_by_names(
+        &self,
+        repository_path: &str,
+        branch: Option<&str>,
+        names: &[String],
+    ) -> Result<Vec<CodeNode>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let branch_filter = if branch.is_some() {
+            " AND n.branch = $branch"
+        } else {
+            ""
+        };
+        // Cap batch size to keep UNWIND small
+        let mut out = Vec::new();
+        for chunk in names.chunks(200) {
+            let name_list: Vec<GraphParam> = chunk
+                .iter()
+                .map(|n| GraphParam::String(n.clone()))
+                .collect();
+            let cypher = format!(
+                "UNWIND $names AS want
+                 MATCH (n)
+                 WHERE n.repository_path = $repo
+                   AND (n:Class OR n:Struct OR n:Trait OR n:Enum OR n:TypeAlias)
+                   AND n.name = want{branch_filter}
+                 RETURN n.id AS id, n.name AS name, n.path AS path,
+                        CASE
+                          WHEN n:Class THEN 'Class'
+                          WHEN n:Trait THEN 'Trait'
+                          WHEN n:Enum THEN 'Enum'
+                          WHEN n:TypeAlias THEN 'TypeAlias'
+                          ELSE 'Struct'
+                        END AS kind"
+            );
+            let mut params = HashMap::new();
+            params.insert(
+                "repo".to_string(),
+                GraphParam::String(repository_path.to_string()),
+            );
+            params.insert("names".to_string(), GraphParam::List(name_list));
+            if let Some(br) = branch {
+                params.insert("branch".to_string(), GraphParam::String(br.to_string()));
+            }
+            let rows = match self.query_with_param_map(&cypher, params).await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(error = %e, "load_class_struct_by_names failed");
+                    break;
+                }
+            };
+            for row in rows {
+                let id = row
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let name = row
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let path = row
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let kind = match row.get("kind").and_then(|v| v.as_str()).unwrap_or("Class") {
+                    "Struct" => EntityKind::Struct,
+                    "Trait" => EntityKind::Trait,
+                    "Enum" => EntityKind::Enum,
+                    "TypeAlias" => EntityKind::TypeAlias,
+                    _ => EntityKind::Class,
+                };
+                if id.is_empty() || name.is_empty() {
+                    continue;
+                }
+                out.push(CodeNode {
+                    id,
+                    kind,
+                    name,
+                    path,
+                    line_number: None,
+                    lang: None,
+                    source: None,
+                    docstring: None,
+                    properties: HashMap::new(),
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// Resolve call targets to concrete functions with same-file / unique-name disambiguation.
@@ -879,12 +1078,13 @@ impl GraphClient {
         Ok(())
     }
 
-    /// Resolve CallTargets only when the callee Function is unique after filters.
+    /// Resolve CallTargets only when the callee is unique after filters.
     ///
     /// Strategy (FalkorDB-friendly — no per-name cartesian join over all CALLS edges):
-    /// 1. Page-load Function|Method (id, name, path) into in-memory maps.
-    /// 2. Page-load CALLS→CallTarget edges; resolve same-file then unique-name locally.
-    /// 3. Rewrite winners with UNWIND id-keyed MERGE batches (index lookups only).
+    /// 1. Page-load Function|Method (id, name, path, parent_type, is_prototype).
+    /// 2. Prefer definitions over prototypes when collapsing name maps.
+    /// 3. Page CALLS→CallTarget; resolve same-file → parent_type → unique name.
+    /// 4. Rewrite winners with UNWIND id-keyed MERGE batches.
     async fn resolve_call_targets_disambiguated(
         &self,
         repository_path: &str,
@@ -905,15 +1105,32 @@ impl GraphClient {
         };
 
         // --- load callees ---
+        struct CalleeInfo {
+            id: String,
+            is_prototype: bool,
+            is_impl_file: bool,
+        }
+        let mut callees: Vec<CalleeInfo> = Vec::new();
         let mut by_path_name: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
+        let mut by_parent_name: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut ids_by_name_path: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        // Resolve ids with C internal linkage (`is_static`) — restricted neighborhood.
+        let mut static_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut skip = 0usize;
         loop {
+            // Function/Method/Macro: macros (#define / macro_rules!) are first-class
+            // call targets when the name is unique (or same-file / neighborhood).
             let cypher = format!(
                 "MATCH (n:CodeNode)
                  WHERE n.repository_path = $repo
-                   AND (n:Function OR n:Method){branch_filter}
-                 RETURN n.id AS id, n.name AS name, n.path AS path
+                   AND (n:Function OR n:Method OR n:Macro){branch_filter}
+                 RETURN n.id AS id, n.name AS name, n.path AS path,
+                        coalesce(n.parent_type, '') AS parent_type,
+                        coalesce(n.is_prototype, '') AS is_prototype,
+                        coalesce(n.is_definition, '') AS is_definition,
+                        coalesce(n.is_static, '') AS is_static,
+                        coalesce(n.canonical_id, n.id) AS resolve_id
                  SKIP {skip} LIMIT {PAGE}"
             );
             let mut params = HashMap::new();
@@ -933,10 +1150,17 @@ impl GraphClient {
             };
             let n = rows.len();
             for row in rows {
-                let id = row
+                let physical_id = row
                     .get("id")
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
+                    .to_string();
+                // Prefer definition id when prototype has canonical_id (resolve lands on def).
+                let resolve_id = row
+                    .get("resolve_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(physical_id.as_str())
                     .to_string();
                 let name = row
                     .get("name")
@@ -948,14 +1172,80 @@ impl GraphClient {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
-                if id.is_empty() || name.is_empty() {
+                let parent_type = row
+                    .get("parent_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let is_proto = row
+                    .get("is_prototype")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    == "true";
+                let is_def = row
+                    .get("is_definition")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    == "true";
+                let is_static = row
+                    .get("is_static")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    == "true";
+                if resolve_id.is_empty() || name.is_empty() {
                     continue;
                 }
-                by_path_name
-                    .entry((path, name.clone()))
-                    .or_default()
-                    .push(id.clone());
-                by_name.entry(name).or_default().push(id);
+                let path_l = path.to_ascii_lowercase();
+                let is_impl_file = path_l.ends_with(".c")
+                    || path_l.ends_with(".cc")
+                    || path_l.ends_with(".cpp")
+                    || path_l.ends_with(".cxx")
+                    || path_l.ends_with(".rs");
+                // Only treat as prototype for preference when the resolve target is still the
+                // prototype node (no canonical_id collapse to a definition).
+                let effective_proto = is_proto && resolve_id == physical_id && !is_def;
+                // Static / internal linkage: never repo-unique global name resolve.
+                // Same-file always; neighborhood only for included *headers*
+                // (`static inline` in .h) — never same-dir sibling .c TUs.
+                let skip_for_global = effective_proto || is_static;
+                if is_static {
+                    static_ids.insert(resolve_id.clone());
+                }
+                if !skip_for_global {
+                    by_path_name
+                        .entry((path.clone(), name.clone()))
+                        .or_default()
+                        .push(resolve_id.clone());
+                    by_name.entry(name.clone()).or_default().push(resolve_id.clone());
+                    ids_by_name_path
+                        .entry(name.clone())
+                        .or_default()
+                        .push((resolve_id.clone(), path.clone()));
+                    if !parent_type.is_empty() {
+                        by_parent_name
+                            .entry((parent_type.clone(), name.clone()))
+                            .or_default()
+                            .push(resolve_id.clone());
+                    }
+                } else {
+                    // Prototypes: same-file path+name only.
+                    // Statics: same-file + ids_by_name_path for include-header ladder only.
+                    by_path_name
+                        .entry((path.clone(), name.clone()))
+                        .or_default()
+                        .push(resolve_id.clone());
+                    if is_static && !effective_proto {
+                        ids_by_name_path
+                            .entry(name.clone())
+                            .or_default()
+                            .push((resolve_id.clone(), path.clone()));
+                    }
+                }
+                callees.push(CalleeInfo {
+                    id: resolve_id,
+                    is_prototype: effective_proto,
+                    is_impl_file,
+                });
             }
             if n < PAGE {
                 break;
@@ -963,13 +1253,59 @@ impl GraphClient {
             skip += n;
         }
 
+        // id -> CalleeInfo for preference picks. Prefer non-prototype when the same
+        // resolve_id appears from both a prototype row and a definition row.
+        let mut info_by_id: HashMap<String, &CalleeInfo> = HashMap::new();
+        for c in &callees {
+            match info_by_id.get(&c.id) {
+                Some(existing) if !existing.is_prototype => {}
+                _ => {
+                    info_by_id.insert(c.id.clone(), c);
+                }
+            }
+        }
+
+        let pick_preferred = |ids: &[String]| -> Option<String> {
+            let mut uniq = ids.to_vec();
+            uniq.sort();
+            uniq.dedup();
+            if uniq.len() == 1 {
+                return uniq.pop();
+            }
+            // Prefer non-prototype, then impl-file definition
+            let non_proto: Vec<_> = uniq
+                .iter()
+                .filter(|id| {
+                    info_by_id
+                        .get(*id)
+                        .map(|c| !c.is_prototype)
+                        .unwrap_or(true)
+                })
+                .cloned()
+                .collect();
+            if non_proto.len() == 1 {
+                return Some(non_proto[0].clone());
+            }
+            let impls: Vec<_> = non_proto
+                .iter()
+                .filter(|id| {
+                    info_by_id
+                        .get(*id)
+                        .map(|c| c.is_impl_file)
+                        .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            if impls.len() == 1 {
+                return Some(impls[0].clone());
+            }
+            None
+        };
+
         let multi_names: std::collections::HashSet<String> = by_name
             .iter()
             .filter_map(|(k, ids)| {
-                let mut uniq = ids.clone();
-                uniq.sort();
-                uniq.dedup();
-                if uniq.len() > 1 {
+                if pick_preferred(ids).is_none() {
                     Some(k.clone())
                 } else {
                     None
@@ -978,28 +1314,179 @@ impl GraphClient {
             .collect();
         let unique_path_name: HashMap<(String, String), String> = by_path_name
             .into_iter()
-            .filter_map(|(k, mut ids)| {
-                ids.sort();
-                ids.dedup();
-                if ids.len() == 1 {
-                    Some((k, ids.pop().unwrap()))
-                } else {
-                    None
-                }
-            })
+            .filter_map(|(k, ids)| pick_preferred(&ids).map(|id| (k, id)))
             .collect();
         let unique_name: HashMap<String, String> = by_name
             .into_iter()
-            .filter_map(|(k, mut ids)| {
-                ids.sort();
-                ids.dedup();
-                if ids.len() == 1 {
-                    Some((k, ids.pop().unwrap()))
-                } else {
-                    None
-                }
-            })
+            .filter_map(|(k, ids)| pick_preferred(&ids).map(|id| (k, id)))
             .collect();
+        let unique_parent_name: HashMap<(String, String), String> = by_parent_name
+            .into_iter()
+            .filter_map(|(k, ids)| pick_preferred(&ids).map(|id| (k, id)))
+            .collect();
+
+        // Include neighborhood: File IMPORTS → resolved file path (for locality resolve)
+        let mut includes_of: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        skip = 0;
+        loop {
+            let cypher = format!(
+                "MATCH (f:File)-[:IMPORTS]->(t)
+                 WHERE f.repository_path = $repo{branch_filter_f}
+                 RETURN f.path AS from_path,
+                        coalesce(t.path, replace(t.id, 'file:', '')) AS to_path
+                 SKIP {skip} LIMIT {PAGE}",
+                branch_filter_f = if branch.is_some() {
+                    " AND f.branch = $branch"
+                } else {
+                    ""
+                },
+                skip = skip,
+                PAGE = PAGE,
+            );
+            let mut params = HashMap::new();
+            params.insert(
+                "repo".to_string(),
+                GraphParam::String(repository_path.to_string()),
+            );
+            if let Some(br) = branch {
+                params.insert("branch".to_string(), GraphParam::String(br.to_string()));
+            }
+            let rows = match self.query_with_param_map(&cypher, params).await {
+                Ok(r) => r,
+                Err(_) => break, // IMPORTS optional; skip neighborhood if query fails
+            };
+            let n = rows.len();
+            for row in rows {
+                let from_p = row
+                    .get("from_path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let to_p = row
+                    .get("to_path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if from_p.is_empty() || to_p.is_empty() {
+                    continue;
+                }
+                includes_of
+                    .entry(from_p)
+                    .or_default()
+                    .insert(to_p);
+            }
+            if n < PAGE {
+                break;
+            }
+            skip += n;
+        }
+
+        // Reverse includes: header → sources that include it (expand neighborhood to impl TUs)
+        let mut reverse_includes: HashMap<String, std::collections::HashSet<String>> =
+            HashMap::new();
+        for (from, tos) in &includes_of {
+            for to in tos {
+                reverse_includes
+                    .entry(to.clone())
+                    .or_default()
+                    .insert(from.clone());
+            }
+        }
+
+        // Transitive include closure (bounded) so a.c → a.h → b.h reaches TUs of b.h
+        const INCLUDE_DEPTH: usize = 4;
+        let path_match = |a: &str, b: &str| -> bool {
+            a == b || a.ends_with(b) || b.ends_with(a)
+        };
+        let expand_closure =
+            |start: &str| -> std::collections::HashSet<String> {
+                let mut seen = std::collections::HashSet::new();
+                let mut frontier = vec![start.to_string()];
+                for _ in 0..INCLUDE_DEPTH {
+                    if frontier.is_empty() {
+                        break;
+                    }
+                    let mut next = Vec::new();
+                    for f in frontier.drain(..) {
+                        if !seen.insert(f.clone()) {
+                            continue;
+                        }
+                        if let Some(tos) = includes_of.get(&f) {
+                            for t in tos {
+                                if !seen.contains(t) {
+                                    next.push(t.clone());
+                                }
+                            }
+                        }
+                        // Also match by ends_with key variants
+                        for (from, tos) in &includes_of {
+                            if path_match(from, &f) {
+                                for t in tos {
+                                    if !seen.contains(t) {
+                                        next.push(t.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    frontier = next;
+                }
+                seen
+            };
+
+        let path_is_c_header = |p: &str| -> bool {
+            let l = p.to_ascii_lowercase();
+            l.ends_with(".h")
+                || l.ends_with(".hpp")
+                || l.ends_with(".hh")
+                || l.ends_with(".hxx")
+                || l.ends_with(".inl")
+        };
+        // External-linkage neighborhood: same path + transitive includes + reverse
+        // (impl TUs). Same-directory bare names are intentionally excluded.
+        let path_in_neighborhood =
+            |caller_path: &str, callee_path: &str| -> bool {
+                if caller_path == callee_path || path_match(caller_path, callee_path) {
+                    return true;
+                }
+                let closure = expand_closure(caller_path);
+                // Headers / files in transitive include set of caller
+                if closure.iter().any(|p| path_match(p, callee_path)) {
+                    return true;
+                }
+                // TUs that include any header in that closure (impl files)
+                for h in &closure {
+                    if let Some(impls) = reverse_includes.get(h) {
+                        if impls.iter().any(|p| path_match(p, callee_path)) {
+                            return true;
+                        }
+                    }
+                    // reverse_includes keys may not match path strings exactly
+                    for (hk, impls) in &reverse_includes {
+                        if path_match(hk, h) && impls.iter().any(|p| path_match(p, callee_path)) {
+                            return true;
+                        }
+                    }
+                }
+                // Same-directory heuristic is intentionally NOT used for free
+                // functions: sibling `.c` files often share bare names (`init`,
+                // `setup`) without any include relationship — inventing CALLS
+                // there destroys graph truth. Include / reverse-include only.
+                false
+            };
+        // Internal linkage: same path, or static/inline body on an *included header* only.
+        // Never same-dir sibling .c or reverse-include peer TUs.
+        let path_in_static_neighborhood =
+            |caller_path: &str, callee_path: &str| -> bool {
+                if caller_path == callee_path || path_match(caller_path, callee_path) {
+                    return true;
+                }
+                if !path_is_c_header(callee_path) {
+                    return false;
+                }
+                let closure = expand_closure(caller_path);
+                closure.iter().any(|p| path_match(p, callee_path))
+            };
 
         // --- page CALLS→CallTarget and decide rewrites ---
         #[derive(Clone)]
@@ -1019,7 +1506,8 @@ impl GraphClient {
                 "MATCH (caller:CodeNode)-[old:CALLS]->(ct:CallTarget)
                  WHERE caller.repository_path = $repo{caller_branch}
                  RETURN caller.id AS caller_id, caller.path AS caller_path,
-                        ct.id AS ct_id, coalesce(old.callee_name, ct.name) AS callee_name
+                        ct.id AS ct_id, coalesce(old.callee_name, ct.name) AS callee_name,
+                        coalesce(old.callee_qualifier, '') AS callee_qualifier
                  SKIP {skip} LIMIT {PAGE}"
             );
             let mut params = HashMap::new();
@@ -1059,15 +1547,54 @@ impl GraphClient {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
+                let callee_qualifier = row
+                    .get("callee_qualifier")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
                 if caller.is_empty() || ct.is_empty() || callee_name.is_empty() {
                     unresolved += 1;
                     continue;
                 }
-                // Prefer same-file unique match, else repo-unique name.
-                let resolved_id = unique_path_name
-                    .get(&(caller_path, callee_name.clone()))
+                // Ladder: same-file → parent_type/qualifier → include/dir neighborhood → repo-unique.
+                let mut resolved_id = unique_path_name
+                    .get(&(caller_path.clone(), callee_name.clone()))
                     .cloned()
-                    .or_else(|| unique_name.get(&callee_name).cloned());
+                    .or_else(|| {
+                        if !callee_qualifier.is_empty() {
+                            unique_parent_name
+                                .get(&(callee_qualifier.clone(), callee_name.clone()))
+                                .cloned()
+                        } else {
+                            None
+                        }
+                    });
+                if resolved_id.is_none() {
+                    if let Some(cands) = ids_by_name_path.get(&callee_name) {
+                        let local: Vec<String> = cands
+                            .iter()
+                            .filter(|(id, p)| {
+                                if static_ids.contains(id) {
+                                    path_in_static_neighborhood(&caller_path, p)
+                                } else {
+                                    path_in_neighborhood(&caller_path, p)
+                                }
+                            })
+                            .map(|(id, _)| id.clone())
+                            .collect();
+                        if let Some(id) = pick_preferred(&local) {
+                            resolved_id = Some(id);
+                        }
+                    }
+                }
+                // Never use global unique-name for static-only collisions.
+                if resolved_id.is_none() {
+                    if let Some(id) = unique_name.get(&callee_name) {
+                        if !static_ids.contains(id) {
+                            resolved_id = Some(id.clone());
+                        }
+                    }
+                }
                 match resolved_id {
                     Some(callee) => rewrites.push(Rewrite {
                         caller,
@@ -1110,7 +1637,8 @@ impl GraphClient {
                  MERGE (caller)-[r:CALLS]->(callee)
                  SET r.kind = 'Calls',
                      r.properties = old.properties,
-                     r.callee_name = coalesce(old.callee_name, item.callee_name)
+                     r.callee_name = coalesce(old.callee_name, item.callee_name),
+                     r.callee_qualifier = coalesce(old.callee_qualifier, '')
                  DELETE old
                  RETURN count(*) AS resolved";
             match self.query_with_param_map(cypher, params).await {
@@ -1188,26 +1716,39 @@ impl GraphClient {
         client.raw_query_with_params(cypher, Some(params)).await
     }
 
-    /// Resolve TYPE_REFERENCE placeholders to concrete type/code nodes.
+    /// Resolve TYPE_REFERENCE placeholders to concrete type nodes.
+    ///
+    /// Uniqueness gate (never fan-out): same-file unique name, else repo-unique name only.
     pub async fn resolve_type_references(
         &self,
         repository_path: &str,
         branch: Option<&str>,
     ) -> Result<usize> {
         let branch_filter = if branch.is_some() {
-            " AND source.branch = $branch AND target.branch = $branch"
+            " AND target.branch = $branch AND source.branch = $branch"
         } else {
             ""
         };
 
+        // Prefer same-file unique type; otherwise only resolve when exactly one target name exists.
         let cypher = format!(
             "MATCH (source:CodeNode)-[old:TYPE_REFERENCE]->(ct:CallTarget)
              WHERE source.repository_path = $repo
-             WITH source, old, ct, coalesce(old.symbol_name, ct.name) AS symbol_name
+             WITH source, old, coalesce(old.symbol_name, ct.name) AS symbol_name
              MATCH (target:CodeNode {{name: symbol_name}})
              WHERE target.repository_path = $repo
                AND target.kind IN ['Class', 'Struct', 'Trait', 'Interface', 'Enum', 'TypeAlias']
                {branch_filter}
+             WITH source, old, symbol_name, collect(target) AS targets
+             WITH source, old, symbol_name, targets,
+                  [t IN targets WHERE t.path = source.path] AS same_file
+             WITH source, old, symbol_name,
+                  CASE
+                    WHEN size(same_file) = 1 THEN same_file[0]
+                    WHEN size(targets) = 1 THEN targets[0]
+                    ELSE null
+                  END AS target
+             WHERE target IS NOT NULL
              MERGE (source)-[r:TYPE_REFERENCE]->(target)
              SET r.kind = 'TypeReference', r.properties = old.properties, r.symbol_name = symbol_name
              DELETE old
@@ -1229,14 +1770,15 @@ impl GraphClient {
         Ok(resolved)
     }
 
-    /// Resolve FIELD_ACCESS placeholders to concrete property/field-like nodes.
+    /// Resolve FIELD_ACCESS placeholders to concrete field-like nodes.
+    /// Same uniqueness gate as type references (same-file unique, else repo-unique).
     pub async fn resolve_field_accesses(
         &self,
         repository_path: &str,
         branch: Option<&str>,
     ) -> Result<usize> {
         let branch_filter = if branch.is_some() {
-            " AND source.branch = $branch AND target.branch = $branch"
+            " AND target.branch = $branch AND source.branch = $branch"
         } else {
             ""
         };
@@ -1244,11 +1786,21 @@ impl GraphClient {
         let cypher = format!(
             "MATCH (source:CodeNode)-[old:FIELD_ACCESS]->(ct:CallTarget)
              WHERE source.repository_path = $repo
-             WITH source, old, ct, coalesce(old.symbol_name, ct.name) AS symbol_name
+             WITH source, old, coalesce(old.symbol_name, ct.name) AS symbol_name
              MATCH (target:CodeNode {{name: symbol_name}})
              WHERE target.repository_path = $repo
                AND target.kind IN ['Field', 'Property', 'Variable', 'Constant', 'Parameter', 'EnumVariant']
                {branch_filter}
+             WITH source, old, symbol_name, collect(target) AS targets
+             WITH source, old, symbol_name, targets,
+                  [t IN targets WHERE t.path = source.path] AS same_file
+             WITH source, old, symbol_name,
+                  CASE
+                    WHEN size(same_file) = 1 THEN same_file[0]
+                    WHEN size(targets) = 1 THEN targets[0]
+                    ELSE null
+                  END AS target
+             WHERE target IS NOT NULL
              MERGE (source)-[r:FIELD_ACCESS]->(target)
              SET r.kind = 'FieldAccess', r.properties = old.properties, r.symbol_name = symbol_name
              DELETE old
@@ -1269,11 +1821,157 @@ impl GraphClient {
         }
         Ok(resolved)
     }
+
+    /// Resolve INHERITS / IMPLEMENTS edges that still point at CallTarget placeholders
+    /// when the parent type name is unique (or same-file unique) in the repo.
+    ///
+    /// For **IMPLEMENTS**, supports dual-end rewrite (Rust remote `impl Trait for Type`
+    /// often has CallTarget on both ends) using `implemented_type` / `implements_trait` props.
+    pub async fn resolve_inherit_implements(
+        &self,
+        repository_path: &str,
+        branch: Option<&str>,
+    ) -> Result<usize> {
+        let branch_filter = if branch.is_some() {
+            " AND target.branch = $branch AND child.branch = $branch"
+        } else {
+            ""
+        };
+        let mut total = 0usize;
+
+        // INHERITS: rewrite TO CallTarget only (child usually real Class/Struct)
+        {
+            let cypher = format!(
+                "MATCH (child:CodeNode)-[old:INHERITS]->(ct:CallTarget)
+                 WHERE child.repository_path = $repo
+                 WITH child, old, coalesce(old.symbol_name, ct.name) AS symbol_name
+                 MATCH (target:CodeNode {{name: symbol_name}})
+                 WHERE target.repository_path = $repo
+                   AND target.kind IN ['Class', 'Struct', 'Trait', 'Interface', 'Enum', 'TypeAlias']
+                   {branch_filter}
+                 WITH child, old, collect(target) AS targets
+                 WITH child, old, targets,
+                      [t IN targets WHERE t.path = child.path] AS same_file
+                 WITH child, old,
+                      CASE
+                        WHEN size(same_file) = 1 THEN same_file[0]
+                        WHEN size(targets) = 1 THEN targets[0]
+                        ELSE null
+                      END AS target
+                 WHERE target IS NOT NULL
+                 MERGE (child)-[r:INHERITS]->(target)
+                 SET r.kind = old.kind, r.properties = old.properties
+                 DELETE old
+                 RETURN count(r) AS resolved"
+            );
+            total += self
+                .run_count_query(&cypher, repository_path, branch, "resolve_inherits")
+                .await;
+        }
+
+        // IMPLEMENTS: dual-end — either endpoint may be CallTarget (Rust multi-file trait impls).
+        // Props: implemented_type (from), implements_trait (to).
+        {
+            let br_from = if branch.is_some() {
+                " AND from_n.branch = $branch"
+            } else {
+                ""
+            };
+            let br_to = if branch.is_some() {
+                " AND to_n.branch = $branch"
+            } else {
+                ""
+            };
+            // Pass 1: rewrite TO when target is CallTarget (from may be real or CallTarget)
+            let cypher_to = format!(
+                "MATCH (src)-[old:IMPLEMENTS]->(ct:CallTarget)
+                 WHERE coalesce(src.repository_path, '') = $repo OR src:CallTarget
+                 WITH src, old, ct,
+                      coalesce(old.implements_trait, old.symbol_name, ct.name) AS trait_name
+                 MATCH (to_n:CodeNode {{name: trait_name}})
+                 WHERE to_n.repository_path = $repo
+                   AND to_n.kind IN ['Trait', 'Interface']
+                   {br_to}
+                 WITH src, old, collect(to_n) AS targets
+                 WITH src, old,
+                      CASE WHEN size(targets) = 1 THEN targets[0] ELSE null END AS target
+                 WHERE target IS NOT NULL
+                 MERGE (src)-[r:IMPLEMENTS]->(target)
+                 SET r.kind = 'Implements',
+                     r.properties = old.properties,
+                     r.implements_trait = coalesce(old.implements_trait, target.name),
+                     r.implemented_type = coalesce(old.implemented_type, src.name)
+                 DELETE old
+                 RETURN count(r) AS resolved"
+            );
+            total += self
+                .run_count_query(&cypher_to, repository_path, branch, "resolve_implements_to")
+                .await;
+
+            // Pass 2: rewrite FROM when source is CallTarget (to should be real Trait now)
+            let cypher_from = format!(
+                "MATCH (ct:CallTarget)-[old:IMPLEMENTS]->(dst)
+                 WHERE (dst:Trait OR dst:Interface OR dst:CodeNode)
+                   AND (coalesce(dst.repository_path, '') = $repo OR dst:CallTarget)
+                 WITH ct, old, dst,
+                      coalesce(old.implemented_type, ct.name) AS type_name
+                 MATCH (from_n:CodeNode {{name: type_name}})
+                 WHERE from_n.repository_path = $repo
+                   AND from_n.kind IN ['Class', 'Struct', 'Enum', 'TypeAlias']
+                   {br_from}
+                 WITH old, dst, collect(from_n) AS sources
+                 WITH old, dst,
+                      CASE WHEN size(sources) = 1 THEN sources[0] ELSE null END AS source
+                 WHERE source IS NOT NULL
+                 MERGE (source)-[r:IMPLEMENTS]->(dst)
+                 SET r.kind = 'Implements',
+                     r.properties = old.properties,
+                     r.implemented_type = coalesce(old.implemented_type, source.name),
+                     r.implements_trait = coalesce(old.implements_trait, dst.name)
+                 DELETE old
+                 RETURN count(r) AS resolved"
+            );
+            total += self
+                .run_count_query(&cypher_from, repository_path, branch, "resolve_implements_from")
+                .await;
+        }
+        Ok(total)
+    }
+
+    async fn run_count_query(
+        &self,
+        cypher: &str,
+        repository_path: &str,
+        branch: Option<&str>,
+        phase: &str,
+    ) -> usize {
+        let mut params = vec![("repo", repository_path.to_string())];
+        if let Some(br) = branch {
+            params.push(("branch", br.to_string()));
+        }
+        match self.query_with_params(cypher, params).await {
+            Ok(rows) => {
+                let mut total = 0usize;
+                for row in rows {
+                    if let Some(count) = row.get("resolved").and_then(|v| v.as_u64()) {
+                        total += count as usize;
+                    }
+                }
+                total
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, phase, "resolve_inherit_implements phase failed");
+                0
+            }
+        }
+    }
 }
 
 async fn bulk_upsert_call_targets_unwind(
     client: &FalkorDbClient,
     targets: &[(String, String)],
+    repository_path: &str,
+    branch: &str,
 ) -> Result<()> {
     let batch = targets
         .iter()
@@ -1281,6 +1979,11 @@ async fn bulk_upsert_call_targets_unwind(
             let mut item = HashMap::new();
             item.insert("id".to_string(), GraphParam::String(id.clone()));
             item.insert("name".to_string(), GraphParam::String(name.clone()));
+            item.insert(
+                "repository_path".to_string(),
+                GraphParam::String(repository_path.to_string()),
+            );
+            item.insert("branch".to_string(), GraphParam::String(branch.to_string()));
             GraphParam::Map(item)
         })
         .collect::<Vec<_>>();
@@ -1290,10 +1993,44 @@ async fn bulk_upsert_call_targets_unwind(
         .execute_with_raw_params(
             "UNWIND $batch AS item
              MERGE (n:CodeNode:CallTarget {id: item.id})
-             SET n.kind = 'CallTarget', n.name = item.name",
+             SET n.kind = 'CallTarget', n.name = item.name,
+                 n.repository_path = CASE WHEN item.repository_path = '' THEN n.repository_path ELSE item.repository_path END,
+                 n.branch = CASE WHEN item.branch = '' THEN n.branch ELSE item.branch END",
             params,
         )
         .await
+}
+
+/// Promote allowlisted quality props from `node.properties` into bulk UNWIND maps.
+fn insert_quality_props(item: &mut HashMap<String, GraphParam>, node: &CodeNode) {
+    const KEYS: &[&str] = &[
+        "is_test",
+        "parent_type",
+        "signature",
+        "is_async",
+        "is_method",
+        "is_prototype",
+        "is_definition",
+        "annotations",
+        "mod_file",
+        "canonical_id",
+        "is_virtual",
+        "is_pure_virtual",
+        "is_override",
+        "is_final",
+        "clang_usr",
+        "parse_backend",
+        "is_static",
+        "linkage",
+        "parse_has_error",
+    ];
+    for key in KEYS {
+        let mut val = node.properties.get(*key).cloned().unwrap_or_default();
+        if *key == "signature" && val.len() > 512 {
+            val = val.chars().take(512).collect();
+        }
+        item.insert((*key).to_string(), GraphParam::String(val));
+    }
 }
 
 fn build_node_batch_param(nodes: &[&CodeNode]) -> GraphParam {
@@ -1372,6 +2109,7 @@ fn build_node_batch_param(nodes: &[&CodeNode]) -> GraphParam {
                 "repository_path".to_string(),
                 GraphParam::String(repository_path),
             );
+            insert_quality_props(&mut item, node);
             GraphParam::Map(item)
         })
         .collect();
@@ -1441,6 +2179,7 @@ fn build_falkordb_node_batch_param_slim(nodes: &[&CodeNode]) -> GraphParam {
                 "repository_path".to_string(),
                 GraphParam::String(repository_path),
             );
+            insert_quality_props(&mut item, node);
             GraphParam::Map(item)
         })
         .collect();
@@ -1484,6 +2223,15 @@ fn build_edge_batch_param(edges: &[&CodeEdge]) -> GraphParam {
                         .unwrap_or_default(),
                 ),
             );
+            item.insert(
+                "callee_qualifier".to_string(),
+                GraphParam::String(
+                    edge.properties
+                        .get("callee_qualifier")
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+            );
             GraphParam::Map(item)
         })
         .collect();
@@ -1494,6 +2242,41 @@ fn build_edge_batch_param(edges: &[&CodeEdge]) -> GraphParam {
 mod falkordb_batch_tests {
     use super::*;
     use cortex_core::{CodeNode, EntityKind};
+
+    #[test]
+    fn slim_node_batch_includes_quality_props() {
+        let node = CodeNode {
+            id: "n1".to_string(),
+            kind: EntityKind::Function,
+            name: "it_works".to_string(),
+            path: Some("lib.rs".to_string()),
+            line_number: Some(1),
+            lang: None,
+            source: None,
+            docstring: None,
+            properties: HashMap::from([
+                ("is_test".to_string(), "true".to_string()),
+                ("parent_type".to_string(), "Widget".to_string()),
+                ("signature".to_string(), "fn it_works()".to_string()),
+            ]),
+        };
+        let batch = build_falkordb_node_batch_param_slim(&[&node]);
+        let GraphParam::List(items) = batch else {
+            panic!("expected list");
+        };
+        let GraphParam::Map(item) = &items[0] else {
+            panic!("expected map");
+        };
+        match item.get("is_test") {
+            Some(GraphParam::String(s)) => assert_eq!(s, "true"),
+            _ => panic!("is_test missing from slim batch"),
+        }
+        match item.get("parent_type") {
+            Some(GraphParam::String(s)) => assert_eq!(s, "Widget"),
+            _ => panic!("parent_type missing"),
+        }
+        assert!(FALKORDB_NODE_UNWIND_SLIM.contains("n.is_test = item.is_test"));
+    }
 
     #[test]
     fn slim_node_batch_smaller_than_full_with_large_source() {

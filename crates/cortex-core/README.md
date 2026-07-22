@@ -1,4 +1,4 @@
-# cortex-core (v1.1)
+# cortex-core (v1.2)
 
 Shared foundation crate for CodeCortex: graph/model types, config, path filters, ignore walking, git helpers, complexity/token utilities, and A2A/MCP config contracts.
 

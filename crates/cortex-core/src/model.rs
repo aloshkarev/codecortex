@@ -24,6 +24,8 @@ pub enum EntityKind {
     Module,
     Property,
     Field,
+    /// Control-flow basic block (clang CFG / AST-CFG).
+    BasicBlock,
 }
 
 impl EntityKind {
@@ -49,6 +51,7 @@ impl EntityKind {
             Self::Module => "Module",
             Self::Property => "Property",
             Self::Field => "Field",
+            Self::BasicBlock => "BasicBlock",
         }
     }
 }
@@ -80,6 +83,10 @@ pub enum EdgeKind {
     FieldAccess,
     /// Near-duplicate clone relationship (MinHash+LSH at index time).
     SimilarTo,
+    /// Virtual/override method → overridden base method (clang-perfect when available).
+    Overrides,
+    /// Control-flow successor between basic blocks or statements.
+    ControlFlow,
 }
 
 impl EdgeKind {
@@ -106,6 +113,8 @@ impl EdgeKind {
             Self::TypeReference => "TYPE_REFERENCE",
             Self::FieldAccess => "FIELD_ACCESS",
             Self::SimilarTo => "SIMILAR_TO",
+            Self::Overrides => "OVERRIDES",
+            Self::ControlFlow => "CONTROL_FLOW",
         }
     }
 }
@@ -175,6 +184,10 @@ pub struct IndexedFile {
     pub content_hash: String,
     pub nodes: Vec<CodeNode>,
     pub edges: Vec<CodeEdge>,
+    /// Tree-sitter (or clang) reported parse errors in this file.
+    /// Kept at file level so File-shell rewrites do not drop the flag.
+    #[serde(default)]
+    pub parse_has_error: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,6 +254,7 @@ mod tests {
         assert_eq!(EntityKind::Module.cypher_label(), "Module");
         assert_eq!(EntityKind::Property.cypher_label(), "Property");
         assert_eq!(EntityKind::Field.cypher_label(), "Field");
+        assert_eq!(EntityKind::BasicBlock.cypher_label(), "BasicBlock");
     }
 
     #[test]
@@ -265,6 +279,8 @@ mod tests {
         assert_eq!(EdgeKind::TypeReference.cypher_rel_type(), "TYPE_REFERENCE");
         assert_eq!(EdgeKind::FieldAccess.cypher_rel_type(), "FIELD_ACCESS");
         assert_eq!(EdgeKind::SimilarTo.cypher_rel_type(), "SIMILAR_TO");
+        assert_eq!(EdgeKind::Overrides.cypher_rel_type(), "OVERRIDES");
+        assert_eq!(EdgeKind::ControlFlow.cypher_rel_type(), "CONTROL_FLOW");
     }
 
     #[test]
@@ -375,6 +391,7 @@ mod tests {
             content_hash: "abc123".to_string(),
             nodes: vec![],
             edges: vec![],
+            parse_has_error: false,
         };
 
         let json = serde_json::to_string(&file).unwrap();

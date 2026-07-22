@@ -813,17 +813,32 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
         );
     }
 
-    // Plugin / pack presence (for full rules+skills+agents)
-    let plugin_dir = home_path.join("Projects/open/codecortex/plugin/codecortex"); // dev hint; also check share
-    let share_dir = home_path.join("Projects/open/codecortex/share/codecortex-agent-pack");
-    let has_pack =
-        plugin_dir.exists() || share_dir.exists() || PathBuf::from("plugin/codecortex").exists();
-    if has_pack {
+    // Plugin / pack presence (disk resolve, XDG cache, or compile-time embed)
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let emb = cortex_mcp::embedded_pack_status();
+    let resolved = cortex_mcp::resolve_agent_pack(&cwd, None);
+    if let Some(ref pack_path) = resolved {
+        let source = cortex_mcp::classify_pack_source(pack_path);
         println!(
-            "   {} Agent pack / plugin files present (agents, rules, skills)",
-            "✓".green()
+            "   {} Agent pack ready ({:?}): {}",
+            "✓".green(),
+            source,
+            pack_path.display()
         );
         readiness_flags.push("agent-pack".into());
+    } else if emb.embedded {
+        println!(
+            "   {} Agent pack embedded in binary ({} files, hash {}) — extract via `cortex workspace pack extract` or bootstrap",
+            "✓".green(),
+            emb.file_count,
+            emb.content_hash
+        );
+        readiness_flags.push("agent-pack-embedded".into());
+    } else {
+        println!(
+            "   {} Agent pack missing (no plugin/share/cache/embed). Rebuild with share/codecortex-agent-pack or set CORTEX_AGENT_PACK.",
+            "○".yellow()
+        );
     }
 
     // Overall editor/a2a readiness summary
