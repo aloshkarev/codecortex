@@ -4,9 +4,9 @@ use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::CODECORTEX_SERVER_NAME;
 use super::detect::{DetectedEditor, detect_editors_with_home};
 use super::hermes::hermes_config_path;
-use super::CODECORTEX_SERVER_NAME;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EditorInstallStatus {
@@ -84,7 +84,11 @@ fn status_cursor(repo: &Path, detected: &[DetectedEditor]) -> EditorInstallStatu
     }
 }
 
-fn status_hermes(repo: &Path, home: Option<&Path>, detected: &[DetectedEditor]) -> EditorInstallStatus {
+fn status_hermes(
+    repo: &Path,
+    home: Option<&Path>,
+    detected: &[DetectedEditor],
+) -> EditorInstallStatus {
     let d = find_detected(detected, "hermes");
     let path = hermes_config_path(home, None);
     let (mcp_configured, mcp_command) = read_yaml_mcp_command(&path);
@@ -136,7 +140,11 @@ fn status_grok(repo: &Path, detected: &[DetectedEditor]) -> EditorInstallStatus 
     }
 }
 
-fn status_codex(repo: &Path, home: Option<&Path>, detected: &[DetectedEditor]) -> EditorInstallStatus {
+fn status_codex(
+    repo: &Path,
+    home: Option<&Path>,
+    detected: &[DetectedEditor],
+) -> EditorInstallStatus {
     let d = find_detected(detected, "codex");
     let project = repo.join(".config/codex/mcp.json");
     let user = home.map(|h| h.join(".config/codex/mcp.json"));

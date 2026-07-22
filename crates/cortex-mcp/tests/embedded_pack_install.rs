@@ -41,8 +41,14 @@ fn materialize_and_install_without_plugin_checkout() {
         "expected installed paths, got none"
     );
     assert!(target.path().join(".cursor/skills").exists());
-    assert!(target.path().join(".cursor/agents").exists() || target.path().join(".ai-sync/agents").exists());
-    assert!(target.path().join(".grok/skills").exists() || target.path().join(".ai-sync/skills").exists());
+    assert!(
+        target.path().join(".cursor/agents").exists()
+            || target.path().join(".ai-sync/agents").exists()
+    );
+    assert!(
+        target.path().join(".grok/skills").exists()
+            || target.path().join(".ai-sync/skills").exists()
+    );
 
     // resolve_or_materialize from an empty path still works via cache
     let orphan = PathBuf::from("/tmp/codecortex-no-plugin-parent");
