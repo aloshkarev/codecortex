@@ -89,13 +89,13 @@ mod a2a_host;
 pub mod a2a_http;
 pub mod a2a_services;
 pub mod agent_pack;
-pub mod embedded_pack;
-pub mod editor_config;
 mod audit;
 mod cache;
 pub mod capsule;
 mod centrality;
 pub mod contracts;
+pub mod editor_config;
+pub mod embedded_pack;
 mod flags;
 pub mod handler;
 mod handler_guides;
@@ -132,17 +132,6 @@ pub use agent_pack::{
     install_agent_pack, materialize_agent_pack, pack_layout_valid, recommended_activation,
     resolve_agent_pack, resolve_or_materialize_agent_pack,
 };
-pub use embedded_pack::{
-    EmbeddedPackStatus, PackSource, default_cache_dir, embedded_pack_status, ensure_extracted_pack,
-    extract_embedded_pack, extract_pack_force, has_embedded_pack, pack_content_hash,
-    pack_crate_version,
-};
-pub use editor_config::{
-    configure_editors, detect_editors, workspace_editor_status, CursorMcpOptions,
-    DetectedEditor, EditorConfigureMode, EditorConfigureOptions, EditorConfigureResult,
-    HermesConfigOptions, HermesWriteResult, WorkspaceEditorStatus, write_hermes_mcp,
-    write_cursor_mcp,
-};
 pub use audit::{ToolAuditEvent, log_tool_audit};
 pub use cache::{CacheHierarchy, CacheStats, L1Cache, L2Cache, cache_revision_from_record};
 pub use capsule::{
@@ -153,6 +142,16 @@ pub use centrality::{CentralityGraph, CentralityScorer, CombinedCentrality, Edge
 pub use contracts::{
     CacheHit, EnvelopeBuilder, EnvelopeMeta, EnvelopeStatus, ErrorBody, FreshnessState,
     OmittedItem, ResponseScope, SourcePolicy, TokenBudget, TokenSavings,
+};
+pub use editor_config::{
+    CursorMcpOptions, DetectedEditor, EditorConfigureMode, EditorConfigureOptions,
+    EditorConfigureResult, HermesConfigOptions, HermesWriteResult, WorkspaceEditorStatus,
+    configure_editors, detect_editors, workspace_editor_status, write_cursor_mcp, write_hermes_mcp,
+};
+pub use embedded_pack::{
+    EmbeddedPackStatus, PackSource, default_cache_dir, embedded_pack_status, ensure_extracted_pack,
+    extract_embedded_pack, extract_pack_force, has_embedded_pack, pack_content_hash,
+    pack_crate_version,
 };
 pub use flags::FeatureFlags;
 pub use handler::{CortexHandler, McpServeOptions, McpTransport, start_with_options};

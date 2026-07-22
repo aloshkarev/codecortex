@@ -72,9 +72,7 @@ pub fn has_embedded_pack() -> bool {
 /// Deterministic content hash of all embedded paths + bytes (FNV-1a 64-bit hex).
 pub fn pack_content_hash() -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    let mut paths: Vec<String> = EmbeddedAgentPack::iter()
-        .map(|p| p.to_string())
-        .collect();
+    let mut paths: Vec<String> = EmbeddedAgentPack::iter().map(|p| p.to_string()).collect();
     paths.sort();
     for path in &paths {
         for b in path.as_bytes() {
@@ -163,7 +161,8 @@ pub fn extract_embedded_pack(dest: &Path, force: bool) -> Result<PathBuf, String
 
     if dest.exists() {
         // Remove previous extract so deleted pack files do not linger.
-        fs::remove_dir_all(dest).map_err(|e| format!("clear pack cache {}: {e}", dest.display()))?;
+        fs::remove_dir_all(dest)
+            .map_err(|e| format!("clear pack cache {}: {e}", dest.display()))?;
     }
     fs::create_dir_all(dest).map_err(|e| format!("create pack cache {}: {e}", dest.display()))?;
 
@@ -179,11 +178,9 @@ pub fn extract_embedded_pack(dest: &Path, force: bool) -> Result<PathBuf, String
         };
         let out = dest.join(rel);
         if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
-        fs::write(&out, file.data.as_ref())
-            .map_err(|e| format!("write {}: {e}", out.display()))?;
+        fs::write(&out, file.data.as_ref()).map_err(|e| format!("write {}: {e}", out.display()))?;
         #[cfg(unix)]
         if rel.ends_with(".sh") {
             use std::os::unix::fs::PermissionsExt;

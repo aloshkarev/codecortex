@@ -84,11 +84,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let mcp = tmp.path().join(".cursor/mcp.json");
         fs::create_dir_all(mcp.parent().unwrap()).unwrap();
-        fs::write(
-            &mcp,
-            r#"{"mcpServers":{"sibling":{"command":"x"}}}"#,
-        )
-        .unwrap();
+        fs::write(&mcp, r#"{"mcpServers":{"sibling":{"command":"x"}}}"#).unwrap();
         let r = merge_cursor_mcp(CursorMcpOptions {
             repo_path: tmp.path().to_path_buf(),
             command: Some("cortex".into()),

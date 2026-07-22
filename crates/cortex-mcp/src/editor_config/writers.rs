@@ -58,8 +58,7 @@ pub fn resolve_targets(
         .filter(|t| t != "all" && !t.is_empty())
         .collect();
 
-    let wants_all = targets.is_empty()
-        || targets.iter().any(|t| t.eq_ignore_ascii_case("all"));
+    let wants_all = targets.is_empty() || targets.iter().any(|t| t.eq_ignore_ascii_case("all"));
 
     let mut effective = if !explicit.is_empty() && !wants_all {
         explicit
@@ -186,7 +185,9 @@ pub fn configure_editors(opts: EditorConfigureOptions) -> EditorConfigureResult 
                 let path = opts.repo_path.join(".config/codex/mcp.json");
                 match merge_named_json_server(&path, &command, &args, opts.backup) {
                     Ok(r) => {
-                        result.actions.push(format!("codex: {}", summarize_merge(&r)));
+                        result
+                            .actions
+                            .push(format!("codex: {}", summarize_merge(&r)));
                         result.codex = Some(r);
                     }
                     Err(e) => result.warnings.push(format!("codex: {e}")),
@@ -196,7 +197,9 @@ pub fn configure_editors(opts: EditorConfigureOptions) -> EditorConfigureResult 
                 let path = opts.repo_path.join(".grok/mcp.json");
                 match merge_named_json_server(&path, &command, &args, opts.backup) {
                     Ok(r) => {
-                        result.actions.push(format!("grok: {}", summarize_merge(&r)));
+                        result
+                            .actions
+                            .push(format!("grok: {}", summarize_merge(&r)));
                         result.grok = Some(r);
                     }
                     Err(e) => result.warnings.push(format!("grok: {e}")),
@@ -228,7 +231,9 @@ pub fn configure_editors(opts: EditorConfigureOptions) -> EditorConfigureResult 
                 });
                 match write_json_doc(&path, &doc, opts.backup) {
                     Ok(()) => {
-                        result.actions.push(format!("zed: wrote {}", path.display()));
+                        result
+                            .actions
+                            .push(format!("zed: wrote {}", path.display()));
                         result.zed = Some(path.display().to_string());
                     }
                     Err(e) => result.warnings.push(format!("zed: {e}")),
