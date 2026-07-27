@@ -144,7 +144,7 @@ fn default_true() -> bool {
 
 impl Default for VectorConfig {
     fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = home_dir();
         Self {
             store_type: "lancedb".to_string(),
             store_path: PathBuf::from(home).join(".cortex/vectors"),
@@ -449,7 +449,7 @@ impl CortexConfig {
     }
     /// Get the configuration file path
     pub fn config_path() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = home_dir();
         PathBuf::from(home).join(".cortex/config.toml")
     }
 
@@ -686,10 +686,10 @@ fn migrate_toml_value(value: &mut toml::Value) {
 fn expand_tilde(path: &Path) -> PathBuf {
     let s = path.to_string_lossy();
     if let Some(rest) = s.strip_prefix("~/") {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = home_dir();
         PathBuf::from(home).join(rest)
     } else if s == "~" {
-        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".to_string()))
+        PathBuf::from(home_dir())
     } else {
         path.to_path_buf()
     }
@@ -754,6 +754,41 @@ fn overlay_explicit_indexing_fields(
     {
         config.index_force_delete_branch_before_parse = b;
     }
+}
+
+/// Resolve the user's home directory across Unix and Windows platforms.
+///
+/// Precedence:
+/// 1. `HOME` (Unix / macOS / Linux / WSL / Git Bash)
+/// 2. `USERPROFILE` (Windows NT standard)
+/// 3. `HOMEDRIVE` + `HOMEPATH` (Windows NT legacy domain setup)
+/// 4. `HOMEPATH` alone
+/// 5. Fallback: `"."` (current directory)
+pub fn home_dir() -> String {
+    if let Some(home) = std::env::var("HOME").ok().filter(|h| !h.trim().is_empty()) {
+        return home;
+    }
+    if let Some(profile) = std::env::var("USERPROFILE")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+    {
+        return profile;
+    }
+    let drive = std::env::var("HOMEDRIVE").unwrap_or_default();
+    let path = std::env::var("HOMEPATH").unwrap_or_default();
+    if !path.trim().is_empty() {
+        let combined = format!("{}{}", drive.trim(), path.trim());
+        if !combined.is_empty() {
+            return combined;
+        }
+    }
+    ".".to_string()
+}
+
+/// Optional variant returning `None` if home directory cannot be resolved (fallback is `"."`).
+pub fn home_dir_opt() -> Option<String> {
+    let dir = home_dir();
+    if dir == "." { None } else { Some(dir) }
 }
 
 #[cfg(test)]
@@ -1050,5 +1085,57 @@ index_force_delete_branch_before_parse = false
             cfg.indexer_parse_pipeline_depth,
             hs.indexer_parse_pipeline_depth
         );
+    }
+
+    #[test]
+    fn test_home_dir_windows_fallback() {
+        let orig_home = std::env::var("HOME").ok();
+        let orig_userprofile = std::env::var("USERPROFILE").ok();
+        let orig_homedrive = std::env::var("HOMEDRIVE").ok();
+        let orig_homepath = std::env::var("HOMEPATH").ok();
+
+        unsafe {
+            std::env::remove_var("HOME");
+            std::env::set_var("USERPROFILE", "C:\\Users\\TestUser");
+        }
+        assert_eq!(home_dir(), "C:\\Users\\TestUser");
+        assert_eq!(home_dir_opt(), Some("C:\\Users\\TestUser".to_string()));
+
+        unsafe {
+            std::env::remove_var("USERPROFILE");
+            std::env::set_var("HOMEDRIVE", "D:");
+            std::env::set_var("HOMEPATH", "\\Users\\DomainUser");
+        }
+        assert_eq!(home_dir(), "D:\\Users\\DomainUser");
+
+        unsafe {
+            std::env::remove_var("HOMEDRIVE");
+            std::env::remove_var("HOMEPATH");
+        }
+        assert_eq!(home_dir(), ".");
+        assert_eq!(home_dir_opt(), None);
+
+        unsafe {
+            if let Some(h) = orig_home {
+                std::env::set_var("HOME", h);
+            } else {
+                std::env::remove_var("HOME");
+            }
+            if let Some(u) = orig_userprofile {
+                std::env::set_var("USERPROFILE", u);
+            } else {
+                std::env::remove_var("USERPROFILE");
+            }
+            if let Some(d) = orig_homedrive {
+                std::env::set_var("HOMEDRIVE", d);
+            } else {
+                std::env::remove_var("HOMEDRIVE");
+            }
+            if let Some(p) = orig_homepath {
+                std::env::set_var("HOMEPATH", p);
+            } else {
+                std::env::remove_var("HOMEPATH");
+            }
+        }
     }
 }

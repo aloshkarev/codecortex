@@ -1,6 +1,6 @@
 //! # CodeCortex MCP Server Library
 //!
-//! Model Context Protocol server implementation with 84 production-ready tools.
+//! Model Context Protocol server implementation with 64 production-ready tools.
 //!
 //! ## Overview
 //!

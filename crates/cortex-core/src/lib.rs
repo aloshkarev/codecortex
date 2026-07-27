@@ -102,7 +102,8 @@ pub use complexity::{
 pub use config::{
     CortexConfig, DEFAULT_INDEXER_PARSE_BATCH_SIZE, IndexingProfile, IndexingSettings, LlmConfig,
     PoolConfig, RerankWeightsConfig, VectorConfig, active_indexing_profile_from_env,
-    default_write_pool_size, indexing_settings, migrate_config_file, validate_falkordb_uri,
+    default_write_pool_size, home_dir, home_dir_opt, indexing_settings, migrate_config_file,
+    validate_falkordb_uri,
 };
 pub use error::{CortexError, Result};
 #[cfg(feature = "full")]

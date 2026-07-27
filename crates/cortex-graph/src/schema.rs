@@ -702,10 +702,7 @@ pub async fn mark_branch_index_stale(
         MATCH (bi:BranchIndex {repository_path: $repository_path, branch: $branch})
         SET bi.is_stale = true,
             bi.graph_freshness = 'stale',
-            bi.vector_freshness = CASE
-                WHEN bi.vector_freshness IS NULL THEN 'unknown'
-                ELSE bi.vector_freshness
-            END
+            bi.vector_freshness = 'stale'
         "#;
 
     let params = vec![

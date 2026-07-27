@@ -172,7 +172,9 @@ impl CentralityScorer {
 
                     if let Some(edges) = outgoing {
                         for (target, _weight) in edges {
-                            *next.get_mut(target).unwrap() += contribution;
+                            if let Some(target_score) = next.get_mut(target) {
+                                *target_score += contribution;
+                            }
                         }
                     }
                 } else {
@@ -180,7 +182,9 @@ impl CentralityScorer {
                     let contribution =
                         current.get(node).copied().unwrap_or(0.0) * damping / n as f64;
                     for id in self.graph.nodes() {
-                        *next.get_mut(id).unwrap() += contribution;
+                        if let Some(node_score) = next.get_mut(id) {
+                            *node_score += contribution;
+                        }
                     }
                 }
             }
@@ -271,7 +275,9 @@ pub fn betweenness_centrality_approx(
 
         if let Some(path) = bfs_shortest_path(graph, source, target) {
             for node in &path[1..path.len() - 1] {
-                *betweenness.get_mut(node).unwrap() += 1.0;
+                if let Some(score) = betweenness.get_mut(node) {
+                    *score += 1.0;
+                }
             }
         }
     }
@@ -478,5 +484,116 @@ mod tests {
         let combined = CombinedCentrality::compute(0.5, 0.4, 0.3);
 
         assert!((combined.combined - 0.43).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_pagerank_empty_graph() {
+        let mut scorer = CentralityScorer::new();
+        scorer.compute();
+        assert_eq!(scorer.all_scores().len(), 0);
+        assert_eq!(scorer.score("nonexistent"), 0.0);
+    }
+
+    #[test]
+    fn test_pagerank_single_node() {
+        let mut scorer = CentralityScorer::new();
+        scorer.add_node("lone_node");
+        scorer.compute();
+        assert_eq!(scorer.all_scores().len(), 1);
+        assert!((scorer.score("lone_node") - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_pagerank_dangling_nodes() {
+        let mut scorer = CentralityScorer::new();
+        scorer.add_edge("a", "b");
+        scorer.add_node("c");
+        scorer.compute();
+        assert_eq!(scorer.all_scores().len(), 3);
+        assert!(scorer.score("a") > 0.0);
+        assert!(scorer.score("b") > 0.0);
+        assert!(scorer.score("c") > 0.0);
+    }
+
+    #[test]
+    fn test_pagerank_missing_unindexed_target_node() {
+        let mut graph = CentralityGraph::new();
+        graph.add_node("a");
+        graph
+            .outgoing
+            .entry("a".to_string())
+            .or_default()
+            .push(("unindexed_target".to_string(), 1.0));
+
+        let mut scorer = CentralityScorer::from_graph(graph);
+        scorer.compute();
+        assert_eq!(scorer.score("a"), 0.15);
+        assert_eq!(scorer.score("unindexed_target"), 0.0);
+    }
+
+    #[test]
+    fn test_pagerank_disconnected_components() {
+        let mut scorer = CentralityScorer::new();
+        scorer.add_edge("a1", "b1");
+        scorer.add_edge("a2", "b2");
+        scorer.compute();
+        assert_eq!(scorer.all_scores().len(), 4);
+        assert!(scorer.score("a1") > 0.0);
+        assert!(scorer.score("b1") > 0.0);
+        assert!(scorer.score("a2") > 0.0);
+        assert!(scorer.score("b2") > 0.0);
+    }
+
+    #[test]
+    fn test_betweenness_empty_and_single_node() {
+        let empty_graph = CentralityGraph::new();
+        let b_empty = betweenness_centrality_approx(&empty_graph, 100);
+        assert!(b_empty.is_empty());
+
+        let mut single_graph = CentralityGraph::new();
+        single_graph.add_node("solo");
+        let b_single = betweenness_centrality_approx(&single_graph, 100);
+        assert_eq!(b_single.len(), 1);
+        assert_eq!(b_single["solo"], 0.0);
+    }
+
+    #[test]
+    fn test_betweenness_disconnected_components() {
+        let mut graph = CentralityGraph::new();
+        graph.add_edge(Edge::new("a", "b"));
+        graph.add_edge(Edge::new("c", "d"));
+        let b = betweenness_centrality_approx(&graph, 100);
+        assert_eq!(b.len(), 4);
+        for score in b.values() {
+            assert_eq!(*score, 0.0);
+        }
+    }
+
+    #[test]
+    fn test_betweenness_unindexed_path_node() {
+        let mut graph = CentralityGraph::new();
+        graph.add_edge(Edge::new("a", "b"));
+        graph.add_edge(Edge::new("b", "c"));
+        graph.nodes.remove("b");
+
+        let b = betweenness_centrality_approx(&graph, 50);
+        assert!(!b.contains_key("b"));
+    }
+
+    #[test]
+    fn test_degree_centrality_edge_cases() {
+        let empty = CentralityGraph::new();
+        assert!(degree_centrality(&empty).is_empty());
+
+        let mut single = CentralityGraph::new();
+        single.add_node("a");
+        let dc_single = degree_centrality(&single);
+        assert_eq!(dc_single["a"], 0.0);
+
+        let mut graph = CentralityGraph::new();
+        graph.add_edge(Edge::new("a", "b"));
+        graph.add_edge(Edge::new("c", "d"));
+        let dc = degree_centrality(&graph);
+        assert_eq!(dc.len(), 4);
     }
 }

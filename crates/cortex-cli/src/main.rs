@@ -3316,16 +3316,14 @@ async fn run_analyze_architecture(
     let mut report = ArchitectureAnalyzer::from_context(context).analyze_with_options(opts);
 
     if let Some(min_i) = min_instability {
-        report
-            .unstable_modules
-            .retain(|m| {
-                report
-                    .modules
-                    .iter()
-                    .find(|row| &row.module == m)
-                    .map(|row| row.instability >= min_i)
-                    .unwrap_or(true)
-            });
+        report.unstable_modules.retain(|m| {
+            report
+                .modules
+                .iter()
+                .find(|row| &row.module == m)
+                .map(|row| row.instability >= min_i)
+                .unwrap_or(true)
+        });
     }
 
     let output = serde_json::json!({

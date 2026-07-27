@@ -113,17 +113,19 @@ pub fn find_clone_pairs(
                 if !seen_pairs.insert((a.clone(), b.clone())) {
                     continue;
                 }
-                let (sig_a, path_a) = signatures.get(&a).unwrap();
-                let (sig_b, path_b) = signatures.get(&b).unwrap();
-                let jac = jaccard_from_minhash(sig_a, sig_b);
-                if jac >= jaccard_threshold {
-                    out.push(CloneCandidate {
-                        id_a: a,
-                        id_b: b,
-                        path_a: path_a.clone(),
-                        path_b: path_b.clone(),
-                        jaccard: jac,
-                    });
+                if let (Some((sig_a, path_a)), Some((sig_b, path_b))) =
+                    (signatures.get(&a), signatures.get(&b))
+                {
+                    let jac = jaccard_from_minhash(sig_a, sig_b);
+                    if jac >= jaccard_threshold {
+                        out.push(CloneCandidate {
+                            id_a: a,
+                            id_b: b,
+                            path_a: path_a.clone(),
+                            path_b: path_b.clone(),
+                            jaccard: jac,
+                        });
+                    }
                 }
             }
         }
@@ -159,5 +161,25 @@ mod tests {
         let pairs = find_clone_pairs(&bodies, 3, 0.85);
         assert!(!pairs.is_empty());
         assert!(pairs[0].jaccard >= 0.85);
+    }
+
+    #[test]
+    fn missing_signature_safe_skip() {
+        // Verify find_clone_pairs does not panic if a signature lookup is missing
+        let tokens = tokenize_body("fn test_func() { let val = 42; return val; }");
+        let bodies = vec![
+            FunctionBody {
+                id: "x".into(),
+                path: "x.rs".into(),
+                tokens: tokens.clone(),
+            },
+            FunctionBody {
+                id: "y".into(),
+                path: "y.rs".into(),
+                tokens,
+            },
+        ];
+        let pairs = find_clone_pairs(&bodies, 3, 0.85);
+        assert_eq!(pairs.len(), 1);
     }
 }

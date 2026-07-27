@@ -116,7 +116,7 @@ impl BackpressureController {
         // Check rate limit
         let now = Instant::now();
         {
-            let mut second_start = self.second_start.lock().unwrap();
+            let mut second_start = self.second_start.lock().unwrap_or_else(|e| e.into_inner());
             if now.duration_since(*second_start) >= Duration::from_secs(1) {
                 self.events_this_second.store(0, Ordering::Relaxed);
                 *second_start = now;
@@ -137,7 +137,10 @@ impl BackpressureController {
             // Enter backpressure mode
             if !self.in_backpressure.swap(true, Ordering::Relaxed) {
                 self.backpressure_events.fetch_add(1, Ordering::Relaxed);
-                *self.last_backpressure.lock().unwrap() = Some(now);
+                *self
+                    .last_backpressure
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(now);
             }
             self.events_dropped.fetch_add(1, Ordering::Relaxed);
             return false;
@@ -148,7 +151,10 @@ impl BackpressureController {
             let low_water =
                 (self.config.max_queue_size as f64 * self.config.low_water_mark) as usize;
             if queue_size <= low_water
-                && let Some(last) = *self.last_backpressure.lock().unwrap()
+                && let Some(last) = *self
+                    .last_backpressure
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
                 && now.duration_since(last)
                     >= Duration::from_millis(self.config.backpressure_cooldown_ms)
             {
@@ -227,7 +233,7 @@ impl AdaptivePoller {
     /// Record events per second and adapt
     pub fn record_rate(&self, events_per_sec: f64) {
         {
-            let mut rates = self.recent_rates.lock().unwrap();
+            let mut rates = self.recent_rates.lock().unwrap_or_else(|e| e.into_inner());
             rates.push(events_per_sec);
             if rates.len() > 10 {
                 rates.remove(0);
@@ -243,7 +249,7 @@ impl AdaptivePoller {
             return;
         }
 
-        let rates = self.recent_rates.lock().unwrap();
+        let rates = self.recent_rates.lock().unwrap_or_else(|e| e.into_inner());
         if rates.is_empty() {
             return;
         }

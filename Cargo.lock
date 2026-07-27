@@ -1476,6 +1476,8 @@ dependencies = [
  "cortex-graph",
  "cortex-indexer",
  "cortex-mcp",
+ "cortex-parser",
+ "cortex-pipeline",
  "cortex-vector",
  "cortex-watcher",
  "dialoguer",

@@ -27,3 +27,7 @@ result
 .grok
 .superpowers
 .worktrees
+.agents
+TEST_*
+result/
+PROJECT.md

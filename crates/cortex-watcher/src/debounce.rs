@@ -222,7 +222,8 @@ impl SmartDebouncer {
     /// Calculate adaptive delay based on queue size
     fn calculate_delay(&self) -> Duration {
         let queue_size = self.event_queue.len();
-        let base_ratio = queue_size as f64 / self.config.max_queue_size as f64;
+        let max_queue_size = self.config.max_queue_size.max(1);
+        let base_ratio = queue_size as f64 / max_queue_size as f64;
 
         let delay_ms = self.config.min_delay_ms as f64
             + (base_ratio * (self.config.max_delay_ms - self.config.min_delay_ms) as f64);
@@ -496,5 +497,20 @@ mod tests {
         assert_eq!(config.min_delay_ms, 200);
         assert_eq!(config.max_delay_ms, 5000);
         assert!(!config.rate_limit);
+    }
+
+    #[test]
+    fn calculate_delay_zero_max_queue_size() {
+        let config = DebounceConfig {
+            min_delay_ms: 200,
+            max_delay_ms: 5000,
+            coalesce_window_ms: 1000,
+            max_queue_size: 0,
+            rate_limit: false,
+            max_events_per_sec: 50,
+        };
+        let debouncer = SmartDebouncer::new(config);
+        let delay = debouncer.calculate_delay();
+        assert_eq!(delay, Duration::from_millis(200));
     }
 }

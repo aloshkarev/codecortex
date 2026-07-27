@@ -719,10 +719,7 @@ pub fn path_prefix_matches(module: &str, prefix: &str) -> bool {
 /// Trait / interface / abstract classifiers count toward abstractness A.
 pub fn is_abstract_kind(kind: &str) -> bool {
     let upper = kind.to_ascii_uppercase();
-    upper == "TRAIT"
-        || upper == "INTERFACE"
-        || upper.contains("ABSTRACT")
-        || upper == "PROTOCOL"
+    upper == "TRAIT" || upper == "INTERFACE" || upper.contains("ABSTRACT") || upper == "PROTOCOL"
 }
 
 #[cfg(test)]

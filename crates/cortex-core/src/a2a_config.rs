@@ -104,7 +104,7 @@ pub struct A2aPushConfig {
 
 impl Default for A2aPushConfig {
     fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = crate::config::home_dir();
         Self {
             enabled: false,
             signing_secret_path: PathBuf::from(home).join(".cortex/a2a/push.secret"),
@@ -378,7 +378,7 @@ pub struct A2aConfig {
 
 impl Default for A2aConfig {
     fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = crate::config::home_dir();
         let mut roles = HashMap::new();
         roles.insert(
             "analyzer".to_string(),

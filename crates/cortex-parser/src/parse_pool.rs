@@ -6,6 +6,7 @@
 use cortex_core::{CortexError, Language, Result};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::Path;
 use tree_sitter::{Language as TsLanguage, Parser as TsParser, Tree};
 
@@ -58,16 +59,36 @@ pub fn parse_tree(language: Language, source: &str, path: &Path) -> Result<Tree>
     let ts_lang = ts_language(language)?;
     PARSERS.with(|cell| {
         let mut map = cell.borrow_mut();
-        let entry = map.entry(language).or_insert_with(|| {
-            let mut parser = TsParser::new();
-            parser
-                .set_language(&ts_lang)
-                .expect("tree-sitter language setup is static");
-            parser
-        });
-        entry.parse(source, None).ok_or_else(|| CortexError::Parse {
-            path: path.display().to_string(),
-            message: "tree-sitter produced no tree".into(),
-        })
+        let parser = match map.entry(language) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let mut parser = TsParser::new();
+                parser
+                    .set_language(&ts_lang)
+                    .map_err(|e| CortexError::Parse {
+                        path: path.display().to_string(),
+                        message: format!("tree-sitter language setup failed: {e}"),
+                    })?;
+                entry.insert(parser)
+            }
+        };
+        parser
+            .parse(source, None)
+            .ok_or_else(|| CortexError::Parse {
+                path: path.display().to_string(),
+                message: "tree-sitter produced no tree".into(),
+            })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_tree_success() {
+        let path = Path::new("test.rs");
+        let tree = parse_tree(Language::Rust, "fn hello() {}", path).unwrap();
+        assert_eq!(tree.root_node().kind(), "source_file");
+    }
 }

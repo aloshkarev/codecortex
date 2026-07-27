@@ -49,7 +49,7 @@ impl SkeletonCache {
         if let Ok(path) = std::env::var("CORTEX_SKELETON_CACHE_PATH") {
             return PathBuf::from(path);
         }
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = cortex_core::home_dir();
         PathBuf::from(home).join(".cortex/skeletons.db")
     }
 

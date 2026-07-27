@@ -21,8 +21,7 @@ pub const DEFAULT_GLOBAL_CORTEXIGNORE_REL: &str = ".cortex/cortexignore";
 
 /// Resolve the default global `.cortexignore` path (`~/.cortex/cortexignore`).
 pub fn default_global_cortexignore_path() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
+    crate::config::home_dir_opt()
         .map(|home| PathBuf::from(home).join(DEFAULT_GLOBAL_CORTEXIGNORE_REL))
 }
 

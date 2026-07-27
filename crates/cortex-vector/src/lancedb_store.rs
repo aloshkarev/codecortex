@@ -524,11 +524,18 @@ impl VectorStore for LanceStore {
 
         // First, delete existing documents with same IDs
         let ids: Vec<String> = documents.iter().map(|d| d.id.clone()).collect();
-        for id in &ids {
-            let filter = format!("id = '{}'", id.replace("'", "''"));
-            if let Err(e) = table.delete(&filter).await {
-                warn!("Failed to delete existing document {}: {}", id, e);
-            }
+        if !ids.is_empty() {
+            let escaped_ids: Vec<String> = ids
+                .iter()
+                .map(|id| format!("'{}'", id.replace("'", "''")))
+                .collect();
+            let filter = format!("id IN ({})", escaped_ids.join(", "));
+            table.delete(&filter).await.map_err(|e| {
+                VectorError::DatabaseError(format!(
+                    "Failed to delete existing documents before upsert: {}",
+                    e
+                ))
+            })?;
         }
 
         // Convert to RecordBatch
@@ -724,26 +731,23 @@ impl VectorStore for LanceStore {
             return Ok(0);
         }
 
+        let Some(filter_sql) = Self::build_filter_sql(&filter) else {
+            return Ok(0);
+        };
+
+        // Query matching document count before deletion
+        let count_matching = self.count_by_filter(filter).await?;
+        if count_matching == 0 {
+            return Ok(0);
+        }
+
         let table = self.table().await?;
+        table.delete(&filter_sql).await.map_err(|e| {
+            VectorError::DatabaseError(format!("Failed to delete documents: {}", e))
+        })?;
 
-        // Count documents before deletion
-        let count_before = self.count().await?;
-
-        if let Some(filter_sql) = Self::build_filter_sql(&filter) {
-            table.delete(&filter_sql).await.map_err(|e| {
-                VectorError::DatabaseError(format!("Failed to delete documents: {}", e))
-            })?;
-        }
-
-        // Count after deletion
-        let count_after = self.count().await?;
-
-        let deleted = count_before.saturating_sub(count_after);
-        if deleted > 0 {
-            info!("Deleted {} documents matching filter", deleted);
-        }
-
-        Ok(deleted)
+        info!("Deleted {} documents matching filter", count_matching);
+        Ok(count_matching)
     }
 
     async fn count(&self) -> Result<usize, VectorError> {

@@ -254,7 +254,7 @@ impl IncrementalIndexer {
 
     /// Get the default cache path
     pub fn default_cache_path() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = cortex_core::home_dir();
         PathBuf::from(home).join(".cortex/incremental_cache.json")
     }
 

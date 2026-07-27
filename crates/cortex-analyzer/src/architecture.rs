@@ -745,7 +745,12 @@ fn build_hotspots(modules: &[ModuleArchitectureMetrics], top_n: usize) -> Archit
     let mut pain: Vec<(String, f64)> = modules
         .iter()
         .filter(|m| m.zone == ArchitectureZone::ZoneOfPain && m.ca > 0)
-        .map(|m| (m.module.clone(), m.ca as f64 * (1.0 - m.instability) * (1.0 + m.distance)))
+        .map(|m| {
+            (
+                m.module.clone(),
+                m.ca as f64 * (1.0 - m.instability) * (1.0 + m.distance),
+            )
+        })
         .collect();
     pain.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 

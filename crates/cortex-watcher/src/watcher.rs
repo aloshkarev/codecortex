@@ -401,7 +401,7 @@ impl SmartWatchSession {
     pub fn record_event(&self, path: &Path, kind: FileEventKind) -> bool {
         // Apply filtering first
         if self.config.use_filter {
-            let filter = self.filter.lock().unwrap();
+            let filter = self.filter.lock().unwrap_or_else(|e| e.into_inner());
             let watch_kind = match kind {
                 FileEventKind::Created => WatchEventKind::Created,
                 FileEventKind::Modified => WatchEventKind::Modified,
@@ -422,14 +422,14 @@ impl SmartWatchSession {
 
         // Record in debouncer
         self.perf_manager.record_enqueue();
-        let mut debouncer = self.debouncer.lock().unwrap();
+        let mut debouncer = self.debouncer.lock().unwrap_or_else(|e| e.into_inner());
         debouncer.add_event(path.to_path_buf(), kind);
         true
     }
 
     /// Get debounced events ready for processing
     pub fn get_ready_events(&self) -> Vec<crate::debounce::DebouncedEvent> {
-        let mut debouncer = self.debouncer.lock().unwrap();
+        let mut debouncer = self.debouncer.lock().unwrap_or_else(|e| e.into_inner());
         let events = debouncer.get_ready_events();
 
         // Record dequeues for performance tracking
@@ -442,13 +442,13 @@ impl SmartWatchSession {
 
     /// Check if there are events ready to process
     pub fn has_ready_events(&self) -> bool {
-        let debouncer = self.debouncer.lock().unwrap();
+        let debouncer = self.debouncer.lock().unwrap_or_else(|e| e.into_inner());
         debouncer.has_ready_events()
     }
 
     /// Get number of pending events in the debouncer
     pub fn pending_count(&self) -> usize {
-        let debouncer = self.debouncer.lock().unwrap();
+        let debouncer = self.debouncer.lock().unwrap_or_else(|e| e.into_inner());
         debouncer.pending_count()
     }
 
@@ -459,7 +459,7 @@ impl SmartWatchSession {
 
     /// Get filter statistics
     pub fn filter_stats(&self) -> crate::filter::FilterStats {
-        let filter = self.filter.lock().unwrap();
+        let filter = self.filter.lock().unwrap_or_else(|e| e.into_inner());
         filter.stats()
     }
 
@@ -476,19 +476,19 @@ impl SmartWatchSession {
 
     /// Add an extension to the filter's include list
     pub fn include_extension(&self, ext: &str) {
-        let mut filter = self.filter.lock().unwrap();
+        let mut filter = self.filter.lock().unwrap_or_else(|e| e.into_inner());
         filter.include_extension(ext);
     }
 
     /// Add a directory to the filter's exclude list
     pub fn exclude_directory(&self, dir: &str) {
-        let mut filter = self.filter.lock().unwrap();
+        let mut filter = self.filter.lock().unwrap_or_else(|e| e.into_inner());
         filter.exclude_directory(dir);
     }
 
     /// Clear all pending events
     pub fn clear_pending(&self) {
-        let mut debouncer = self.debouncer.lock().unwrap();
+        let mut debouncer = self.debouncer.lock().unwrap_or_else(|e| e.into_inner());
         debouncer.clear();
     }
 
@@ -564,7 +564,11 @@ impl SmartWatchSession {
 
             if last_stats_time.elapsed().as_secs() >= 10 {
                 let stats = self.perf_stats();
-                let debouncer_dropped = self.debouncer.lock().unwrap().dropped_count();
+                let debouncer_dropped = self
+                    .debouncer
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .dropped_count();
                 if stats.events_processed > 0 || stats.events_dropped > 0 || debouncer_dropped > 0 {
                     info!(
                         processed = stats.events_processed,

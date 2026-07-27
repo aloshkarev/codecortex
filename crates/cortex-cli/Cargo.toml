@@ -37,7 +37,10 @@ tokio.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+cortex-parser = { path = "../cortex-parser" }
+cortex-pipeline = { path = "../cortex-pipeline" }
 futures-util = "0.3"
 httpmock = "0.7"
 tokio-tungstenite = "0.29"
 uuid.workspace = true
+

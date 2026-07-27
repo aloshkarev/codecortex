@@ -34,7 +34,13 @@ fn falkordb_primary(d: &GraphDriver) -> Option<&FalkorDbClient> {
 fn falkordb_clients(d: &GraphDriver) -> Option<&[FalkorDbClient]> {
     match d {
         GraphDriver::FalkorDB(c) => Some(std::slice::from_ref(c)),
-        GraphDriver::FalkorDBPool(v) => Some(v.as_ref()),
+        GraphDriver::FalkorDBPool(v) => {
+            if v.is_empty() {
+                None
+            } else {
+                Some(v.as_ref())
+            }
+        }
     }
 }
 
@@ -865,7 +871,9 @@ impl GraphClient {
         if nodes.is_empty() {
             return Ok(());
         }
-        let clients = falkordb_clients(self.driver.as_ref()).expect("falkordb driver");
+        let clients = falkordb_clients(self.driver.as_ref()).ok_or_else(|| {
+            CortexError::Database("internal: falkordb driver without clients".to_string())
+        })?;
         falkordb_bulk_upsert_nodes(clients, nodes, self.falkordb_bulk_include_source).await
     }
 
@@ -886,7 +894,9 @@ impl GraphClient {
         if edges.is_empty() {
             return Ok(BulkEdgeResult::default());
         }
-        let clients = falkordb_clients(self.driver.as_ref()).expect("falkordb driver");
+        let clients = falkordb_clients(self.driver.as_ref()).ok_or_else(|| {
+            CortexError::Database("internal: falkordb driver without clients".to_string())
+        })?;
         falkordb_bulk_upsert_edges(clients, edges, profile).await
     }
 
@@ -903,7 +913,9 @@ impl GraphClient {
         if targets.is_empty() {
             return Ok(());
         }
-        let client = falkordb_primary(self.driver.as_ref()).expect("falkordb driver");
+        let client = falkordb_primary(self.driver.as_ref()).ok_or_else(|| {
+            CortexError::Database("internal: falkordb driver without client".to_string())
+        })?;
         bulk_upsert_call_targets_unwind(
             client,
             targets,

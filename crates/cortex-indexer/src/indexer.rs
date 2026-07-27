@@ -889,7 +889,7 @@ impl Indexer {
 
     /// Default sled hash cache path when [`IndexConfig::hash_cache_path`] is unset.
     pub fn default_hash_cache_path() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = cortex_core::home_dir();
         PathBuf::from(home).join(".cortex").join("hashes.db")
     }
 

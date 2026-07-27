@@ -1428,10 +1428,9 @@ pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInst
             if grok_settings.exists() {
                 let _ = backup_file(&grok_settings, &mut result.backed_up);
             }
-            if let Ok(s) = serde_json::to_string_pretty(&basic) {
-                let _ = fs::write(&grok_settings, s);
-                result.installed.push(grok_settings.display().to_string());
-            }
+            let s = serde_json::to_string_pretty(&basic).map_err(|e| e.to_string())?;
+            fs::write(&grok_settings, s).map_err(|e| e.to_string())?;
+            result.installed.push(grok_settings.display().to_string());
         }
     }
 
@@ -1454,10 +1453,9 @@ pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInst
             if zed_path.exists() {
                 let _ = backup_file(&zed_path, &mut result.backed_up);
             }
-            if let Ok(s) = serde_json::to_string_pretty(&zed_snippet) {
-                let _ = fs::write(&zed_path, s);
-                result.installed.push(zed_path.display().to_string());
-            }
+            let s = serde_json::to_string_pretty(&zed_snippet).map_err(|e| e.to_string())?;
+            fs::write(&zed_path, s).map_err(|e| e.to_string())?;
+            result.installed.push(zed_path.display().to_string());
         }
     }
 
