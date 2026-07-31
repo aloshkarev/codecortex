@@ -224,12 +224,11 @@ async fn spawn_workflow_populates_task_history() {
         .expect("spawn");
 
     for _ in 0..50 {
-        if let Ok(task) = hub.get_task_wire_with_history(&resp.task_id, None) {
-            if matches!(task.status.state, TaskStateWire::TaskStateCompleted)
-                && !task.history.is_empty()
-            {
-                return;
-            }
+        if let Ok(task) = hub.get_task_wire_with_history(&resp.task_id, None)
+            && matches!(task.status.state, TaskStateWire::TaskStateCompleted)
+            && !task.history.is_empty()
+        {
+            return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }

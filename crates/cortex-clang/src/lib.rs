@@ -301,30 +301,30 @@ mod emit {
         let kind = entity.get_kind();
         match kind {
             CxKind::Namespace => {
-                if let Some(name) = entity.get_name() {
-                    if !name.is_empty() {
-                        let line = location_in_file(entity, &ctx.path).unwrap_or(1);
-                        let path_s = entity_path_display(entity, &ctx.path);
-                        let id = entity_id(&EntityKind::Module, Path::new(&path_s), &name, line);
-                        push_node(
-                            result,
-                            &ctx.file_id,
-                            CodeNode {
-                                id,
-                                kind: EntityKind::Module,
-                                name,
-                                path: Some(path_s),
-                                line_number: Some(line),
-                                lang: Some(ctx.lang),
-                                source: None,
-                                docstring: None,
-                                properties: HashMap::from([(
-                                    "parse_backend".into(),
-                                    "clang".into(),
-                                )]),
-                            },
-                        );
-                    }
+                if let Some(name) = entity.get_name()
+                    && !name.is_empty()
+                {
+                    let line = location_in_file(entity, &ctx.path).unwrap_or(1);
+                    let path_s = entity_path_display(entity, &ctx.path);
+                    let id = entity_id(&EntityKind::Module, Path::new(&path_s), &name, line);
+                    push_node(
+                        result,
+                        &ctx.file_id,
+                        CodeNode {
+                            id,
+                            kind: EntityKind::Module,
+                            name,
+                            path: Some(path_s),
+                            line_number: Some(line),
+                            lang: Some(ctx.lang),
+                            source: None,
+                            docstring: None,
+                            properties: HashMap::from([(
+                                "parse_backend".into(),
+                                "clang".into(),
+                            )]),
+                        },
+                    );
                 }
                 for c in entity.get_children() {
                     visit_entity(ctx, result, &c, parent_type);
@@ -376,30 +376,28 @@ mod emit {
                 );
                 // Bases
                 for base in entity.get_children() {
-                    if base.get_kind() == CxKind::BaseSpecifier {
-                        if let Some(tr) = base.get_type() {
-                            if let Some(decl) = tr.get_declaration() {
-                                if let Some(bname) = decl.get_name() {
-                                    let to = ctx
-                                        .types
-                                        .get(&bname)
-                                        .cloned()
-                                        .unwrap_or_else(|| format!("call_target:{bname}"));
-                                    push_edge(
-                                        result,
-                                        CodeEdge {
-                                            from: id.clone(),
-                                            to,
-                                            kind: EdgeKind::Inherits,
-                                            properties: HashMap::from([(
-                                                "symbol_name".into(),
-                                                bname,
-                                            )]),
-                                        },
-                                    );
-                                }
-                            }
-                        }
+                    if base.get_kind() == CxKind::BaseSpecifier
+                        && let Some(tr) = base.get_type()
+                        && let Some(decl) = tr.get_declaration()
+                        && let Some(bname) = decl.get_name()
+                    {
+                        let to = ctx
+                            .types
+                            .get(&bname)
+                            .cloned()
+                            .unwrap_or_else(|| format!("call_target:{bname}"));
+                        push_edge(
+                            result,
+                            CodeEdge {
+                                from: id.clone(),
+                                to,
+                                kind: EdgeKind::Inherits,
+                                properties: HashMap::from([(
+                                    "symbol_name".into(),
+                                    bname,
+                                )]),
+                            },
+                        );
                     }
                 }
                 for c in entity.get_children() {
@@ -587,13 +585,13 @@ mod emit {
                         }
                     })
             });
-        if is_method {
-            if let Some(ref p) = parent {
-                ctx.methods
-                    .insert(format!("{p}::{name}:{line}"), id.clone());
-                ctx.methods
-                    .insert(format!("{p}::{name}"), id.clone());
-            }
+        if is_method
+            && let Some(ref p) = parent
+        {
+            ctx.methods
+                .insert(format!("{p}::{name}:{line}"), id.clone());
+            ctx.methods
+                .insert(format!("{p}::{name}"), id.clone());
         }
         let mut props = HashMap::new();
         props.insert("parse_backend".into(), "clang".into());
@@ -673,18 +671,18 @@ mod emit {
         );
         register_local_fn(ctx, &name, &id, is_def_prop || has_body);
 
-        if let Some(ref p) = parent {
-            if let Some(tid) = ctx.types.get(p) {
-                push_edge(
-                    result,
-                    CodeEdge {
-                        from: id.clone(),
-                        to: tid.clone(),
-                        kind: EdgeKind::MemberOf,
-                        properties: HashMap::new(),
-                    },
-                );
-            }
+        if let Some(ref p) = parent
+            && let Some(tid) = ctx.types.get(p)
+        {
+            push_edge(
+                result,
+                CodeEdge {
+                    from: id.clone(),
+                    to: tid.clone(),
+                    kind: EdgeKind::MemberOf,
+                    properties: HashMap::new(),
+                },
+            );
         }
 
         // Parameters
@@ -751,9 +749,10 @@ mod emit {
         caller_id: &str,
         entity: &Entity<'_>,
     ) {
-        if entity.get_kind() == CxKind::CallExpr {
-            if let Some((callee_name, qualifier, to_id)) = resolve_call_callee(ctx, entity) {
-                let line = location_in_file(entity, &ctx.path).unwrap_or(1);
+        if entity.get_kind() == CxKind::CallExpr
+            && let Some((callee_name, qualifier, to_id)) = resolve_call_callee(ctx, entity)
+        {
+            let line = location_in_file(entity, &ctx.path).unwrap_or(1);
                 let mut props = HashMap::new();
                 props.insert("callee_name".into(), callee_name.clone());
                 props.insert("line_number".into(), line.to_string());
@@ -773,7 +772,6 @@ mod emit {
                         properties: props,
                     },
                 );
-            }
         }
         for c in entity.get_children() {
             visit_calls(ctx, result, caller_id, &c);
@@ -786,9 +784,11 @@ mod emit {
         call: &Entity<'_>,
     ) -> Option<(String, Option<String>, String)> {
         // Prefer referenced definition (sema).
-        if let Some(refd) = call.get_reference() {
-            if let Some(name) = refd.get_name() {
-                if !name.is_empty() && name != "operator" {
+        if let Some(refd) = call.get_reference()
+            && let Some(name) = refd.get_name()
+            && !name.is_empty()
+            && name != "operator"
+        {
                     let qualifier = refd.get_semantic_parent().and_then(|p| {
                         if matches!(p.get_kind(), CxKind::ClassDecl | CxKind::StructDecl) {
                             p.get_name()
@@ -813,8 +813,6 @@ mod emit {
                         }
                     });
                     return Some((name, qualifier, to));
-                }
-            }
         }
         // Fallback: first child DeclRefExpr / MemberRefExpr display name
         for child in call.get_children() {
@@ -831,15 +829,15 @@ mod emit {
                             .unwrap_or_else(|| format!("call_target:{name}"));
                         return Some((name, None, to));
                     }
-                    if let Some(refd) = child.get_reference() {
-                        if let Some(name) = refd.get_name() {
-                            let to = ctx
-                                .local_fns
-                                .get(&name)
-                                .cloned()
-                                .unwrap_or_else(|| format!("call_target:{name}"));
-                            return Some((name, None, to));
-                        }
+                    if let Some(refd) = child.get_reference()
+                        && let Some(name) = refd.get_name()
+                    {
+                        let to = ctx
+                            .local_fns
+                            .get(&name)
+                            .cloned()
+                            .unwrap_or_else(|| format!("call_target:{name}"));
+                        return Some((name, None, to));
                     }
                 }
                 CxKind::MemberRefExpr => {
@@ -862,19 +860,19 @@ mod emit {
                                 .unwrap_or_else(|| format!("call_target:{name}"));
                             return Some((name, None, to));
                         }
-                        if let Some(refd) = gc.get_reference() {
-                            if let Some(name) = refd.get_name() {
-                                let to = ctx
-                                    .local_fns
-                                    .get(&name)
-                                    .cloned()
-                                    .or_else(|| {
-                                        refd.get_usr()
-                                            .and_then(|u| ctx.by_usr.get(&u.0).cloned())
-                                    })
-                                    .unwrap_or_else(|| format!("call_target:{name}"));
-                                return Some((name, None, to));
-                            }
+                        if let Some(refd) = gc.get_reference()
+                            && let Some(name) = refd.get_name()
+                        {
+                            let to = ctx
+                                .local_fns
+                                .get(&name)
+                                .cloned()
+                                .or_else(|| {
+                                    refd.get_usr()
+                                        .and_then(|u| ctx.by_usr.get(&u.0).cloned())
+                                })
+                                .unwrap_or_else(|| format!("call_target:{name}"));
+                            return Some((name, None, to));
                         }
                     }
                 }

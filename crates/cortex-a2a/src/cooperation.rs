@@ -73,6 +73,7 @@ impl CooperationArtifact {
         format!("{task_id}/{}/{}", kind.as_str(), tool)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn from_intelligence_pack(
         task_id: &str,
         mcp_tool_id: &str,

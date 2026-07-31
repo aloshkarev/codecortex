@@ -203,11 +203,13 @@ mod tests {
     fn rerank_weights_from_vector_config_applies_toml_override() {
         // TOML parsing of [vector.rerank_weights] is covered in cortex-core;
         // here we verify the override-merge into RerankWeights.
-        let mut vector = cortex_core::config::VectorConfig::default();
-        vector.rerank_weights = Some(cortex_core::config::RerankWeightsConfig {
-            lexical: 2.0,
+        let vector = cortex_core::config::VectorConfig {
+            rerank_weights: Some(cortex_core::config::RerankWeightsConfig {
+                lexical: 2.0,
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         let weights = rerank_weights_from_vector_config(&vector);
         assert_eq!(weights.lexical, 2.0);
         assert_eq!(weights.vector, 0.8);

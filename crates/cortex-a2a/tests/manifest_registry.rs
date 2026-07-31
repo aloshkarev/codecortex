@@ -20,15 +20,17 @@ fn config_overrides_markdown_subscriptions() {
     )
     .unwrap();
 
-    let mut config = A2aConfig::default();
-    config.agent_manifest_paths = vec![agents];
-    config.roles.insert(
-        "analyzer".to_string(),
-        cortex_core::A2aRoleConfig {
-            subscriptions: vec!["CodeInsight".to_string()],
-            ..Default::default()
-        },
-    );
+    let config = A2aConfig {
+        agent_manifest_paths: vec![agents],
+        roles: std::collections::HashMap::from([(
+            "analyzer".to_string(),
+            cortex_core::A2aRoleConfig {
+                subscriptions: vec!["CodeInsight".to_string()],
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    };
 
     let reg = RoleManifestRegistry::load(&config, None);
     let m = reg.get("analyzer").expect("analyzer manifest");

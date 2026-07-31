@@ -84,8 +84,8 @@ fn inject_repo_where(base: &str, filter: &str) -> String {
     };
 
     let mut next_nonempty: Option<usize> = None;
-    for i in (mi + 1)..lines.len() {
-        if !lines[i].trim().is_empty() {
+    for (i, line) in lines.iter().enumerate().skip(mi + 1) {
+        if !line.trim().is_empty() {
             next_nonempty = Some(i);
             break;
         }

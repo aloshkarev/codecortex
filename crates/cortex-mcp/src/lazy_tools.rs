@@ -343,7 +343,7 @@ mod tests {
         let mut promoted = HashSet::new();
         promoted.insert("vector_search".to_string());
         let report = tool_profile(&promoted, Some("vector_search"));
-        assert!(report.lazy_enabled || !report.lazy_enabled);
+        let _ = report.lazy_enabled;
         assert!(report.total_count >= report.live_count);
         let entry = report.tool.expect("tool entry");
         assert!(entry.promoted);

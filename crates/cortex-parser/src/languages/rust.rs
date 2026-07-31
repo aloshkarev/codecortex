@@ -703,10 +703,10 @@ fn parse_attr_item_text(text: &str) -> Vec<String> {
     let path_part = inner.split(['(', '=', ' ']).next().unwrap_or(inner).trim();
     if !path_part.is_empty() {
         attrs.push(path_part.to_string());
-        if let Some(leaf) = path_part.rsplit("::").next() {
-            if leaf != path_part {
-                attrs.push(leaf.to_string());
-            }
+        if let Some(leaf) = path_part.rsplit("::").next()
+            && leaf != path_part
+        {
+            attrs.push(leaf.to_string());
         }
     }
     attrs
@@ -1323,8 +1323,7 @@ mod tests {
                 && e.from.contains("free")
         });
         assert!(
-            ufcs.map(|e| e.properties.get("callee_qualifier").map(String::as_str))
-                .flatten()
+            ufcs.and_then(|e| e.properties.get("callee_qualifier").map(String::as_str))
                 == Some("Widget"),
             "UFCS Widget::run should set callee_qualifier=Widget, got {:?}",
             result

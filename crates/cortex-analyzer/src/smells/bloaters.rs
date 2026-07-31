@@ -496,8 +496,7 @@ fn is_method_definition(trimmed: &str, lang: SourceLanguage) -> bool {
 }
 
 fn is_field_definition(trimmed: &str) -> bool {
-    if trimmed.contains(':') && !trimmed.contains("::") && !trimmed.contains('(') {
-        let colon_pos = trimmed.find(':').unwrap();
+    if !trimmed.contains("::") && !trimmed.contains('(') && let Some(colon_pos) = trimmed.find(':') {
         let before = &trimmed[..colon_pos];
         if before.split_whitespace().count() <= 2 {
             return true;

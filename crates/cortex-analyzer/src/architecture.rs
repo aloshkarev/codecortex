@@ -208,9 +208,9 @@ impl ArchitectureAnalyzer {
         let max_modules = if unlimited {
             usize::MAX
         } else if opts.top_n > 0 && opts.budget_tokens == 0 {
-            opts.top_n.max(1).min(50_000)
+            opts.top_n.clamp(1, 50_000)
         } else if opts.top_n == 0 {
-            (opts.budget_tokens / 50).max(1).min(50_000)
+            (opts.budget_tokens / 50).clamp(1, 50_000)
         } else {
             opts.top_n
                 .max(1)
@@ -220,7 +220,7 @@ impl ArchitectureAnalyzer {
         let hotspot_n = if unlimited {
             100
         } else {
-            opts.top_n.max(1).min(500).min(max_modules)
+            opts.top_n.clamp(1, 500).min(max_modules)
         };
         let max_files = if unlimited {
             10_000

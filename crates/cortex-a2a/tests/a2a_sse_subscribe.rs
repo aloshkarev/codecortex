@@ -27,19 +27,18 @@ async fn subscribe_receives_completed_task() {
 
     let mut saw_terminal = false;
     for _ in 0..80 {
-        if let Ok(stream) = rx.try_recv() {
-            if let Some(task) = stream.task {
-                if matches!(task.status.state, TaskStateWire::TaskStateCompleted) {
-                    saw_terminal = true;
-                    break;
-                }
-            }
+        if let Ok(stream) = rx.try_recv()
+            && let Some(task) = stream.task
+            && matches!(task.status.state, TaskStateWire::TaskStateCompleted)
+        {
+            saw_terminal = true;
+            break;
         }
-        if let Ok(task) = hub.get_task_wire(&resp.task_id) {
-            if matches!(task.status.state, TaskStateWire::TaskStateCompleted) {
-                saw_terminal = true;
-                break;
-            }
+        if let Ok(task) = hub.get_task_wire(&resp.task_id)
+            && matches!(task.status.state, TaskStateWire::TaskStateCompleted)
+        {
+            saw_terminal = true;
+            break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }

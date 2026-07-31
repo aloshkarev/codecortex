@@ -58,16 +58,19 @@ impl SledTaskStore {
         Ok(())
     }
 
-    pub fn update<F>(&self, id: &Uuid, f: F) -> Option<A2aTaskRecord>
+    pub fn update<F>(&self, id: &Uuid, f: F) -> Result<Option<A2aTaskRecord>>
     where
         F: FnOnce(&mut A2aTaskRecord),
     {
-        let updated = self.memory.update(id, f)?;
+        let Some(updated) = self.memory.update(id, f) else {
+            return Ok(None);
+        };
         let key = format!("{TASK_PREFIX}{id}");
-        if let Ok(bytes) = serde_json::to_vec(&updated) {
-            let _ = self.db.insert(key.as_bytes(), bytes);
-        }
-        Some(updated)
+        let bytes = serde_json::to_vec(&updated)?;
+        self.db
+            .insert(key.as_bytes(), bytes)
+            .context("sled update task")?;
+        Ok(Some(updated))
     }
 
     pub fn append_event(&self, task_id: &Uuid, envelope: &A2aEnvelope) -> Result<()> {
@@ -122,5 +125,40 @@ mod tests {
         }
         let store2 = SledTaskStore::open(&path).unwrap();
         assert!(store2.task_store().get(&task_id).is_some());
+    }
+
+    #[test]
+    fn sled_persists_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks_update.db");
+        let task_id = Uuid::new_v4();
+        {
+            let store = SledTaskStore::open(&path).unwrap();
+            store
+                .insert(A2aTaskRecord {
+                    id: task_id,
+                    context_id: Uuid::new_v4(),
+                    state: TaskState::Working,
+                    workflow: "consensus_review".to_string(),
+                    goal: "test".to_string(),
+                    artifacts: vec![],
+                    metadata: None,
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                    result: None,
+                    error: None,
+                })
+                .unwrap();
+
+            let updated = store
+                .update(&task_id, |rec| rec.state = TaskState::Completed)
+                .unwrap();
+            assert!(updated.is_some());
+            assert_eq!(updated.unwrap().state, TaskState::Completed);
+        }
+
+        let store2 = SledTaskStore::open(&path).unwrap();
+        let reloaded = store2.task_store().get(&task_id).unwrap();
+        assert_eq!(reloaded.state, TaskState::Completed);
     }
 }

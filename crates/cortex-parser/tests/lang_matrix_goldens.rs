@@ -2,7 +2,7 @@
 //! Runs without FalkorDB — pure parser surface.
 
 use cortex_core::{EdgeKind, EntityKind};
-use cortex_parser::{Parser, ParserRegistry};
+use cortex_parser::ParserRegistry;
 use std::path::Path;
 
 fn parse(path: &str, source: &str) -> cortex_parser::ParseResult {

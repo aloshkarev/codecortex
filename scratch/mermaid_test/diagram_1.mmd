@@ -1,0 +1,75 @@
+graph TD
+    subgraph Tier 1: Interface & Communication
+        CLI[cortex-cli]
+        MCP[cortex-mcp]
+        A2A[cortex-a2a]
+    end
+
+    subgraph Tier 2: Analysis & Workflows
+        ANALYZER[cortex-analyzer]
+        PIPELINE[cortex-pipeline]
+        BENCHES[cortex-benches]
+    end
+
+    subgraph Tier 3: Indexing Engine
+        INDEXER[cortex-indexer]
+    end
+
+    subgraph Tier 4: Shared Services & Frontends
+        PARSER[cortex-parser]
+        CLANG[cortex-clang]
+        GRAPH[cortex-graph]
+        VECTOR[cortex-vector]
+        WATCHER[cortex-watcher]
+    end
+
+    subgraph Tier 5: Core Domain & Foundations
+        CORE[cortex-core]
+    end
+
+    %% Tier 1 Dependencies
+    CLI --> INDEXER
+    CLI --> ANALYZER
+    CLI --> MCP
+    CLI --> WATCHER
+    CLI --> CORE
+    CLI --> A2A
+    CLI --> GRAPH
+    CLI --> VECTOR
+
+    MCP --> A2A
+    MCP --> ANALYZER
+    MCP --> CORE
+    MCP --> GRAPH
+    MCP --> INDEXER
+    MCP --> PARSER
+    MCP --> VECTOR
+    MCP --> WATCHER
+
+    A2A --> CORE
+
+    %% Tier 2 Dependencies
+    ANALYZER --> GRAPH
+    ANALYZER --> CORE
+
+    BENCHES --> CORE
+    BENCHES --> MCP
+    BENCHES --> PARSER
+    BENCHES --> PIPELINE
+    BENCHES --> VECTOR
+    BENCHES --> WATCHER
+
+    %% Tier 3 Dependencies
+    INDEXER --> ANALYZER
+    INDEXER --> CORE
+    INDEXER --> GRAPH
+    INDEXER --> PARSER
+    INDEXER --> CLANG
+
+    %% Tier 4 Dependencies
+    PARSER --> CORE
+    CLANG --> PARSER
+    CLANG --> CORE
+    GRAPH --> CORE
+    WATCHER --> INDEXER
+    WATCHER --> CORE

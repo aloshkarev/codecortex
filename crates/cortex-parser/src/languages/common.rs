@@ -41,26 +41,22 @@ fn call_qualifier(call_node: Node<'_>, src: &[u8]) -> Option<String> {
         };
         let pk = parent.kind();
         // self.foo / receiver.foo — only treat `self` as a special qualifier marker
-        if pk == "field_expression" {
-            if let Some(value) = parent.child_by_field_name("value") {
-                let t = node_text(value, src).trim();
-                if t == "self" || t == "Self" {
-                    return Some("self".to_string());
-                }
+        if pk == "field_expression" && let Some(value) = parent.child_by_field_name("value") {
+            let t = node_text(value, src).trim();
+            if t == "self" || t == "Self" {
+                return Some("self".to_string());
             }
         }
         // generic_function wrapping scoped_identifier: Type::method::<T>
-        if pk == "generic_function" {
-            if let Some(func) = parent.child_by_field_name("function") {
-                if func.kind() == "scoped_identifier" || func.kind() == "qualified_identifier" {
-                    if let Some(scope) = func.child_by_field_name("scope") {
-                        let t = node_text(scope, src).trim();
-                        let leaf = t.rsplit("::").next().unwrap_or(t).trim();
-                        if !leaf.is_empty() {
-                            return Some(leaf.to_string());
-                        }
-                    }
-                }
+        if pk == "generic_function"
+            && let Some(func) = parent.child_by_field_name("function")
+            && (func.kind() == "scoped_identifier" || func.kind() == "qualified_identifier")
+            && let Some(scope) = func.child_by_field_name("scope")
+        {
+            let t = node_text(scope, src).trim();
+            let leaf = t.rsplit("::").next().unwrap_or(t).trim();
+            if !leaf.is_empty() {
+                return Some(leaf.to_string());
             }
         }
         if pk == "scoped_identifier"
@@ -816,7 +812,7 @@ pub fn is_call_expression_callee(node: Node<'_>) -> bool {
 ///
 /// Rewrites edge endpoints that pointed at removed Function ids onto the surviving
 /// Method id so bulk edge MATCH does not silently drop CONTAINS/CALLS/HAS_PARAMETER.
-pub fn dedup_method_over_function(nodes: &mut Vec<CodeNode>, edges: &mut Vec<CodeEdge>) {
+pub fn dedup_method_over_function(nodes: &mut Vec<CodeNode>, edges: &mut [CodeEdge]) {
     let method_by_key: HashMap<(String, Option<u32>, Option<String>), String> = nodes
         .iter()
         .filter(|n| n.kind == EntityKind::Method)

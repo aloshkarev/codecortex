@@ -1467,6 +1467,7 @@ name = "cortex-cli"
 version = "1.2.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "clap_complete",
  "comfy-table",
@@ -1489,6 +1490,7 @@ dependencies = [
  "rustyline",
  "serde_json",
  "serde_yml",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
  "toml_edit 0.22.27",

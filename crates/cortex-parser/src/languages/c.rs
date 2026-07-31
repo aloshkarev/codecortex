@@ -612,7 +612,7 @@ fn stamp_c_static_from_snippet(result: &mut ParseResult) {
             .split(|c: char| c.is_whitespace() || c == '*' || c == '\n')
             .filter(|t| !t.is_empty())
             .collect();
-        if tokens.iter().any(|t| *t == "static") {
+        if tokens.contains(&"static") {
             n.properties.insert("is_static".into(), "true".into());
             n.properties.insert("linkage".into(), "internal".into());
         }
@@ -754,17 +754,17 @@ fn stamp_c_static_linkage(
                 result.nodes[i]
                     .properties
                     .insert("linkage".into(), "internal".into());
-            } else if let Some(line) = entity_line {
-                if let Some(i) = matches_idx.into_iter().find(|&i| {
+            } else if let Some(line) = entity_line
+                && let Some(i) = matches_idx.into_iter().find(|&i| {
                     result.nodes[i].line_number == Some(line)
-                }) {
-                    result.nodes[i]
-                        .properties
-                        .insert("is_static".into(), "true".into());
-                    result.nodes[i]
-                        .properties
-                        .insert("linkage".into(), "internal".into());
-                }
+                })
+            {
+                result.nodes[i]
+                    .properties
+                    .insert("is_static".into(), "true".into());
+                result.nodes[i]
+                    .properties
+                    .insert("linkage".into(), "internal".into());
             }
         }
     }

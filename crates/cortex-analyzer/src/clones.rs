@@ -41,11 +41,11 @@ fn hash_token(token: &str, seed: u64) -> u64 {
 }
 
 /// 64-slot MinHash signature.
-pub fn minhash_signature(tokens: &[String]) -> Vec<u64> {
-    let mut sig = vec![u64::MAX; MINHASH_SLOTS];
+pub fn minhash_signature(tokens: &[String]) -> Option<Vec<u64>> {
     if tokens.is_empty() {
-        return sig;
+        return None;
     }
+    let mut sig = vec![u64::MAX; MINHASH_SLOTS];
     for (slot, entry) in sig.iter_mut().enumerate() {
         for token in tokens {
             let h = hash_token(token, slot as u64);
@@ -54,10 +54,13 @@ pub fn minhash_signature(tokens: &[String]) -> Vec<u64> {
             }
         }
     }
-    sig
+    Some(sig)
 }
 
 fn jaccard_from_minhash(a: &[u64], b: &[u64]) -> f64 {
+    if a.iter().all(|&x| x == u64::MAX) || b.iter().all(|&y| y == u64::MAX) {
+        return 0.0;
+    }
     let matches = a.iter().zip(b.iter()).filter(|(x, y)| x == y).count();
     matches as f64 / MINHASH_SLOTS as f64
 }
@@ -82,14 +85,18 @@ pub fn find_clone_pairs(
     min_tokens: usize,
     jaccard_threshold: f64,
 ) -> Vec<CloneCandidate> {
+    let min_tok = min_tokens.max(1);
     let mut signatures: HashMap<String, (Vec<u64>, String)> = HashMap::new();
     let mut buckets: HashMap<u64, Vec<String>> = HashMap::new();
 
     for body in bodies {
-        if body.tokens.len() < min_tokens {
+        if body.tokens.is_empty() || body.tokens.len() < min_tok {
             continue;
         }
-        let sig = minhash_signature(&body.tokens);
+        let sig = match minhash_signature(&body.tokens) {
+            Some(s) => s,
+            None => continue,
+        };
         signatures.insert(body.id.clone(), (sig.clone(), body.path.clone()));
         for band_hash in lsh_bands(&sig) {
             buckets.entry(band_hash).or_default().push(body.id.clone());
@@ -105,11 +112,17 @@ pub fn find_clone_pairs(
         }
         for i in 0..ids.len() {
             for j in (i + 1)..ids.len() {
+                if ids[i] == ids[j] {
+                    continue;
+                }
                 let (a, b) = if ids[i] < ids[j] {
                     (ids[i].clone(), ids[j].clone())
                 } else {
                     (ids[j].clone(), ids[i].clone())
                 };
+                if a == b {
+                    continue;
+                }
                 if !seen_pairs.insert((a.clone(), b.clone())) {
                     continue;
                 }
@@ -181,5 +194,47 @@ mod tests {
         ];
         let pairs = find_clone_pairs(&bodies, 3, 0.85);
         assert_eq!(pairs.len(), 1);
+    }
+
+    #[test]
+    fn self_clone_filtered_out() {
+        let tokens = tokenize_body("fn test_func() { let val = 42; return val; }");
+        let bodies = vec![
+            FunctionBody {
+                id: "same_id".into(),
+                path: "file1.rs".into(),
+                tokens: tokens.clone(),
+            },
+            FunctionBody {
+                id: "same_id".into(),
+                path: "file2.rs".into(),
+                tokens,
+            },
+        ];
+        let pairs = find_clone_pairs(&bodies, 1, 0.85);
+        assert!(pairs.is_empty(), "Self-clones with id_a == id_b should be filtered out");
+    }
+
+    #[test]
+    fn empty_token_bodies_skipped() {
+        let empty_tokens = tokenize_body("x = y + z"); // all tokens <= 2 chars -> empty vector
+        assert!(empty_tokens.is_empty());
+        let bodies = vec![
+            FunctionBody {
+                id: "func_a".into(),
+                path: "a.rs".into(),
+                tokens: empty_tokens.clone(),
+            },
+            FunctionBody {
+                id: "func_b".into(),
+                path: "b.rs".into(),
+                tokens: empty_tokens,
+            },
+        ];
+        let pairs = find_clone_pairs(&bodies, 0, 0.0);
+        assert!(pairs.is_empty(), "Empty token bodies should not generate clone matches");
+        
+        let sig_empty = minhash_signature(&[]);
+        assert!(sig_empty.is_none());
     }
 }

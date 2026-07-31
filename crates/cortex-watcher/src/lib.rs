@@ -85,7 +85,7 @@
 //! ```
 
 pub mod daemon;
-mod debounce;
+pub mod debounce;
 pub mod filter;
 pub mod perf;
 mod registry;

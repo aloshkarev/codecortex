@@ -2,8 +2,7 @@
 
 /// Markdown body: supported surface, library version source, and known gaps.
 pub fn mcp_protocol_guide() -> String {
-    format!(
-        "# CodeCortex MCP protocol notes\n\n\
+    "# CodeCortex MCP protocol notes\n\n\
 ## Stack\n\n\
 - Rust MCP server uses the **rmcp** crate (workspace version; see root `Cargo.toml`).\n\
 - Capabilities declared in `CortexHandler::get_info`: tools, resources, resource subscriptions, prompts.\n\
@@ -37,8 +36,7 @@ and emit `partial` + `truncated_to_N` when results are clipped.\n\n\
 ## Operational knobs\n\n\
 - `CORTEX_MCP_PROFILE=strict`: tighter feature defaults (see `mcp_profile` module).\n\
 - `CORTEX_MCP_AUDIT_LOG=/path/to/audit.jsonl`: one JSON line per audited tool response (envelope tools).\n\
-- Per-tool feature flags: `CORTEX_FLAG_MCP_<NAME>_ENABLED` (see `FeatureFlags`).\n"
-    )
+- Per-tool feature flags: `CORTEX_FLAG_MCP_<NAME>_ENABLED` (see `FeatureFlags`).\n".to_string()
 }
 
 #[cfg(test)]

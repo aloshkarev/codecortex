@@ -232,13 +232,14 @@ impl ProjectAnalysisContext {
             if let (Some(from_path), Some(to_path)) = (
                 row.get("from_path").and_then(|v| v.as_str()),
                 row.get("to_path").and_then(|v| v.as_str()),
-            ) {
-                if !from_path.is_empty() && !to_path.is_empty() && from_path != to_path {
-                    index
-                        .call_path_edges
-                        .push((from_path.to_string(), to_path.to_string()));
-                    record_module_dep_from_paths(&mut index, from_path, to_path, repository_path);
-                }
+            ) && !from_path.is_empty()
+                && !to_path.is_empty()
+                && from_path != to_path
+            {
+                index
+                    .call_path_edges
+                    .push((from_path.to_string(), to_path.to_string()));
+                record_module_dep_from_paths(&mut index, from_path, to_path, repository_path);
             }
         }
 

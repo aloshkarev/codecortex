@@ -127,14 +127,14 @@ impl Default for TestWorkspace {
 /// Asserts that graph and vector freshness match the expected state symmetrically.
 pub fn assert_freshness_symmetry(report: &FreshnessReport, expected: IndexFreshness) {
     assert_eq!(
-        report.graph_freshness, expected,
+        report.graph, expected,
         "Graph freshness asymmetry! Expected {:?}, got {:?}",
-        expected, report.graph_freshness
+        expected, report.graph
     );
     assert_eq!(
-        report.vector_freshness, expected,
+        report.vector, expected,
         "Vector freshness asymmetry! Expected {:?}, got {:?}",
-        expected, report.vector_freshness
+        expected, report.vector
     );
 }
 
@@ -154,6 +154,6 @@ pub fn extension_for_language(lang: Language) -> &'static str {
         Language::Kotlin => "kt",
         Language::Swift => "swift",
         Language::Json => "json",
-        Language::Bash => "sh",
+        Language::Shell => "sh",
     }
 }

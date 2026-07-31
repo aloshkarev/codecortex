@@ -800,15 +800,16 @@ fn extract_class_info(lines: &[&str]) -> HashMap<String, ClassInfo> {
             brace_count += trimmed.matches('{').count() as i32;
             brace_count -= trimmed.matches('}').count() as i32;
 
-            let info = classes.get_mut(class_name).unwrap();
-            info.end_line = (i + 1) as u32;
+            if let Some(info) = classes.get_mut(class_name) {
+                info.end_line = (i + 1) as u32;
 
-            if is_method_definition(trimmed) {
-                info.methods.push(extract_method_name(trimmed));
-            }
+                if is_method_definition(trimmed) {
+                    info.methods.push(extract_method_name(trimmed));
+                }
 
-            if is_field_definition(trimmed) {
-                info.fields.push(extract_field_name(trimmed));
+                if is_field_definition(trimmed) {
+                    info.fields.push(extract_field_name(trimmed));
+                }
             }
 
             if brace_count == 0 {

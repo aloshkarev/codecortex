@@ -183,7 +183,7 @@ fn extract_bullet_section(text: &str, heading: &str) -> Vec<String> {
         None => return Vec::new(),
     };
     let rest = &text[start..];
-    let end = rest.find("\n## ").map(|i| i).unwrap_or(rest.len());
+    let end = rest.find("\n## ").unwrap_or(rest.len());
     rest[..end]
         .lines()
         .filter_map(|line| {

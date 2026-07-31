@@ -287,21 +287,24 @@ fn extract_class_signatures(lines: &[&str], lang: SourceLanguage) -> HashMap<Str
             brace_count += trimmed.matches('{').count() as i32;
             brace_count -= trimmed.matches('}').count() as i32;
 
-            let info = classes.get_mut(class_name).unwrap();
+            if let Some(info) = classes.get_mut(class_name) {
+                if is_method_line(trimmed, lang) {
+                    let method_name = extract_method_name(trimmed);
+                    info.methods.insert(method_name);
+                }
 
-            if is_method_line(trimmed, lang) {
-                let method_name = extract_method_name(trimmed);
-                info.methods.insert(method_name);
-            }
+                if is_field_line(trimmed) {
+                    let field_name = extract_field_name(trimmed);
+                    info.fields.insert(field_name);
+                }
 
-            if is_field_line(trimmed) {
-                let field_name = extract_field_name(trimmed);
-                info.fields.insert(field_name);
+                if brace_count == 0 && i > class_start {
+                    let groups = group_methods_by_prefix(&info.methods);
+                    info.method_groups = groups;
+                }
             }
 
             if brace_count == 0 && i > class_start {
-                let groups = group_methods_by_prefix(&info.methods);
-                info.method_groups = groups;
                 current_class = None;
             }
         }
@@ -520,8 +523,7 @@ fn extract_field_name(line: &str) -> String {
 
     // Java: private Type field;
     let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() >= 2 {
-        let last = parts.last().unwrap();
+    if parts.len() >= 2 && let Some(last) = parts.last() {
         return last.trim_end_matches(';').to_string();
     }
 

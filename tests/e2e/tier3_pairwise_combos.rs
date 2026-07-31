@@ -49,8 +49,8 @@ def messy_function(a, b, c, d, e, f, g):
         .parse_code(&file_path, python_code)
         .expect("Parser should parse python");
     assert!(
-        !parse_res.entities.is_empty(),
-        "Parser must extract entities"
+        !parse_res.nodes.is_empty(),
+        "Parser must extract nodes"
     );
 
     // 3. Analyzer stage (Code Smell & Maintainability Index)
@@ -81,8 +81,8 @@ async fn test_pairwise_core_graph_vector_freshness_lifecycle() {
         .unwrap();
 
     // 3. ASSERTIONS: PROJECT.md Contract 1 - Freshness symmetry (graph + vector both stale)
-    assert_eq!(report.graph_freshness, IndexFreshness::Stale);
-    assert_eq!(report.vector_freshness, IndexFreshness::Stale);
+    assert_eq!(report.graph, IndexFreshness::Stale);
+    assert_eq!(report.vector, IndexFreshness::Stale);
     assert!(oracle_verify_freshness_symmetry(&report));
 }
 
@@ -116,7 +116,7 @@ pub fn calculate_metrics(values: &[f64]) -> f64 {
         .expect("Rust parser required");
     let parse_res = parser.parse(rust_source, &file_path);
     assert!(
-        !parse_res.entities.is_empty(),
+        parse_res.is_ok(),
         "Parser must extract function entities"
     );
 
@@ -168,15 +168,14 @@ async fn test_pairwise_watcher_daemon_indexer_queue_flow() {
 
     // 4. DAEMON JOB QUEUE INTEGRATION: Construct mock job request
     let job_request = IndexJobRequest {
-        repo_path: "/tmp/mock_repo".to_string(),
+        repository_path: "/tmp/mock_repo".to_string(),
         branch: "main".to_string(),
-        mode: JobMode::Incremental,
-        priority: 1,
+        commit_hash: "head".to_string(),
+        mode: JobMode::Full,
     };
 
-    assert_eq!(job_request.repo_path, "/tmp/mock_repo");
+    assert_eq!(job_request.repository_path, "/tmp/mock_repo");
     assert_eq!(job_request.branch, "main");
-    assert_eq!(job_request.priority, 1);
 }
 
 #[tokio::test]

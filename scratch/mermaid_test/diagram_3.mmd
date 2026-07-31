@@ -1,0 +1,26 @@
+flowchart TD
+    subgraph Request & Scope
+        REQ[CLI / MCP Query] --> SCOPE[Scope Resolver: repo_path + branch]
+    end
+
+    subgraph Cypher Graph Analytics
+        SCOPE --> QUERY[Analyzer: Cypher Parameterized Query]
+        QUERY --> GRAPH[(FalkorDB Graph Store)]
+        GRAPH --> RAW[Raw Cypher Record Stream]
+    end
+
+    subgraph Metrics & Analysis Computation
+        RAW --> MARTIN[ArchitectureAnalyzer: Ca, Ce, I, A, D]
+        RAW --> HALSTEAD[metrics/halstead.rs: Halstead Volume V]
+        RAW --> MI_ENG[metrics/maintainability.rs: Maintainability Index MI]
+        RAW --> SMELL[SmellDetector: 20+ Code Smell Rules]
+    end
+
+    subgraph Scorecard Aggregation
+        MARTIN --> REPORT[ArchitectureQualityReport]
+        HALSTEAD --> REPORT
+        MI_ENG --> REPORT
+        SMELL --> REPORT
+    end
+
+    REPORT --> OUT[JSON / ANSI Table Output]

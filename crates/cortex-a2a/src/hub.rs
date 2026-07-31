@@ -211,7 +211,9 @@ impl A2aHub {
         F: FnOnce(&mut A2aTaskRecord),
     {
         if let Some(store) = &self.sled_store {
-            let _ = store.update(id, f);
+            if let Err(e) = store.update(id, f) {
+                tracing::error!("failed to persist task update in sled: {e}");
+            }
         } else {
             let _ = self.tasks.update(id, f);
         }

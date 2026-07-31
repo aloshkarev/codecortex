@@ -74,10 +74,16 @@ impl WorkflowEngine {
             let (idx, replies) = joined??;
             slots[idx] = Some(replies);
         }
-        Ok(slots
-            .into_iter()
-            .map(|s| s.expect("every index filled"))
-            .collect())
+        let mut results = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let replies = slot.ok_or_else(|| {
+                cortex_core::CortexError::Runtime(
+                    "incomplete parallel workflow execution: missing index slot".to_string(),
+                )
+            })?;
+            results.push(replies);
+        }
+        Ok(results)
     }
 
     async fn record_replies<F>(record: &mut F, ctx: &RoleContext, replies: &[A2aEnvelope])
@@ -153,5 +159,63 @@ mod tests {
                 .expect("dispatch");
         assert!(!replies.is_empty());
         assert!(recorded.len() > 1);
+    }
+
+    #[tokio::test]
+    async fn send_parallel_dispatches_in_order() {
+        let config = A2aConfig {
+            enabled: true,
+            force_in_process: true,
+            ..Default::default()
+        };
+        let bus = A2aBus::new();
+        let gateway = RoleGateway::new(config, bus, build_runners());
+        let ctx = RoleContext {
+            config: A2aConfig::default(),
+            services: Arc::new(NullA2aServices),
+            manifests: Arc::new(crate::manifest::RoleManifestRegistry::load(
+                &A2aConfig::default(),
+                None,
+            )),
+            session_id: "test_parallel".to_string(),
+            conversation_id: Uuid::new_v4(),
+            task_id: Uuid::new_v4(),
+            task: "fix parallel".to_string(),
+            budget_tokens: 4000,
+            include_paths: vec!["src/transport.rs".to_string()],
+            exclude_paths: Vec::new(),
+            target_symbol: None,
+            source_branch: None,
+            target_branch: None,
+            mode: None,
+            repo_root: None,
+            blackboard: None,
+            force_in_process: true,
+        };
+        let env1 = A2aEnvelope::new(
+            ctx.conversation_id,
+            AgentRole::Gateway,
+            AgentRole::PatchPlanner,
+            A2aPayload::TaskDelegation {
+                task_description: "task 1".to_string(),
+                context_capsule_uri: "codecortex://test1".to_string(),
+            },
+        )
+        .with_task_id(ctx.task_id);
+        let env2 = A2aEnvelope::new(
+            ctx.conversation_id,
+            AgentRole::Gateway,
+            AgentRole::Analyzer,
+            A2aPayload::TaskDelegation {
+                task_description: "task 2".to_string(),
+                context_capsule_uri: "codecortex://test2".to_string(),
+            },
+        )
+        .with_task_id(ctx.task_id);
+
+        let results = WorkflowEngine::send_parallel(gateway, |_| {}, vec![env1, env2], ctx)
+            .await
+            .expect("parallel dispatch");
+        assert_eq!(results.len(), 2);
     }
 }

@@ -1,0 +1,42 @@
+sequenceDiagram
+    autonumber
+    participant CLI as cortex-cli / User
+    participant Indexer as Indexer Engine
+    participant Sled as Sled Hashes DB
+    participant Rayon as Rayon Worker Pool
+    participant Spill as EdgeSpill Disk Storage
+    participant FalkorDB as FalkorDB Graph Store
+    participant LanceDB as LanceDB Vector Store
+
+    CLI->>Indexer: run_index(repo_path, config)
+    activate Indexer
+
+    Note over Indexer: Phase 1: Preflight
+    Indexer->>Indexer: BuildDetector::detect_build_system()
+
+    Note over Indexer: Phase 2: Discovery
+    Indexer->>Sled: Check file_hash(path)
+    Sled-->>Indexer: Return cached hashes (filter unchanged files)
+
+    Note over Indexer: Phase 3: Parsing
+    Indexer->>Rayon: Dispatch changed files to batch workers
+    activate Rayon
+    Rayon->>Rayon: Parse AST via cortex-parser / cortex-clang
+    Rayon-->>Indexer: Return (CodeNodes, CodeEdges)
+    deactivate Rayon
+
+    Note over Indexer: Phase 4: Persistence
+    Indexer->>FalkorDB: UNWIND upsert CodeNodes (batch <= 4096)
+    Indexer->>Spill: Write CodeEdges to temporary disk spill file
+    Indexer->>Spill: Replay sorted EdgeSpill streams to FalkorDB UNWIND
+    Indexer->>LanceDB: Upsert code snippet embeddings (1536-dim)
+
+    Note over Indexer: Phase 5: Linking
+    Indexer->>FalkorDB: Execute resolution passes (mod, include, implements, member_of, prototype)
+
+    Note over Indexer: Phase 6: Precomputation
+    Indexer->>FalkorDB: Compute Reachability (D1..D3) & MinHash Clone Pairs
+    Indexer->>FalkorDB: Mark BranchIndexRecord freshness = "fresh"
+
+    Indexer-->>CLI: Return IndexReport
+    deactivate Indexer

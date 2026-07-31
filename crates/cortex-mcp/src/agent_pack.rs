@@ -1538,22 +1538,20 @@ pub fn install_agent_pack(opts: AgentPackInstallOptions) -> Result<AgentPackInst
         .map_err(|e| e.to_string())?;
         // also write to .claude if exists or always a mcp
         let claude_dir = repo.join(".claude");
-        if claude_dir.exists() || true {
-            // always for project
-            let _ = std::fs::create_dir_all(&claude_dir);
-            let claude_p = claude_dir.join("mcp.json");
-            write_mcp_file(
-                &claude_p,
-                &repo_cwd,
-                &opts.mcp_command,
-                opts.overwrite,
-                opts.non_interactive,
-                &mut result.installed,
-                &mut result.skipped,
-                &mut result.backed_up,
-            )
-            .ok();
-        }
+        // always for project
+        let _ = std::fs::create_dir_all(&claude_dir);
+        let claude_p = claude_dir.join("mcp.json");
+        write_mcp_file(
+            &claude_p,
+            &repo_cwd,
+            &opts.mcp_command,
+            opts.overwrite,
+            opts.non_interactive,
+            &mut result.installed,
+            &mut result.skipped,
+            &mut result.backed_up,
+        )
+        .ok();
     }
 
     // Phase 1: profile-driven autoconfig — render tailored project guidance rule

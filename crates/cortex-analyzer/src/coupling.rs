@@ -440,6 +440,7 @@ impl CouplingAnalyzer {
         let mut lowlink: HashMap<String, usize> = HashMap::new();
         let mut sccs: Vec<Vec<String>> = Vec::new();
 
+        #[allow(clippy::too_many_arguments)]
         fn strongconnect(
             v: &str,
             deps: &HashMap<String, HashSet<String>>,
@@ -621,10 +622,10 @@ pub fn module_key_with_granularity(
         ModuleGranularity::Crate => {
             let mut best: Option<&str> = None;
             for root in crate_roots {
-                if rel == *root || rel.starts_with(&format!("{root}/")) {
-                    if best.map(|b| root.len() > b.len()).unwrap_or(true) {
-                        best = Some(root.as_str());
-                    }
+                if (rel == *root || rel.starts_with(&format!("{root}/")))
+                    && best.map(|b| root.len() > b.len()).unwrap_or(true)
+                {
+                    best = Some(root.as_str());
                 }
             }
             best.map(str::to_string)
@@ -682,14 +683,14 @@ pub fn discover_crate_roots(repository_path: &str) -> Vec<String> {
                 is_pkg = true;
             }
         }
-        if is_pkg {
-            if let Ok(rel) = dir.strip_prefix(root) {
-                let key = rel.to_string_lossy().replace('\\', "/");
-                if key.is_empty() {
-                    roots.push(".".to_string());
-                } else {
-                    roots.push(key);
-                }
+        if is_pkg
+            && let Ok(rel) = dir.strip_prefix(root)
+        {
+            let key = rel.to_string_lossy().replace('\\', "/");
+            if key.is_empty() {
+                roots.push(".".to_string());
+            } else {
+                roots.push(key);
             }
         }
         // Do not recurse into nested packages' whole trees for discovery of *this*

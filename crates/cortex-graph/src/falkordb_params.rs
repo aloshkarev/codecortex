@@ -106,7 +106,7 @@ pub fn prepare_cypher_query(
         .iter()
         .filter(|(_, v)| matches!(v, GraphParam::List(_) | GraphParam::Map(_)))
         .collect();
-    list_map.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()));
+    list_map.sort_by_key(|(b, _)| std::cmp::Reverse(b.len()));
 
     for (key, value) in list_map {
         let placeholder = format!("${key}");

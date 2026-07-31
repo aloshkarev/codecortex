@@ -61,13 +61,12 @@ async fn bus_supervisor_consumes_analyzer_inbox() {
 
     let mut saw_insight = false;
     for _ in 0..40 {
-        if let Ok(env) = sub.try_recv() {
-            if env.sender == AgentRole::Analyzer
-                && matches!(env.payload, A2aPayload::CodeInsight { .. })
-            {
-                saw_insight = true;
-                break;
-            }
+        if let Ok(env) = sub.try_recv()
+            && env.sender == AgentRole::Analyzer
+            && matches!(env.payload, A2aPayload::CodeInsight { .. })
+        {
+            saw_insight = true;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }

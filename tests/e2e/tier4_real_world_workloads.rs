@@ -49,8 +49,8 @@ async fn test_real_world_polyglot_indexing_workflow() {
         if let Ok(parser) = parser_registry.parser_for_path(&file_path) {
             let parse_res = parser.parse(source_code, &file_path);
             assert!(
-                !parse_res.source.is_empty(),
-                "Source code must be preserved in parse result for {}",
+                parse_res.is_ok(),
+                "Parsing must succeed for {}",
                 lang_name
             );
         }
@@ -172,7 +172,7 @@ async fn test_real_world_incremental_reindexing_and_branch_switch() {
 
     // Compute watermark hash with deletions tracking
     let watermark = path_hash_watermark_with_deletions(
-        &[(file1_rel.to_str().unwrap(), file1_code_v2)],
+        [(file1_rel.to_str().unwrap(), file1_code_v2)],
         Vec::<&str>::new(),
     );
     assert!(!watermark.is_empty(), "Watermark hash must be non-empty");

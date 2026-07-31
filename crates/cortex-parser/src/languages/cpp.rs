@@ -675,10 +675,8 @@ fn demote_unparented_methods(result: &mut ParseResult) {
             true
         } else if type_names.contains(&parent) {
             false
-        } else if namespace_names.contains(&parent) {
-            true
         } else {
-            false
+            namespace_names.contains(&parent)
         };
         if !should_demote {
             continue;

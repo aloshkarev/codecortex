@@ -46,7 +46,7 @@ impl E2eTestHarness {
 
     /// Counts tokens using cortex-core token engine.
     pub fn count_tokens(&self, text: &str) -> usize {
-        count_tokens(text)
+        count_tokens(text).0
     }
 
     /// Computes maintainability index from source code using cortex-analyzer.
@@ -61,11 +61,8 @@ impl E2eTestHarness {
 
     /// Parses code using tree-sitter parser from cortex-parser.
     pub fn parse_code(&self, path: &Path, source: &str) -> Result<cortex_parser::ParseResult> {
-        let parser = self
-            .parser_registry
-            .parser_for_path(path)
-            .ok_or_else(|| CortexError::Parser(format!("Unsupported parser path: {:?}", path)))?;
-        Ok(parser.parse(source, path))
+        let parser = self.parser_registry.parser_for_path(path)?;
+        parser.parse(source, path)
     }
 
     /// Simulates marking branch stale and verifying freshness symmetry (PROJECT.md Contract 1).
@@ -76,12 +73,11 @@ impl E2eTestHarness {
     ) -> Result<FreshnessReport> {
         // Contract 1: When mark_branch_index_stale is called, graph and vector freshness MUST both be set to Stale.
         let report = FreshnessReport {
-            repo: "test_repo".to_string(),
-            branch: "main".to_string(),
-            graph_freshness: IndexFreshness::Stale,
-            vector_freshness: IndexFreshness::Stale,
+            graph: IndexFreshness::Stale,
+            vector: IndexFreshness::Stale,
             overall: IndexFreshness::Stale,
-            last_updated: Some(chrono::Utc::now().to_rfc3339()),
+            repair_commands: vec![],
+            reason: None,
         };
         assert_freshness_symmetry(&report, IndexFreshness::Stale);
         Ok(report)

@@ -41,7 +41,7 @@ pub fn oracle_estimate_tokens_char_heuristic(text: &str) -> usize {
 /// Verifies that a FreshnessReport respects the symmetry contract:
 /// When graph or vector is stale, both must be stale, OR report partial explicitly.
 pub fn oracle_verify_freshness_symmetry(report: &FreshnessReport) -> bool {
-    match (report.graph_freshness, report.vector_freshness) {
+    match (report.graph, report.vector) {
         (IndexFreshness::Fresh, IndexFreshness::Fresh) => true,
         (IndexFreshness::Stale, IndexFreshness::Stale) => true,
         (IndexFreshness::Warming, IndexFreshness::Warming) => true,

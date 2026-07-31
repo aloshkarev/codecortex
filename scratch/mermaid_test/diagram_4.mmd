@@ -1,0 +1,37 @@
+sequenceDiagram
+    autonumber
+    participant Gateway as AgentRole::Gateway
+    participant Hub as A2aHub & SledTaskStore
+    participant Planner as AgentRole::PatchPlanner
+    participant Analyzer as AgentRole::Analyzer
+    participant Validator as AgentRole::Validator
+
+    Gateway->>Hub: spawn_session(consensus_review, task_desc)
+    activate Hub
+    Hub->>Hub: Persist initial TaskState::Pending in Sled
+
+    Hub->>Planner: Dispatch TaskDelegation via A2aBus
+    activate Planner
+    Planner->>Planner: Build PatchPlan (get_patch_context)
+    Planner-->>Hub: Emit StrategyProposal payload
+    deactivate Planner
+
+    Hub->>Analyzer: Dispatch StrategyProposal
+    activate Analyzer
+    Analyzer->>Analyzer: Evaluate structural impact & code smells
+    Analyzer-->>Hub: Emit CodeInsight (risk_level, suggested_action)
+    deactivate Analyzer
+
+    Hub->>Validator: Dispatch CodeInsight for validation
+    activate Validator
+    Validator->>Validator: Run build plan & test verification
+    Validator-->>Hub: Emit Accept / Reject vote
+    deactivate Validator
+
+    alt Vote == Accept
+        Hub->>Hub: Update TaskState::Completed
+        Hub-->>Gateway: Return CooperationArtifact (Consensus Approved)
+    else Vote == Reject & round < max_rounds
+        Hub->>Planner: Re-dispatch TaskDelegation with feedback
+    end
+    deactivate Hub

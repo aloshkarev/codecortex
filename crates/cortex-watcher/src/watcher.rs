@@ -27,18 +27,21 @@ impl WatchSession {
     }
 
     pub fn list(&self) -> Vec<PathBuf> {
-        self.watched_paths
+        let guard = self
+            .watched_paths
             .lock()
-            .map(|set| set.iter().cloned().collect())
-            .unwrap_or_default()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut paths: Vec<PathBuf> = guard.iter().cloned().collect();
+        paths.sort();
+        paths
     }
 
     #[instrument(skip(self), fields(path = %path.display()))]
     pub fn watch(&self, path: &Path) -> Result<()> {
-        let mut guard = self.watched_paths.lock().map_err(|e| {
-            warn!(error = %e, "Failed to acquire lock on watched_paths");
-            CortexError::Io(e.to_string())
-        })?;
+        let mut guard = self
+            .watched_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard.insert(cortex_core::canonicalize_lossy(path));
         info!(path = %path.display(), "Path added to watch list");
         Ok(())
@@ -46,10 +49,10 @@ impl WatchSession {
 
     #[instrument(skip(self), fields(path = %path.display()))]
     pub fn unwatch(&self, path: &Path) -> Result<bool> {
-        let mut guard = self.watched_paths.lock().map_err(|e| {
-            warn!(error = %e, "Failed to acquire lock on watched_paths");
-            CortexError::Io(e.to_string())
-        })?;
+        let mut guard = self
+            .watched_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let removed = guard.remove(&cortex_core::canonicalize_lossy(path));
         if removed {
             info!(path = %path.display(), "Path removed from watch list");
@@ -239,6 +242,26 @@ mod tests {
         // Update config watched_paths manually for test
         config.watched_paths = session.list();
         assert_eq!(config.watched_paths.len(), 2);
+    }
+
+    #[test]
+    fn watch_session_list_recovers_from_poisoned_lock() {
+        let config = test_config();
+        let session = WatchSession::new(&config);
+        session.watch(Path::new("/path/a")).unwrap();
+
+        // Intentionally poison the lock
+        let session_clone = session.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = session_clone.watched_paths.lock().unwrap();
+            panic!("Poisoning lock intentionally");
+        })
+        .join();
+
+        // Lock is now poisoned. list() should still recover paths, not return empty list.
+        let paths = session.list();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0], cortex_core::canonicalize_lossy(Path::new("/path/a")));
     }
 }
 
@@ -601,7 +624,7 @@ impl SmartWatchSession {
                 "Processing debounced event"
             );
 
-            index_changed_path(&indexer, &event.path, watched_roots, branch_state).await;
+            index_changed_path(indexer, &event.path, watched_roots, branch_state).await;
             processed += 1;
         }
         processed

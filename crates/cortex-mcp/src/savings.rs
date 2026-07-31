@@ -149,14 +149,14 @@ impl SavingsLedger {
         if !try_advisory_lock(&lock_path) {
             return Ok(());
         }
-        let result = (|| {
+        let result = {
             let _ = fs::remove_file(self.dir.join("savings.json"));
             let _ = fs::remove_file(self.dir.join("savings.jsonl"));
             self.totals = SavingsTotals::default();
             self.session = SessionCounters::default();
             self.pending.clear();
             Ok(())
-        })();
+        };
         let _ = fs::remove_file(&lock_path);
         result
     }
@@ -350,7 +350,7 @@ fn load_events(dir: &Path) -> Vec<SavingsEvent> {
     };
     BufReader::new(file)
         .lines()
-        .filter_map(|line| line.ok())
+        .map_while(Result::ok)
         .filter_map(|line| serde_json::from_str(&line).ok())
         .collect()
 }

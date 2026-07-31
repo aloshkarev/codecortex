@@ -387,14 +387,14 @@ async fn sample_missing_edge_endpoints(
         return Vec::new();
     };
     rows.into_iter()
-        .filter_map(|row| {
+        .map(|row| {
             let f = row.get("f").and_then(|v| v.as_str()).unwrap_or("?");
             let t = row.get("t").and_then(|v| v.as_str()).unwrap_or("?");
             let mf = row.get("mf").and_then(|v| v.as_bool()).unwrap_or(false);
             let mt = row.get("mt").and_then(|v| v.as_bool()).unwrap_or(false);
-            Some(format!(
+            format!(
                 "{f} -> {t} (miss_from={mf}, miss_to={mt})"
-            ))
+            )
         })
         .collect()
 }
@@ -1468,10 +1468,10 @@ impl GraphClient {
                 }
                 // TUs that include any header in that closure (impl files)
                 for h in &closure {
-                    if let Some(impls) = reverse_includes.get(h) {
-                        if impls.iter().any(|p| path_match(p, callee_path)) {
-                            return true;
-                        }
+                    if let Some(impls) = reverse_includes.get(h)
+                        && impls.iter().any(|p| path_match(p, callee_path))
+                    {
+                        return true;
                     }
                     // reverse_includes keys may not match path strings exactly
                     for (hk, impls) in &reverse_includes {
@@ -1581,31 +1581,30 @@ impl GraphClient {
                             None
                         }
                     });
-                if resolved_id.is_none() {
-                    if let Some(cands) = ids_by_name_path.get(&callee_name) {
-                        let local: Vec<String> = cands
-                            .iter()
-                            .filter(|(id, p)| {
-                                if static_ids.contains(id) {
-                                    path_in_static_neighborhood(&caller_path, p)
-                                } else {
-                                    path_in_neighborhood(&caller_path, p)
-                                }
-                            })
-                            .map(|(id, _)| id.clone())
-                            .collect();
-                        if let Some(id) = pick_preferred(&local) {
-                            resolved_id = Some(id);
-                        }
+                if resolved_id.is_none()
+                    && let Some(cands) = ids_by_name_path.get(&callee_name)
+                {
+                    let local: Vec<String> = cands
+                        .iter()
+                        .filter(|(id, p)| {
+                            if static_ids.contains(id) {
+                                path_in_static_neighborhood(&caller_path, p)
+                            } else {
+                                path_in_neighborhood(&caller_path, p)
+                            }
+                        })
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    if let Some(id) = pick_preferred(&local) {
+                        resolved_id = Some(id);
                     }
                 }
                 // Never use global unique-name for static-only collisions.
-                if resolved_id.is_none() {
-                    if let Some(id) = unique_name.get(&callee_name) {
-                        if !static_ids.contains(id) {
-                            resolved_id = Some(id.clone());
-                        }
-                    }
+                if resolved_id.is_none()
+                    && let Some(id) = unique_name.get(&callee_name)
+                    && !static_ids.contains(id)
+                {
+                    resolved_id = Some(id.clone());
                 }
                 match resolved_id {
                     Some(callee) => rewrites.push(Rewrite {

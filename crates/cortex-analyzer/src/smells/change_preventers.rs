@@ -251,14 +251,14 @@ fn extract_classes(lines: &[&str], lang: SourceLanguage) -> HashMap<String, Clas
             brace_count += trimmed.matches('{').count() as i32;
             brace_count -= trimmed.matches('}').count() as i32;
 
-            let info = classes.get_mut(class_name).unwrap();
+            if let Some(info) = classes.get_mut(class_name) {
+                if is_method_definition(trimmed, lang) {
+                    info.methods.push(extract_method_name(trimmed));
+                }
 
-            if is_method_definition(trimmed, lang) {
-                info.methods.push(extract_method_name(trimmed));
-            }
-
-            if is_field_definition(trimmed) {
-                info.fields.push(extract_field_name(trimmed));
+                if is_field_definition(trimmed) {
+                    info.fields.push(extract_field_name(trimmed));
+                }
             }
 
             if brace_count == 0 && i > class_start {

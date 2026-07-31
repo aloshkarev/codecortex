@@ -42,7 +42,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
-use tracing::{info, warn};
+use tracing::info;
 
 /// Table name for vector documents
 const TABLE_NAME: &str = "vectors";

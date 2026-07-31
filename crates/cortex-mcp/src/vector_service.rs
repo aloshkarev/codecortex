@@ -47,7 +47,7 @@ impl VectorService {
     /// Respects `[llm] provider`: when set to `"ollama"`, uses Ollama even if `OPENAI_API_KEY`
     /// is set in the environment (previously the env key always forced OpenAI).
     fn use_rrf_fusion(config: &CortexConfig) -> bool {
-        config.vector.hybrid_fusion.to_ascii_lowercase() != "legacy"
+        !config.vector.hybrid_fusion.eq_ignore_ascii_case("legacy")
     }
 
     pub fn build_embedder(config: &CortexConfig) -> Result<Arc<dyn Embedder>, String> {
@@ -298,10 +298,8 @@ impl VectorService {
                     continue;
                 }
             }
-            if let Some(max) = max_files {
-                if scanned_files >= max {
-                    break;
-                }
+            if max_files.is_some_and(|max| scanned_files >= max) {
+                break;
             }
             scanned_files += 1;
             match build_file_document(&file, repository, branch, revision) {

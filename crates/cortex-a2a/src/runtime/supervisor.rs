@@ -19,6 +19,7 @@ pub struct BusSupervisor;
 
 impl BusSupervisor {
     /// Spawn one tokio task per role inbox that has a registered runner.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         bus: A2aBus,
         runners: Vec<Arc<dyn RoleRunner>>,

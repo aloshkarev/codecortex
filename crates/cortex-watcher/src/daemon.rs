@@ -192,11 +192,14 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> Res
 fn open_db(paths: &DaemonPaths) -> Result<Connection> {
     ensure_layout(paths)?;
     let conn = Connection::open(&paths.db_path).map_err(db_err)?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))
+        .map_err(db_err)?;
     conn.execute_batch(
         "
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
         PRAGMA foreign_keys=ON;
+        PRAGMA busy_timeout = 5000;
 
         CREATE TABLE IF NOT EXISTS daemon_meta (
             key TEXT PRIMARY KEY,
@@ -989,7 +992,7 @@ async fn process_pending_jobs_async(
     }
     let mut started = 0usize;
     while let Some(res) = join.join_next().await {
-        if let Some(_) = res.map_err(|e| CortexError::Io(format!("daemon worker task: {e}")))?? {
+        if res.map_err(|e| CortexError::Io(format!("daemon worker task: {e}")))??.is_some() {
             started += 1
         }
     }
@@ -1008,15 +1011,15 @@ fn process_next_pending_job(conn: &mut Connection, executable: &Path) -> Result<
             "
             SELECT COUNT(*)
             FROM index_jobs
-            WHERE repository_path = ?1 AND status = ?2
+            WHERE repository_path = ?1 AND status = ?2 AND id != ?3
             ",
-            params![job.repository_path, JOB_RUNNING],
+            params![job.repository_path, JOB_RUNNING, job.id],
             |row| row.get(0),
         )
         .map_err(db_err)?;
-    // Count includes this job (already claimed as running). Allow up to max_parallel;
-    // only re-queue when concurrent runners for the repo exceed the policy cap.
-    if (running_for_repo as usize) > policy.max_parallel_index_jobs {
+    // Excludes this job (already claimed as running). Allow up to max_parallel;
+    // only re-queue when concurrent other runners for the repo meet or exceed the policy cap.
+    if (running_for_repo as usize) >= policy.max_parallel_index_jobs {
         let now = Utc::now().to_rfc3339();
         let next_attempt = (Utc::now() + ChronoDuration::seconds(2)).to_rfc3339();
         conn.execute(
@@ -1742,6 +1745,76 @@ mod tests {
         assert!(
             status == JOB_FAILED || status == JOB_RUNNING || status == JOB_COMPLETED,
             "unexpected status after solo process attempt: {status}"
+        );
+    }
+
+    #[test]
+    fn second_job_throttled_when_another_job_running() {
+        let dir = tempdir().unwrap();
+        let paths = DaemonPaths::from_root(dir.path());
+        let mut conn = open_db(&paths).unwrap();
+        let now = Utc::now().to_rfc3339();
+
+        // Job 1 is already RUNNING for /repo
+        conn.execute(
+            "
+            INSERT INTO index_jobs(
+                id, dedupe_key, repository_path, branch, commit_hash, mode, status,
+                created_at, updated_at, attempts, next_attempt_at, worker_id
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 1, NULL, ?9)
+            ",
+            params![
+                "running-job",
+                "/repo::main::111::full",
+                "/repo",
+                "main",
+                "111",
+                JobMode::Full.to_string(),
+                JOB_RUNNING,
+                now,
+                "pid:1234"
+            ],
+        )
+        .unwrap();
+
+        // Job 2 is PENDING for /repo
+        conn.execute(
+            "
+            INSERT INTO index_jobs(
+                id, dedupe_key, repository_path, branch, commit_hash, mode, status,
+                created_at, updated_at, attempts, next_attempt_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 0, NULL)
+            ",
+            params![
+                "second-job",
+                "/repo::main::222::incremental",
+                "/repo",
+                "main",
+                "222",
+                JobMode::IncrementalDiff.to_string(),
+                JOB_PENDING,
+                now
+            ],
+        )
+        .unwrap();
+
+        let fake_executable = dir.path().join("missing-executable");
+        let result = process_next_pending_job(&mut conn, &fake_executable).unwrap();
+        assert!(result.is_some());
+
+        // second-job should be throttled back to PENDING because running-job is active
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM index_jobs WHERE id = ?1",
+                params!["second-job"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            status, JOB_PENDING,
+            "second job must be throttled back to pending when max_parallel=1 limit is reached"
         );
     }
 }
