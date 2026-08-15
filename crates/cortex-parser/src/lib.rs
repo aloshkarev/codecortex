@@ -51,7 +51,9 @@ mod parse_pool;
 mod parser_impl;
 mod registry;
 pub mod signature;
+pub mod telemetry;
 
 pub use parser_impl::{ParseResult, Parser};
 pub use registry::ParserRegistry;
 pub use signature::{Parameter, SelfType, Signature, SignatureExtractor, Visibility};
+pub use telemetry::{CallName, CallNameSite, extract_call_name_args};
