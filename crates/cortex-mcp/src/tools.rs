@@ -600,9 +600,12 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
                 "Detect span names built with format! that static indexing cannot extract.".to_string(),
                 "Find extractable literals missing from the graph.".to_string(),
             ],
-            avoid_when: vec!["Do not treat an empty dynamic_span_sites list as proof of full runtime coverage.".to_string()],
+            avoid_when: vec![
+                "Do not treat an empty dynamic_span_sites list as proof of full runtime coverage.".to_string(),
+                "Do not treat missing[]/extra[] as high-confidence when index freshness is not fresh.".to_string(),
+            ],
             preconditions: vec![".cortex/span-extractors.toml in the indexed repo.".to_string()],
-            follow_ups: vec!["find_span_emitters".to_string()],
+            follow_ups: vec!["find_span_emitters".to_string(), "explain_index_freshness".to_string()],
             example: serde_json::json!({"budget_tokens": 3000}),
         },
         "check_architecture_drift" => ToolGuidance {
@@ -614,6 +617,7 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
             ],
             avoid_when: vec![
                 "Do not treat a stale-index warn as a pass.".to_string(),
+                "Layer checks match `path CONTAINS <crate>` (no Module.crate property); substring collisions (e.g. wmg-cp vs wmg-cp-bin) and misses are possible.".to_string(),
             ],
             preconditions: vec![
                 "Fresh graph index and a baseline JSON/TSV path.".to_string(),

@@ -92,8 +92,8 @@ use cortex_analyzer::{
     detect_feature_envy, detect_feature_envy_with_context, detect_inappropriate_intimacy,
     detect_inappropriate_intimacy_with_context, detect_shotgun_surgery,
     detect_shotgun_surgery_with_context, ArchitectureBaseline, DriftVerdict,
-    compare_architecture_drift, layer_constraint_cypher, layer_hits_from_rows,
-    snapshots_from_modules,
+    compare_architecture_drift, crates_from_changed_paths, layer_constraint_query,
+    layer_hits_from_rows, snapshots_from_modules,
 };
 use cortex_core::{CortexConfig, FileChangeType, FileDiff, GitOperations, SearchKind};
 use cortex_graph::{
@@ -856,6 +856,9 @@ enum AnalyzeCommand {
         /// Compare against a shrink-only metrics baseline (JSON or TSV) and print a drift verdict
         #[arg(long)]
         baseline: Option<String>,
+        /// Changed file paths; only intersecting crates are scored (repeatable). Same as MCP `changed_paths`.
+        #[arg(long = "changed-path", value_name = "PATH")]
+        changed_paths: Vec<String>,
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
     },
@@ -2965,6 +2968,7 @@ async fn run_analyze(
         min_instability,
         granularity,
         baseline,
+        changed_paths,
         filters,
     } = &command
     {
@@ -2976,6 +2980,7 @@ async fn run_analyze(
             *min_instability,
             granularity,
             baseline.as_deref(),
+            changed_paths,
             &filters.to_filters(),
             format,
             scope,
@@ -3297,6 +3302,7 @@ async fn run_analyze_architecture(
     min_instability: Option<f64>,
     granularity: &str,
     baseline: Option<&str>,
+    changed_paths: &[String],
     filters: &AnalyzePathFilters,
     format: OutputFormat,
     scope: &ProjectScope,
@@ -3369,14 +3375,29 @@ async fn run_analyze_architecture(
         if freshness == "fresh" {
             if let Ok(graph) = GraphClient::connect(config).await {
                 for constraint in &loaded.layer_constraints {
-                    let cypher = layer_constraint_cypher(constraint);
-                    if let Ok(rows) = graph.raw_query(&cypher).await {
+                    let query = layer_constraint_query(constraint)
+                        .map_err(|e| anyhow::anyhow!("invalid layer constraint: {e}"))?;
+                    if let Ok(rows) = graph
+                        .query_with_params(&query.cypher, query.params_for_graph())
+                        .await
+                    {
                         layer_hits.extend(layer_hits_from_rows(constraint, &rows));
                     }
                 }
             }
         }
-        let drift = compare_architecture_drift(&loaded, &snapshots, &layer_hits, &freshness, None);
+        let changed = if changed_paths.is_empty() {
+            None
+        } else {
+            Some(crates_from_changed_paths(changed_paths))
+        };
+        let drift = compare_architecture_drift(
+            &loaded,
+            &snapshots,
+            &layer_hits,
+            &freshness,
+            changed.as_deref(),
+        );
         output
             .as_object_mut()
             .expect("object")
@@ -8102,6 +8123,47 @@ mod tests {
         assert!(subcommands.contains(&"similar"));
         assert!(subcommands.contains(&"shared-deps"));
         assert!(subcommands.contains(&"compare-api"));
+    }
+
+    #[test]
+    fn architecture_command_parses_changed_path() {
+        use clap::Parser;
+
+        let cli = Cli::parse_from([
+            "cortex",
+            "analyze",
+            "architecture",
+            ".",
+            "--baseline",
+            "docs/architecture/metrics-baseline.json",
+            "--changed-path",
+            "crates/wmg-cp/src/lib.rs",
+            "--changed-path",
+            "crates/wmg-up/src/fwd.rs",
+        ]);
+        match cli.command {
+            Commands::Analyze { command } => match *command {
+                AnalyzeCommand::Architecture {
+                    baseline,
+                    changed_paths,
+                    ..
+                } => {
+                    assert_eq!(
+                        baseline.as_deref(),
+                        Some("docs/architecture/metrics-baseline.json")
+                    );
+                    assert_eq!(
+                        changed_paths,
+                        vec![
+                            "crates/wmg-cp/src/lib.rs".to_string(),
+                            "crates/wmg-up/src/fwd.rs".to_string()
+                        ]
+                    );
+                }
+                _ => panic!("expected analyze architecture command"),
+            },
+            _ => panic!("expected analyze command"),
+        }
     }
 
     #[test]

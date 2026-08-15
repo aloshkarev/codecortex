@@ -6927,7 +6927,7 @@ agents = [{}]
     }
 
     #[tool(
-        description = "Compare span coverage: graph span names vs source scan. Returns missing literals and dynamic_span_sites for format!/non-literal names."
+        description = "Compare span coverage: graph span names vs source scan. Returns missing literals and dynamic_span_sites for format!/non-literal names. When index freshness is not fresh, missing/extra are not high-confidence claims."
     )]
     async fn check_span_coverage(
         &self,
@@ -6937,7 +6937,7 @@ agents = [{}]
     }
 
     #[tool(
-        description = "Shrink-only architecture drift gate against a metrics baseline. Refuses a high-confidence verdict when index freshness is not fresh. Reports pass/warn/fail with violations and deltas."
+        description = "Shrink-only architecture drift gate against a metrics baseline. Refuses a high-confidence verdict when index freshness is not fresh. Layer matching uses path CONTAINS (not a crate property), so substring false-positives/misses are possible. Reports pass/warn/fail with violations, deltas, and unevaluated new/removed crates."
     )]
     async fn check_architecture_drift(
         &self,

@@ -88,8 +88,9 @@ pub use architecture::{
 };
 pub use architecture_drift::{
     ArchitectureBaseline, ArchitectureDriftReport, CrateBaseline, CrateSnapshot, DriftRules,
-    DriftVerdict, LayerConstraint, LayerViolationHit, compare_architecture_drift,
-    layer_constraint_cypher, layer_hits_from_rows, snapshots_from_modules,
+    DriftVerdict, LayerConstraint, LayerConstraintQuery, LayerViolationHit,
+    compare_architecture_drift, crates_from_changed_paths, layer_constraint_query,
+    layer_hits_from_rows, snapshots_from_modules,
 };
 pub use clones::{CloneCandidate, FunctionBody, find_clone_pairs, tokenize_body};
 pub use code_smells::{

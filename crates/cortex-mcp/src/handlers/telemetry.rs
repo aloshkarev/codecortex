@@ -2,20 +2,25 @@
 
 use crate::contracts::EnvelopeBuilder;
 use crate::handler::{CortexHandler, resolve_repo_scope};
-use crate::intelligence::{apply_high_confidence_freshness_guard, repo_envelope_freshness};
+use crate::intelligence::{
+    HighConfidenceImpactGuard, annotate_relationship_payload,
+    apply_high_confidence_freshness_guard, parse_freshness_label, repo_envelope_freshness,
+};
 use crate::requests::{
     CheckArchitectureDriftReq, CheckSpanCoverageReq, FindSpanEmittersReq, ListTelemetrySpansReq,
 };
 use cortex_analyzer::{
     Analyzer, ArchitectureAnalyzeOptions, ArchitectureAnalyzer, ArchitectureBaseline,
-    ModuleGranularity, ProjectAnalysisContext, compare_architecture_drift, layer_constraint_cypher,
-    layer_hits_from_rows, snapshots_from_modules,
+    ModuleGranularity, ProjectAnalysisContext, compare_architecture_drift,
+    crates_from_changed_paths, layer_constraint_query, layer_hits_from_rows,
+    snapshots_from_modules,
 };
 use cortex_core::count_tokens;
+use cortex_graph::GraphClient;
 use cortex_indexer::{TelemetryExtractors, span_coverage_report};
 use rmcp::ErrorData as McpError;
 use rmcp::model::CallToolResult;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -25,6 +30,45 @@ fn emitter_limit(budget_tokens: Option<u64>) -> usize {
         Some(n) => ((n as usize) / 40).clamp(5, 200),
         None => 50,
     }
+}
+
+/// Stamp telemetry payloads with the same freshness guard as architecture drift.
+///
+/// Automatic CI/orchestrator callers of `check_span_coverage` will not consult
+/// `index_status` themselves; a stale graph must not present `missing[]` /
+/// `extra[]` as high-confidence coverage.
+fn apply_telemetry_freshness(
+    tool: &str,
+    freshness_label: &str,
+    payload: &mut Value,
+) -> HighConfidenceImpactGuard {
+    let guard = apply_high_confidence_freshness_guard(freshness_label, tool);
+    annotate_relationship_payload(payload, &guard);
+    guard
+}
+
+async fn repo_freshness(client: &GraphClient, repo_scope: &str) -> (String, Vec<String>) {
+    repo_envelope_freshness(client, repo_scope, &[repo_scope.to_string()])
+        .await
+        .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()))
+}
+
+fn telemetry_envelope(
+    started: Instant,
+    tool: &str,
+    freshness_label: &str,
+    guard: &HighConfidenceImpactGuard,
+    mut warnings: Vec<String>,
+    payload: Value,
+) -> CallToolResult {
+    warnings.extend(guard.warnings.iter().cloned());
+    EnvelopeBuilder::new(started)
+        .audit_tool(tool)
+        .cost_class("bounded")
+        .freshness(parse_freshness_label(freshness_label))
+        .partial(guard.partial)
+        .warnings(warnings)
+        .success(payload)
 }
 
 pub(crate) async fn find_span_emitters(
@@ -41,6 +85,7 @@ pub(crate) async fn find_span_emitters(
     }
     let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
     let client = h.graph_client().await?;
+    let (freshness_label, warnings) = repo_freshness(&client, &repo_scope).await;
     let analyzer = Analyzer::new(client).with_repository_scope(repo_scope.clone(), None);
     let include_callers = req.include_callers.unwrap_or(false);
     let limit = emitter_limit(req.budget_tokens);
@@ -54,14 +99,20 @@ pub(crate) async fn find_span_emitters(
     {
         emitters.pop();
     }
-    Ok(EnvelopeBuilder::new(started)
-        .audit_tool("find_span_emitters")
-        .cost_class("bounded")
-        .success(json!({
-            "span_name": req.span_name,
-            "emitters": emitters,
-            "count": emitters.len(),
-        })))
+    let mut payload = json!({
+        "span_name": req.span_name,
+        "emitters": emitters,
+        "count": emitters.len(),
+    });
+    let guard = apply_telemetry_freshness("find_span_emitters", &freshness_label, &mut payload);
+    Ok(telemetry_envelope(
+        started,
+        "find_span_emitters",
+        &freshness_label,
+        &guard,
+        warnings,
+        payload,
+    ))
 }
 
 pub(crate) async fn list_telemetry_spans(
@@ -71,19 +122,26 @@ pub(crate) async fn list_telemetry_spans(
     let started = Instant::now();
     let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
     let client = h.graph_client().await?;
+    let (freshness_label, warnings) = repo_freshness(&client, &repo_scope).await;
     let analyzer = Analyzer::new(client).with_repository_scope(repo_scope, None);
     let limit = req.limit.unwrap_or(200).clamp(1, 2000) as usize;
     let spans = analyzer
         .list_telemetry_spans(req.crate_filter.as_deref(), limit)
         .await
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-    Ok(EnvelopeBuilder::new(started)
-        .audit_tool("list_telemetry_spans")
-        .cost_class("bounded")
-        .success(json!({
-            "spans": spans,
-            "count": spans.len(),
-        })))
+    let mut payload = json!({
+        "spans": spans,
+        "count": spans.len(),
+    });
+    let guard = apply_telemetry_freshness("list_telemetry_spans", &freshness_label, &mut payload);
+    Ok(telemetry_envelope(
+        started,
+        "list_telemetry_spans",
+        &freshness_label,
+        &guard,
+        warnings,
+        payload,
+    ))
 }
 
 pub(crate) async fn check_span_coverage(
@@ -103,6 +161,8 @@ pub(crate) async fn check_span_coverage(
     }
     let scan = extractors.scan_tree(Path::new(&repo_scope));
     let client = h.graph_client().await?;
+    let (freshness_label, freshness_warnings) = repo_freshness(&client, &repo_scope).await;
+    warnings.extend(freshness_warnings);
     let analyzer = Analyzer::new(client).with_repository_scope(repo_scope, None);
     let graph_names = analyzer
         .list_telemetry_span_names()
@@ -115,13 +175,16 @@ pub(crate) async fn check_span_coverage(
     {
         report.dynamic_span_sites.pop();
     }
-    let mut b = EnvelopeBuilder::new(started)
-        .audit_tool("check_span_coverage")
-        .cost_class("bounded");
-    for w in warnings {
-        b = b.warning(w);
-    }
-    Ok(b.success(json!(report)))
+    let mut payload = json!(report);
+    let guard = apply_telemetry_freshness("check_span_coverage", &freshness_label, &mut payload);
+    Ok(telemetry_envelope(
+        started,
+        "check_span_coverage",
+        &freshness_label,
+        &guard,
+        warnings,
+        payload,
+    ))
 }
 
 pub(crate) async fn check_architecture_drift(
@@ -138,10 +201,7 @@ pub(crate) async fn check_architecture_drift(
     }
     let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
     let client = h.graph_client().await?;
-    let (freshness_label, mut warnings) =
-        repo_envelope_freshness(&client, &repo_scope, &[repo_scope.clone()])
-            .await
-            .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+    let (freshness_label, mut warnings) = repo_freshness(&client, &repo_scope).await;
     let guard = apply_high_confidence_freshness_guard(&freshness_label, "check_architecture_drift");
     warnings.extend(guard.warnings.iter().cloned());
 
@@ -159,14 +219,13 @@ pub(crate) async fn check_architecture_drift(
 
     if freshness_label != "fresh" {
         let report = compare_architecture_drift(&baseline, &[], &[], &freshness_label, None);
-        let mut b = EnvelopeBuilder::new(started)
+        return Ok(EnvelopeBuilder::new(started)
             .audit_tool("check_architecture_drift")
             .cost_class("expensive")
-            .partial(true);
-        for w in warnings {
-            b = b.warning(w);
-        }
-        return Ok(b.success(json!(report)));
+            .freshness(parse_freshness_label(&freshness_label))
+            .partial(true)
+            .warnings(warnings)
+            .success(json!(report)));
     }
 
     let branch = cortex_core::GitOperations::new(Path::new(&repo_scope))
@@ -192,8 +251,20 @@ pub(crate) async fn check_architecture_drift(
 
     let mut layer_hits = Vec::new();
     for constraint in &baseline.layer_constraints {
-        let cypher = layer_constraint_cypher(constraint);
-        if let Ok(rows) = client.raw_query(&cypher).await {
+        let query = match layer_constraint_query(constraint) {
+            Ok(q) => q,
+            Err(e) => {
+                return Ok(EnvelopeBuilder::new(started).error(
+                    "INVALID_ARGUMENT",
+                    format!("invalid layer constraint: {e}"),
+                    None,
+                ));
+            }
+        };
+        if let Ok(rows) = client
+            .query_with_params(&query.cypher, query.params_for_graph())
+            .await
+        {
             layer_hits.extend(layer_hits_from_rows(constraint, &rows));
         }
     }
@@ -205,13 +276,12 @@ pub(crate) async fn check_architecture_drift(
         "fresh",
         changed.as_deref(),
     );
-    let mut b = EnvelopeBuilder::new(started)
+    Ok(EnvelopeBuilder::new(started)
         .audit_tool("check_architecture_drift")
-        .cost_class("expensive");
-    for w in warnings {
-        b = b.warning(w);
-    }
-    Ok(b.success(json!(drift)))
+        .cost_class("expensive")
+        .freshness(parse_freshness_label(&freshness_label))
+        .warnings(warnings)
+        .success(json!(drift)))
 }
 
 fn resolve_baseline_path(repo: &str, baseline: &str) -> PathBuf {
@@ -223,25 +293,53 @@ fn resolve_baseline_path(repo: &str, baseline: &str) -> PathBuf {
     }
 }
 
-fn crates_from_changed_paths(paths: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for p in paths {
-        let mut parts = p.split(['/', '\\']);
-        while let Some(seg) = parts.next() {
-            if seg == "crates"
-                && let Some(name) = parts.next()
-            {
-                if !out.iter().any(|c: &String| c == name) {
-                    out.push(name.to_string());
-                }
-                break;
-            }
-        }
-        if out.is_empty() {
-            if let Some(name) = Path::new(p).file_name().and_then(|s| s.to_str()) {
-                out.push(name.to_string());
-            }
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::intelligence::HighConfidenceClaims;
+
+    #[test]
+    fn stale_span_coverage_is_not_high_confidence() {
+        let mut payload = json!({
+            "missing": ["wmg.attach"],
+            "extra": [],
+        });
+        let guard = apply_telemetry_freshness("check_span_coverage", "stale", &mut payload);
+        assert_eq!(guard.claims, HighConfidenceClaims::Refused);
+        assert!(guard.partial);
+        assert!(
+            guard.warnings.iter().any(|w| w.contains("stale")),
+            "{:?}",
+            guard.warnings
+        );
+        assert_eq!(payload["high_confidence_claims"], "refused");
+        assert_eq!(payload["missing"][0], "wmg.attach");
     }
-    out
+
+    #[test]
+    fn stale_find_span_emitters_is_not_high_confidence() {
+        let mut payload = json!({"emitters": [], "count": 0});
+        let guard = apply_telemetry_freshness("find_span_emitters", "stale", &mut payload);
+        assert_eq!(guard.claims, HighConfidenceClaims::Refused);
+        assert_eq!(payload["high_confidence_claims"], "refused");
+    }
+
+    #[test]
+    fn stale_list_telemetry_spans_is_not_high_confidence() {
+        let mut payload = json!({"spans": [], "count": 0});
+        let guard = apply_telemetry_freshness("list_telemetry_spans", "unknown", &mut payload);
+        assert_eq!(guard.claims, HighConfidenceClaims::Limited);
+        assert_eq!(payload["high_confidence_claims"], "limited");
+        assert!(guard.warnings.iter().any(|w| w.contains("unknown")));
+    }
+
+    #[test]
+    fn fresh_telemetry_keeps_high_confidence() {
+        let mut payload = json!({"missing": [], "extra": []});
+        let guard = apply_telemetry_freshness("check_span_coverage", "fresh", &mut payload);
+        assert_eq!(guard.claims, HighConfidenceClaims::Allowed);
+        assert!(!guard.partial);
+        assert!(guard.warnings.is_empty());
+        assert!(payload.get("high_confidence_claims").is_none());
+    }
 }

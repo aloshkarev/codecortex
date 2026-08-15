@@ -5,6 +5,7 @@
 //! shrink-only baseline with a current snapshot and refuses a high-confidence
 //! verdict when index freshness is not `fresh`.
 
+use cortex_core::EdgeKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -157,6 +158,13 @@ pub struct ArchitectureDriftReport {
     pub deltas: Vec<MetricDelta>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Crates present in the current snapshot but absent from the baseline.
+    /// They are not scored; the operator should extend the baseline.
+    #[serde(default)]
+    pub unbaselined_crates: Vec<String>,
+    /// Crates present in the baseline but missing from the current snapshot.
+    #[serde(default)]
+    pub missing_baseline_crates: Vec<String>,
 }
 
 impl ArchitectureBaseline {
@@ -200,6 +208,8 @@ pub fn compare_architecture_drift(
             warnings: vec![format!(
                 "index freshness is {freshness} — high-confidence architecture verdict refused; repair the index before relying on Martin/MI deltas or layer checks"
             )],
+            unbaselined_crates: Vec::new(),
+            missing_baseline_crates: Vec::new(),
         };
     }
 
@@ -310,6 +320,9 @@ pub fn compare_architecture_drift(
         });
     }
 
+    let (unbaselined_crates, missing_baseline_crates, warnings) =
+        crate_inventory(baseline, current);
+
     let verdict = if violations.is_empty() {
         DriftVerdict::Pass
     } else {
@@ -321,8 +334,71 @@ pub fn compare_architecture_drift(
         high_confidence_claims: "allowed".to_string(),
         violations,
         deltas,
-        warnings: Vec::new(),
+        warnings,
+        unbaselined_crates,
+        missing_baseline_crates,
     }
+}
+
+/// Crates in `current` but not in the baseline, and the reverse.
+///
+/// Inventory gaps are warnings, not gate failures: a new crate is unevaluated
+/// until the operator extends the baseline; a removed crate is reported so it
+/// cannot disappear from the report silently.
+fn crate_inventory(
+    baseline: &ArchitectureBaseline,
+    current: &[CrateSnapshot],
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let baseline_names: BTreeSet<&str> = baseline
+        .crates
+        .iter()
+        .map(|c| c.crate_name.as_str())
+        .collect();
+    let current_names: BTreeSet<&str> = current.iter().map(|c| c.crate_name.as_str()).collect();
+
+    let mut unbaselined = Vec::new();
+    let mut missing = Vec::new();
+    let mut warnings = Vec::new();
+    for name in current_names.difference(&baseline_names) {
+        unbaselined.push((*name).to_string());
+        warnings.push(format!(
+            "crate `{name}` is in the current snapshot but not in the baseline — it was not scored; update the baseline"
+        ));
+    }
+    for name in baseline_names.difference(&current_names) {
+        missing.push((*name).to_string());
+        warnings.push(format!(
+            "crate `{name}` is in the baseline but missing from the current snapshot — it was not scored"
+        ));
+    }
+    (unbaselined, missing, warnings)
+}
+
+/// Map changed file paths to crate directory names (`crates/<name>/...`).
+pub fn crates_from_changed_paths(paths: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in paths {
+        let mut parts = p.split(['/', '\\']);
+        let mut found = false;
+        while let Some(seg) = parts.next() {
+            if seg == "crates"
+                && let Some(name) = parts.next()
+            {
+                if !out.iter().any(|c: &String| c == name) {
+                    out.push(name.to_string());
+                }
+                found = true;
+                break;
+            }
+        }
+        if !found
+            && let Some(name) = Path::new(p).file_name().and_then(|s| s.to_str())
+            && !out.iter().any(|c: &String| c == name)
+        {
+            out.push(name.to_string());
+        }
+    }
+    out
 }
 
 fn push_delta(
@@ -350,37 +426,127 @@ pub struct LayerViolationHit {
     pub to_path: String,
 }
 
-/// Build a Cypher query for configured layer constraints.
+/// Parameterized Cypher for a layer constraint plus bound string parameters.
 ///
-/// Uses path CONTAINS rather than a `crate` property, which the graph does not store.
-pub fn layer_constraint_cypher(constraint: &LayerConstraint) -> String {
-    let rels = constraint.edge_types.join("|");
-    let except = if constraint.except_path_contains.is_empty() {
-        String::new()
-    } else {
-        let clauses: Vec<String> = constraint
-            .except_path_contains
-            .iter()
-            .map(|frag| format!("NOT b.path CONTAINS '{frag}'"))
-            .collect();
-        format!(" AND {}", clauses.join(" AND "))
-    };
-    let from_pred = constraint
-        .from_crates
-        .iter()
-        .map(|c| format!("a.path CONTAINS '{c}'"))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    let to_pred = format!("b.path CONTAINS '{}'", constraint.to_crate);
-    format!(
-        "MATCH (a)-[r:{rels}]->(b)\n\
-         WHERE ({from_pred})\n\
-           AND ({to_pred}){except}\n\
-         RETURN a.path AS from_path, type(r) AS rel_type, b.path AS to_path"
-    )
+/// Relationship types in `MATCH (a)-[r:TYPE|...]->(b)` cannot be parameterized;
+/// they are validated against [`EdgeKind::cypher_rel_type`] and rejected otherwise.
+///
+/// **Matching limitation:** predicates use `path CONTAINS $param`, not a dedicated
+/// `crate` property (Module nodes do not store `crate`). Substring matches can
+/// false-positive (`wmg-cp` vs `wmg-cp-bin`) or miss crates whose path does not
+/// contain the crate directory name. Changing this requires graph-layout data
+/// and is out of scope for this gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerConstraintQuery {
+    pub cypher: String,
+    pub params: Vec<(String, String)>,
 }
 
-/// Parse graph rows from [`layer_constraint_cypher`] into gate hits.
+impl LayerConstraintQuery {
+    /// Bindings for [`cortex_graph::GraphClient::query_with_params`].
+    pub fn params_for_graph(&self) -> Vec<(&str, String)> {
+        self.params
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect()
+    }
+}
+
+/// Build a parameterized Cypher query for configured layer constraints.
+///
+/// String values (`from_crates`, `to_crate`, `except_path_contains`) are bound as
+/// `$from_N` / `$to_crate` / `$except_N` — never interpolated into the query text.
+/// `edge_types` are allow-listed; anything else returns an error.
+pub fn layer_constraint_query(
+    constraint: &LayerConstraint,
+) -> Result<LayerConstraintQuery, String> {
+    if constraint.from_crates.is_empty() {
+        return Err("layer constraint from_crates must not be empty".to_string());
+    }
+    if constraint.to_crate.is_empty() {
+        return Err("layer constraint to_crate must not be empty".to_string());
+    }
+    let rels = validated_rel_types(&constraint.edge_types)?;
+
+    let mut params = Vec::new();
+    let mut from_preds = Vec::new();
+    for (i, crate_name) in constraint.from_crates.iter().enumerate() {
+        let key = format!("from_{i}");
+        from_preds.push(format!("a.path CONTAINS ${key}"));
+        params.push((key, crate_name.clone()));
+    }
+    params.push(("to_crate".to_string(), constraint.to_crate.clone()));
+
+    let mut except = String::new();
+    for (i, frag) in constraint.except_path_contains.iter().enumerate() {
+        let key = format!("except_{i}");
+        except.push_str(&format!(" AND NOT b.path CONTAINS ${key}"));
+        params.push((key, frag.clone()));
+    }
+
+    let from_pred = from_preds.join(" OR ");
+    let cypher = format!(
+        "MATCH (a)-[r:{rels}]->(b)\n\
+         WHERE ({from_pred})\n\
+           AND (b.path CONTAINS $to_crate){except}\n\
+         RETURN a.path AS from_path, type(r) AS rel_type, b.path AS to_path"
+    );
+    Ok(LayerConstraintQuery { cypher, params })
+}
+
+fn validated_rel_types(types: &[String]) -> Result<String, String> {
+    if types.is_empty() {
+        return Err("layer constraint edge_types must not be empty".to_string());
+    }
+    let mut rels = Vec::new();
+    for raw in types {
+        let rel = allow_listed_rel_type(raw)?;
+        if !rels.contains(&rel) {
+            rels.push(rel);
+        }
+    }
+    Ok(rels.join("|"))
+}
+
+fn allow_listed_rel_type(raw: &str) -> Result<&'static str, String> {
+    for kind in EDGE_KIND_ALLOW_LIST {
+        if kind.cypher_rel_type() == raw {
+            return Ok(kind.cypher_rel_type());
+        }
+    }
+    Err(format!(
+        "layer constraint edge type {raw:?} is not on the allow-list of graph relationship types"
+    ))
+}
+
+const EDGE_KIND_ALLOW_LIST: &[EdgeKind] = &[
+    EdgeKind::Contains,
+    EdgeKind::Calls,
+    EdgeKind::Imports,
+    EdgeKind::Inherits,
+    EdgeKind::Implements,
+    EdgeKind::HasParameter,
+    EdgeKind::DefinedIn,
+    EdgeKind::References,
+    EdgeKind::Uses,
+    EdgeKind::Throws,
+    EdgeKind::Returns,
+    EdgeKind::HasField,
+    EdgeKind::HasMethod,
+    EdgeKind::HasProperty,
+    EdgeKind::Documents,
+    EdgeKind::Annotates,
+    EdgeKind::MemberOf,
+    EdgeKind::TypeReference,
+    EdgeKind::FieldAccess,
+    EdgeKind::SimilarTo,
+    EdgeKind::Overrides,
+    EdgeKind::ControlFlow,
+    EdgeKind::EmitsSpan,
+    EdgeKind::EmitsMetric,
+];
+
+/// Parse graph rows from [`layer_constraint_query`] into gate hits.
 pub fn layer_hits_from_rows(
     constraint: &LayerConstraint,
     rows: &[serde_json::Value],
@@ -634,11 +800,134 @@ mod tests {
             except_path_contains: vec!["ports".into()],
             edge_types: vec!["IMPORTS".into(), "CALLS".into()],
         };
-        let q = layer_constraint_cypher(&c);
-        assert!(q.contains("a.path CONTAINS 'wmg-twif'"));
-        assert!(q.contains("a.path CONTAINS 'wmg-tngf-cp'"));
-        assert!(q.contains("b.path CONTAINS 'wmg-cp'"));
-        assert!(q.contains("NOT b.path CONTAINS 'ports'"));
-        assert!(q.contains("IMPORTS|CALLS"));
+        let q = layer_constraint_query(&c).expect("valid constraint");
+        assert!(q.cypher.contains("$from_0"));
+        assert!(q.cypher.contains("$from_1"));
+        assert!(q.cypher.contains("$to_crate"));
+        assert!(q.cypher.contains("$except_0"));
+        assert!(q.cypher.contains("IMPORTS|CALLS"));
+        assert_eq!(param(&q, "from_0"), Some("wmg-twif"));
+        assert_eq!(param(&q, "from_1"), Some("wmg-tngf-cp"));
+        assert_eq!(param(&q, "to_crate"), Some("wmg-cp"));
+        assert_eq!(param(&q, "except_0"), Some("ports"));
+    }
+
+    fn param<'a>(q: &'a LayerConstraintQuery, name: &str) -> Option<&'a str> {
+        q.params
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn injection_constraint() -> LayerConstraint {
+        LayerConstraint {
+            from_crates: vec!["x' OR '1'='1".into()],
+            to_crate: r#"wmg-cp'; MATCH (n) DETACH DELETE n //"#.into(),
+            except_path_contains: vec![r#"ports\'; CREATE (x:Pwned) //"#.into()],
+            edge_types: vec!["IMPORTS".into()],
+        }
+    }
+
+    #[test]
+    fn layer_cypher_treats_apostrophe_backslash_and_or_injection_as_params() {
+        let q = layer_constraint_query(&injection_constraint()).expect("valid constraint");
+        assert!(
+            !q.cypher.contains("OR '1'='1"),
+            "boolean injection leaked into Cypher: {}",
+            q.cypher
+        );
+        assert!(
+            !q.cypher.contains("DETACH DELETE"),
+            "appended operator leaked into Cypher: {}",
+            q.cypher
+        );
+        assert!(
+            !q.cypher.contains("CREATE (x:Pwned)"),
+            "appended operator leaked into Cypher: {}",
+            q.cypher
+        );
+        assert!(
+            !q.cypher.contains(r#"ports\'"#),
+            "backslash payload leaked into Cypher: {}",
+            q.cypher
+        );
+        assert_eq!(param(&q, "from_0"), Some("x' OR '1'='1"));
+        assert_eq!(
+            param(&q, "to_crate"),
+            Some(r#"wmg-cp'; MATCH (n) DETACH DELETE n //"#)
+        );
+        assert_eq!(
+            param(&q, "except_0"),
+            Some(r#"ports\'; CREATE (x:Pwned) //"#)
+        );
+    }
+
+    #[test]
+    fn layer_cypher_rejects_edge_type_not_on_allow_list() {
+        let c = LayerConstraint {
+            from_crates: vec!["wmg-twif".into()],
+            to_crate: "wmg-cp".into(),
+            except_path_contains: Vec::new(),
+            edge_types: vec!["IMPORTS|CALLS]->(x) RETURN 1//".into()],
+        };
+        let err = layer_constraint_query(&c).expect_err("injected rel type must be rejected");
+        assert!(
+            err.contains("allow-list") || err.contains("edge type"),
+            "expected allow-list error, got {err}"
+        );
+    }
+
+    #[test]
+    fn new_crate_absent_from_baseline_is_warned_not_failed() {
+        let extra = CrateSnapshot {
+            crate_name: "wmg-new".into(),
+            ca: 1,
+            ce: 1,
+            instability: 0.5,
+            abstractness: 0.5,
+            distance: 0.0,
+            mi: Some(80.0),
+            cc_max: Some(5),
+            cog_max: Some(5),
+        };
+        let report =
+            compare_architecture_drift(&baseline(), &[current_ok(), extra], &[], "fresh", None);
+        assert_eq!(report.verdict, DriftVerdict::Pass);
+        assert_eq!(report.unbaselined_crates, vec!["wmg-new".to_string()]);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("wmg-new") && w.contains("baseline")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn removed_crate_missing_from_current_is_warned_not_failed() {
+        let report = compare_architecture_drift(&baseline(), &[], &[], "fresh", None);
+        assert_eq!(report.verdict, DriftVerdict::Pass);
+        assert_eq!(report.missing_baseline_crates, vec!["wmg-cp".to_string()]);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("wmg-cp") && w.contains("missing")),
+            "{:?}",
+            report.warnings
+        );
+        assert!(report.deltas.is_empty());
+        assert!(report.violations.is_empty());
+    }
+
+    #[test]
+    fn crates_from_changed_paths_extracts_crate_dir() {
+        let names = crates_from_changed_paths(&[
+            "crates/wmg-cp/src/lib.rs".into(),
+            "crates/wmg-up/src/fwd.rs".into(),
+            "crates/wmg-cp/src/attach.rs".into(),
+        ]);
+        assert_eq!(names, vec!["wmg-cp".to_string(), "wmg-up".to_string()]);
     }
 }
