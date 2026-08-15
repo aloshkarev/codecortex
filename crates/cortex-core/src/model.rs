@@ -26,6 +26,10 @@ pub enum EntityKind {
     Field,
     /// Control-flow basic block (clang CFG / AST-CFG).
     BasicBlock,
+    /// OpenTelemetry span name emitted by a function/method.
+    TelemetrySpan,
+    /// Named metric (counter/histogram/gauge) emitted by a function/method.
+    TelemetryMetric,
 }
 
 impl EntityKind {
@@ -52,6 +56,8 @@ impl EntityKind {
             Self::Property => "Property",
             Self::Field => "Field",
             Self::BasicBlock => "BasicBlock",
+            Self::TelemetrySpan => "TelemetrySpan",
+            Self::TelemetryMetric => "TelemetryMetric",
         }
     }
 }
@@ -87,6 +93,10 @@ pub enum EdgeKind {
     Overrides,
     /// Control-flow successor between basic blocks or statements.
     ControlFlow,
+    /// Function/method emits a TelemetrySpan.
+    EmitsSpan,
+    /// Function/method emits a TelemetryMetric.
+    EmitsMetric,
 }
 
 impl EdgeKind {
@@ -115,6 +125,8 @@ impl EdgeKind {
             Self::SimilarTo => "SIMILAR_TO",
             Self::Overrides => "OVERRIDES",
             Self::ControlFlow => "CONTROL_FLOW",
+            Self::EmitsSpan => "EMITS_SPAN",
+            Self::EmitsMetric => "EMITS_METRIC",
         }
     }
 }
@@ -255,6 +267,11 @@ mod tests {
         assert_eq!(EntityKind::Property.cypher_label(), "Property");
         assert_eq!(EntityKind::Field.cypher_label(), "Field");
         assert_eq!(EntityKind::BasicBlock.cypher_label(), "BasicBlock");
+        assert_eq!(EntityKind::TelemetrySpan.cypher_label(), "TelemetrySpan");
+        assert_eq!(
+            EntityKind::TelemetryMetric.cypher_label(),
+            "TelemetryMetric"
+        );
     }
 
     #[test]
@@ -281,6 +298,8 @@ mod tests {
         assert_eq!(EdgeKind::SimilarTo.cypher_rel_type(), "SIMILAR_TO");
         assert_eq!(EdgeKind::Overrides.cypher_rel_type(), "OVERRIDES");
         assert_eq!(EdgeKind::ControlFlow.cypher_rel_type(), "CONTROL_FLOW");
+        assert_eq!(EdgeKind::EmitsSpan.cypher_rel_type(), "EMITS_SPAN");
+        assert_eq!(EdgeKind::EmitsMetric.cypher_rel_type(), "EMITS_METRIC");
     }
 
     #[test]
@@ -292,6 +311,14 @@ mod tests {
         let kind = EntityKind::Struct;
         let json = serde_json::to_string(&kind).unwrap();
         assert_eq!(json, "\"STRUCT\"");
+
+        let kind = EntityKind::TelemetrySpan;
+        let json = serde_json::to_string(&kind).unwrap();
+        assert_eq!(json, "\"TELEMETRY_SPAN\"");
+
+        let kind = EntityKind::TelemetryMetric;
+        let json = serde_json::to_string(&kind).unwrap();
+        assert_eq!(json, "\"TELEMETRY_METRIC\"");
     }
 
     #[test]
@@ -312,6 +339,14 @@ mod tests {
         let kind = EdgeKind::Imports;
         let json = serde_json::to_string(&kind).unwrap();
         assert_eq!(json, "\"IMPORTS\"");
+
+        let kind = EdgeKind::EmitsSpan;
+        let json = serde_json::to_string(&kind).unwrap();
+        assert_eq!(json, "\"EMITS_SPAN\"");
+
+        let kind = EdgeKind::EmitsMetric;
+        let json = serde_json::to_string(&kind).unwrap();
+        assert_eq!(json, "\"EMITS_METRIC\"");
     }
 
     #[test]

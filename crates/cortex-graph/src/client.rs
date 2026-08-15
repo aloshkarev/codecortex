@@ -92,7 +92,9 @@ const FALKORDB_NODE_UNWIND_FULL: &str = "UNWIND $batch AS item
      n.parse_backend = item.parse_backend,
      n.is_static = item.is_static,
      n.linkage = item.linkage,
-     n.parse_has_error = item.parse_has_error";
+     n.parse_has_error = item.parse_has_error,
+     n.domain = item.domain,
+     n.operation = item.operation";
 
 const FALKORDB_NODE_UNWIND_SLIM: &str = "UNWIND $batch AS item
  MERGE (n:CodeNode {id: item.id})
@@ -125,7 +127,9 @@ const FALKORDB_NODE_UNWIND_SLIM: &str = "UNWIND $batch AS item
      n.parse_backend = item.parse_backend,
      n.is_static = item.is_static,
      n.linkage = item.linkage,
-     n.parse_has_error = item.parse_has_error";
+     n.parse_has_error = item.parse_has_error,
+     n.domain = item.domain,
+     n.operation = item.operation";
 
 async fn falkordb_execute_node_unwind_batch(
     client: &FalkorDbClient,
@@ -218,6 +222,8 @@ const FALKOR_EDGE_REL_TYPES: &[&str] = &[
     "SIMILAR_TO",
     "OVERRIDES",
     "CONTROL_FLOW",
+    "EMITS_SPAN",
+    "EMITS_METRIC",
 ];
 
 /// Result of a bulk edge upsert: how many edges were submitted vs matched both endpoints.
@@ -2034,6 +2040,8 @@ fn insert_quality_props(item: &mut HashMap<String, GraphParam>, node: &CodeNode)
         "is_static",
         "linkage",
         "parse_has_error",
+        "domain",
+        "operation",
     ];
     for key in KEYS {
         let mut val = node.properties.get(*key).cloned().unwrap_or_default();

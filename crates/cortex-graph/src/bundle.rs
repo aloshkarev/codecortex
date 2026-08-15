@@ -176,6 +176,8 @@ fn decode_entity_kind(value: &str) -> EntityKind {
         "Property" => EntityKind::Property,
         "Field" => EntityKind::Field,
         "BasicBlock" => EntityKind::BasicBlock,
+        "TelemetrySpan" => EntityKind::TelemetrySpan,
+        "TelemetryMetric" => EntityKind::TelemetryMetric,
         // CallTarget is an ephemeral graph label, not a real EntityKind.
         // Map to File to avoid losing the node entirely on decode.
         "CallTarget" => EntityKind::File,
@@ -213,6 +215,8 @@ fn decode_edge_kind(value: &str) -> EdgeKind {
         "SIMILAR_TO" => EdgeKind::SimilarTo,
         "OVERRIDES" => EdgeKind::Overrides,
         "CONTROL_FLOW" => EdgeKind::ControlFlow,
+        "EMITS_SPAN" => EdgeKind::EmitsSpan,
+        "EMITS_METRIC" => EdgeKind::EmitsMetric,
         other => {
             tracing::warn!(
                 kind = other,
@@ -266,6 +270,14 @@ mod tests {
         assert_eq!(decode_entity_kind("Property"), EntityKind::Property);
         assert_eq!(decode_entity_kind("Field"), EntityKind::Field);
         assert_eq!(decode_entity_kind("BasicBlock"), EntityKind::BasicBlock);
+        assert_eq!(
+            decode_entity_kind("TelemetrySpan"),
+            EntityKind::TelemetrySpan
+        );
+        assert_eq!(
+            decode_entity_kind("TelemetryMetric"),
+            EntityKind::TelemetryMetric
+        );
         assert_eq!(decode_entity_kind("Unknown"), EntityKind::File);
         assert_eq!(decode_entity_kind(""), EntityKind::File);
     }
@@ -294,6 +306,8 @@ mod tests {
         assert_eq!(decode_edge_kind("SIMILAR_TO"), EdgeKind::SimilarTo);
         assert_eq!(decode_edge_kind("OVERRIDES"), EdgeKind::Overrides);
         assert_eq!(decode_edge_kind("CONTROL_FLOW"), EdgeKind::ControlFlow);
+        assert_eq!(decode_edge_kind("EMITS_SPAN"), EdgeKind::EmitsSpan);
+        assert_eq!(decode_edge_kind("EMITS_METRIC"), EdgeKind::EmitsMetric);
         assert_eq!(decode_edge_kind("Unknown"), EdgeKind::Contains);
         assert_eq!(decode_edge_kind(""), EdgeKind::Contains);
     }

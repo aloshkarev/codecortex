@@ -102,6 +102,10 @@ const NAVIGATION_SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE INDEX ON :Enum(name);",
     "CREATE INDEX ON :CodeNode(is_test);",
     "CREATE INDEX ON :CodeNode(parent_type);",
+    "CREATE INDEX ON :TelemetrySpan;",
+    "CREATE INDEX ON :TelemetrySpan(name);",
+    "CREATE INDEX ON :TelemetryMetric;",
+    "CREATE INDEX ON :TelemetryMetric(name);",
 ];
 
 /// Record of an indexed branch stored in the graph
