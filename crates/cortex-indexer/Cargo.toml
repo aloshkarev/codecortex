@@ -21,6 +21,8 @@ cortex-clang = { path = "../cortex-clang", optional = true }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+regex.workspace = true
+toml.workspace = true
 rmp-serde.workspace = true
 sled.workspace = true
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync"] }

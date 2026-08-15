@@ -37,6 +37,7 @@ notify = "8"
 notify-debouncer-mini = "0.7"
 owo-colors = "4"
 rayon = "1"
+regex = "1"
 rmp-serde = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

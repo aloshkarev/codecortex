@@ -492,6 +492,7 @@ struct ParseBatchContext {
     timeout: Option<Duration>,
     timed_out: Arc<AtomicBool>,
     processed: Arc<AtomicUsize>,
+    telemetry: Arc<crate::telemetry::TelemetryExtractors>,
 }
 
 impl ParseBatchContext {
@@ -566,14 +567,20 @@ impl ParseBatchContext {
                             let mut nodes = parsed.nodes;
                             let edges = parsed.edges;
                             stamp_file_compile_props(&mut nodes, path, cmd, parsed.has_error);
-                            return Ok(Some(IndexedFile {
+                            let mut indexed = IndexedFile {
                                 path: path.display().to_string(),
                                 language,
                                 content_hash: hash,
                                 nodes,
                                 edges,
                                 parse_has_error: parsed.has_error,
-                            }));
+                            };
+                            self.telemetry.apply_to_file(
+                                &mut indexed,
+                                &source,
+                                &self.repository_path,
+                            );
+                            return Ok(Some(indexed));
                         }
                         Err(e) => {
                             tracing::warn!(
@@ -623,14 +630,17 @@ impl ParseBatchContext {
             stamp_file_error_flag(&mut nodes, path, true);
         }
 
-        Ok(Some(IndexedFile {
+        let mut indexed = IndexedFile {
             path: path.display().to_string(),
             language,
             content_hash: hash,
             nodes,
             edges,
             parse_has_error: parsed.has_error,
-        }))
+        };
+        self.telemetry
+            .apply_to_file(&mut indexed, &source_for_parse, &self.repository_path);
+        Ok(Some(indexed))
     }
 }
 
@@ -1307,6 +1317,13 @@ impl Indexer {
         let metadata_hits = Arc::new(AtomicUsize::new(0));
         let parse_error_files = Arc::new(AtomicUsize::new(0));
         let parse_error_nodes = Arc::new(AtomicUsize::new(0));
+        let telemetry = Arc::new(
+            crate::telemetry::TelemetryExtractors::load_from_repo(Path::new(&repository_path))
+                .unwrap_or_else(|e| {
+                    warn!(error = %e, "failed to load .cortex/span-extractors.toml");
+                    crate::telemetry::TelemetryExtractors::default()
+                }),
+        );
         let parse_ctx = Arc::new(ParseBatchContext {
             cache: self.cache.clone(),
             parser_registry: self.parser_registry.clone(),
@@ -1323,6 +1340,7 @@ impl Indexer {
             timeout: timeout_duration,
             timed_out: Arc::clone(&timed_out),
             processed: Arc::clone(&processed),
+            telemetry,
         });
         let files_arc = Arc::new(files);
         let include_index = crate::include_resolve::IncludeIndex::from_paths(

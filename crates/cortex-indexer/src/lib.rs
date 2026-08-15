@@ -110,18 +110,19 @@ mod clones;
 pub mod deleted_paths;
 mod edge_spill;
 mod hash;
+pub mod implements_resolve;
 pub mod include_resolve;
 pub mod incremental;
 mod indexer;
-pub mod implements_resolve;
 pub mod member_of_resolve;
 pub mod mod_resolve;
-pub mod prototype_link;
 pub mod parallel;
+pub mod prototype_link;
 pub mod reach;
 pub mod report_analysis;
 pub mod scoped_freshness;
 pub mod skeleton;
+pub mod telemetry;
 
 pub use build_detector::{
     BuildDetector, BuildSystem, CompileCommand, Dependency, DependencyType, ProjectConfig,
@@ -150,3 +151,7 @@ pub use report_analysis::{
 };
 pub use scoped_freshness::{ScopedPathFreshness, check_scoped_path_freshness, open_hash_cache};
 pub use skeleton::{PrecomputedSkeleton, SkeletonBuilder, SkeletonCache, build_skeleton};
+pub use telemetry::{
+    DynamicSpanSite, ExtractorKind, ExtractorSpec, SpanCoverageReport, TelemetryExtractors,
+    TelemetryScan, span_coverage_report, split_telemetry_name,
+};
