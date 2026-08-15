@@ -641,6 +641,7 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
             avoid_when: vec![
                 "Do not treat a stale-index pack as a high-confidence verdict.".to_string(),
                 "Do not invent symbols when span names have no emitters.".to_string(),
+                "Do not treat a missing arch_risk.d_metric or layer_violation_risk=unknown as low architectural risk; the distance metric was not measured.".to_string(),
             ],
             preconditions: vec![
                 "Graph index; treat freshness other than fresh as a warning.".to_string(),

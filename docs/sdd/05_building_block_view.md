@@ -201,14 +201,14 @@ graph TD
 #### 8. `cortex-a2a` ([`crates/cortex-a2a`](../../crates/cortex-a2a))
 - **File Location**: `crates/cortex-a2a/src/`
 - **Module Breakdown**:
-  - `hub.rs`: `A2aHub` orchestrator managing task execution, agent role registration, and workflow routines.
+  - `closed_loop.rs`: `closed_loop_sdd` stages, stop rules, idempotency keys, write-scope gate.
+  - `hub.rs`: `A2aHub` orchestrator, including `run_closed_loop_sdd` resume via `send_message`.
   - `bus.rs`: `A2aBus` in-process pub-sub broadcast bus using `tokio::sync::broadcast` and role MPSC channels.
   - `envelope.rs` & `payload.rs`: `A2aEnvelope`, `A2aPayload` tagged enum message definitions.
   - `roles.rs`: `AgentRole` enum (`Gateway`, `Indexer`, `Analyzer`, `PatchPlanner`, `PrReviewer`, `Validator`, `TestbedRunner`, `DpiSpecialist`, `TemporalCorrelator`, `Implementer`).
-  - `closed_loop.rs`: `closed_loop_sdd` stages, stop rules, idempotency keys, write-scope gate.
   - `wire.rs` & `spec_codec.rs`: Spec-compliant A2A JSON wire codecs.
   - `task_store/`: `SledTaskStore` persistent task database.
-  - `cooperation.rs`: Workflow routines (`consensus_review`, `patch_plan`, `impact_review`, `pr_review`, `closed_loop_sdd`).
+  - `cooperation.rs`: Workflow routines (`consensus_review`, `patch_plan`, `impact_review`, `pr_review`). `closed_loop_sdd` is implemented in `closed_loop.rs` and `hub.rs`, not here.
 
 #### 9. `cortex-clang` ([`crates/cortex-clang`](../../crates/cortex-clang))
 - **File Location**: `crates/cortex-clang/src/`
@@ -400,11 +400,9 @@ flowchart TD
    - Asynchronous broadcast channel built on `tokio::sync::broadcast` (capacity 1024) and role-specific `mpsc` channels (`DashMap<AgentRole, Sender<Arc<A2aEnvelope>>>`).
 3. **Persistent Task Store (`SledTaskStore`)**:
    - Embedded `sled` database storing task records (`TaskWire`), state transitions, and event logs across process restarts (`~/.cortex/a2a/tasks`).
-4. **4 Multi-Agent Workflow Routines (`cooperation.rs`)**:
-   - `consensus_review`: Iterative negotiation loop between `PatchPlanner`, `Analyzer`, `Validator`, and `Gateway` roles up to `consensus_max_rounds`.
-   - `patch_plan`: Constructs structured patch plans with risk evaluations by querying `get_patch_context` and `get_api_contract`.
-   - `impact_review`: Traces blast radius and signals `GraphMutationSignal` events to peer agents.
-   - `pr_review`: Executes diff-aware PR reviews combining structural diffs and graph metrics.
+4. **Multi-Agent Workflow Routines**:
+   - `cooperation.rs`: `consensus_review` (iterative negotiation up to `consensus_max_rounds`), `patch_plan` (structured patch plans via `get_patch_context` / `get_api_contract`), `impact_review` (blast radius + `GraphMutationSignal`), `pr_review`.
+   - `closed_loop.rs` + `hub.rs`: `closed_loop_sdd` stages, stop rules, and resume via `send_message`. This workflow is not in `cooperation.rs`.
 
 #### Multi-Agent Consensus Review Sequence Diagram
 ```mermaid

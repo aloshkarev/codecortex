@@ -7,7 +7,8 @@
 
 use crate::roles::AgentRole;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
+use uuid::Uuid;
 
 pub const MAX_IMPLEMENTER_ATTEMPTS: u32 = 3;
 pub const MAX_INDEX_REPAIR_ATTEMPTS: u32 = 2;
@@ -157,6 +158,22 @@ pub fn blackboard_key(cycle_id: &str, suffix: &str) -> String {
 
 pub fn idempotency_key(cycle_id: &str, task_id: &str, attempt: u32) -> String {
     format!("{cycle_id}/{task_id}/{attempt}")
+}
+
+/// Deterministic task UUID so cycle state survives orchestrator restart.
+pub fn closed_loop_task_uuid(cycle_id: &str, task_id: &str, attempt: u32) -> Uuid {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        idempotency_key(cycle_id, task_id, attempt).as_bytes(),
+    )
+}
+
+/// Deterministic context UUID derived from `cycle_id`.
+pub fn closed_loop_context_uuid(cycle_id: &str) -> Uuid {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("closed_loop_ctx:{cycle_id}").as_bytes(),
+    )
 }
 
 pub fn implementer_may_start(
@@ -386,6 +403,22 @@ mod tests {
         assert_ne!(
             idempotency_key("c1", "t1", 1),
             idempotency_key("c1", "t1", 2)
+        );
+    }
+
+    #[test]
+    fn closed_loop_task_uuid_is_stable_for_logical_key() {
+        assert_eq!(
+            closed_loop_task_uuid("c1", "t1", 2),
+            closed_loop_task_uuid("c1", "t1", 2)
+        );
+        assert_ne!(
+            closed_loop_task_uuid("c1", "t1", 1),
+            closed_loop_task_uuid("c1", "t1", 2)
+        );
+        assert_ne!(
+            closed_loop_context_uuid("c1"),
+            closed_loop_context_uuid("c2")
         );
     }
 }

@@ -4,12 +4,14 @@ use crate::envelope::A2aEnvelope;
 use crate::session::{A2aTaskRecord, TaskStore};
 use anyhow::{Context, Result};
 use cortex_core::A2aTaskStoreKind;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
 
 const TASK_PREFIX: &str = "task:";
 const EVENT_PREFIX: &str = "event:";
+const IDEMP_PREFIX: &str = "idemp:";
 
 pub struct SledTaskStore {
     db: sled::Db,
@@ -92,6 +94,27 @@ impl SledTaskStore {
         }
         Ok(events)
     }
+
+    pub fn put_idempotent(&self, key: &str, value: &Value) -> Result<()> {
+        let store_key = format!("{IDEMP_PREFIX}{key}");
+        self.db
+            .insert(store_key.as_bytes(), serde_json::to_vec(value)?)
+            .context("sled insert idempotent")?;
+        Ok(())
+    }
+
+    pub fn load_idempotent(&self) -> Result<Vec<(String, Value)>> {
+        let mut out = Vec::new();
+        for item in self.db.scan_prefix(IDEMP_PREFIX.as_bytes()) {
+            let (key, value) = item?;
+            let key = String::from_utf8_lossy(&key);
+            let logical = key.strip_prefix(IDEMP_PREFIX).unwrap_or(&key).to_string();
+            if let Ok(val) = serde_json::from_slice(&value) {
+                out.push((logical, val));
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -160,5 +183,22 @@ mod tests {
         let store2 = SledTaskStore::open(&path).unwrap();
         let reloaded = store2.task_store().get(&task_id).unwrap();
         assert_eq!(reloaded.state, TaskState::Completed);
+    }
+
+    #[test]
+    fn sled_persists_idempotent_result_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("idemp.db");
+        let key = "cycle-1/task-1/1";
+        let payload = serde_json::json!({"stage": "stopped", "cached": true});
+        {
+            let store = SledTaskStore::open(&path).unwrap();
+            store.put_idempotent(key, &payload).unwrap();
+        }
+        let store2 = SledTaskStore::open(&path).unwrap();
+        let rows = store2.load_idempotent().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, key);
+        assert_eq!(rows[0].1, payload);
     }
 }

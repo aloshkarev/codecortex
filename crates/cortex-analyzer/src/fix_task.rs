@@ -24,7 +24,8 @@ pub struct FixTaskInputs {
     pub api_signature: Option<String>,
     pub api_public: bool,
     pub crate_layer: Option<String>,
-    pub d_metric: f64,
+    /// Martin's D for the primary crate. `None` means not measured — never treat as 0.0.
+    pub d_metric: Option<f64>,
     pub freshness: String,
     /// Other crates/subsystems visible in the repo (generic; not product-specific).
     pub known_crates: Vec<String>,
@@ -61,7 +62,9 @@ pub struct ApiContract {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ArchRisk {
     pub crate_layer: String,
-    pub d_metric: f64,
+    /// Omitted when the distance metric was not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d_metric: Option<f64>,
     pub layer_violation_risk: String,
 }
 
@@ -102,7 +105,7 @@ impl Default for FixTaskPack {
             },
             arch_risk: ArchRisk {
                 crate_layer: String::new(),
-                d_metric: 0.0,
+                d_metric: None,
                 layer_violation_risk: "unknown".to_string(),
             },
             suggested_include_paths: Vec::new(),
@@ -188,10 +191,13 @@ fn freshness_is_fresh(label: &str) -> bool {
     label.eq_ignore_ascii_case("fresh")
 }
 
-fn layer_risk(freshness: &str, d_metric: f64) -> String {
+fn layer_risk(freshness: &str, d_metric: Option<f64>) -> String {
     if !freshness_is_fresh(freshness) {
         return "unknown".to_string();
     }
+    let Some(d_metric) = d_metric else {
+        return "unknown".to_string();
+    };
     if d_metric > 0.7 {
         "high".to_string()
     } else if d_metric > 0.4 {
@@ -247,6 +253,11 @@ pub fn assemble_fix_task(inputs: FixTaskInputs, budget_tokens: usize) -> FixTask
         warnings.push(format!(
             "index freshness is {freshness}; do not treat this pack as a high-confidence verdict"
         ));
+    }
+    if inputs.d_metric.is_none() {
+        warnings.push(
+            "arch_risk.d_metric was not measured (no architecture row or unusable index); layer_violation_risk is unknown, not low".to_string(),
+        );
     }
 
     let mut primary_symbols: Vec<PrimarySymbol> = Vec::new();
@@ -384,7 +395,7 @@ mod tests {
             api_signature: Some("pub async fn handle_create_session(...)".to_string()),
             api_public: true,
             crate_layer: Some("session-cp".to_string()),
-            d_metric: 0.21,
+            d_metric: Some(0.21),
             freshness: "fresh".to_string(),
             known_crates: vec![
                 "session-cp".to_string(),
@@ -483,5 +494,79 @@ mod tests {
             "in-scope crate must not be forbidden: {:?}",
             pack.suggested_forbidden_paths
         );
+    }
+
+    #[test]
+    fn layer_violation_risk_changes_with_measured_d_metric() {
+        for (d, risk) in [(0.21, "low"), (0.41, "medium"), (0.71, "high")] {
+            let mut inputs = realistic_inputs();
+            inputs.d_metric = Some(d);
+            let pack = assemble_fix_task(inputs, 2000);
+            assert_eq!(pack.arch_risk.d_metric, Some(d));
+            assert_eq!(
+                pack.arch_risk.layer_violation_risk, risk,
+                "d_metric={d} should classify as {risk}"
+            );
+        }
+    }
+
+    #[test]
+    fn measured_zero_d_metric_is_low_unmeasured_is_unknown() {
+        let mut measured = realistic_inputs();
+        measured.d_metric = Some(0.0);
+        let pack = assemble_fix_task(measured, 2000);
+        assert_eq!(pack.arch_risk.d_metric, Some(0.0));
+        assert_eq!(pack.arch_risk.layer_violation_risk, "low");
+
+        let mut unmeasured = realistic_inputs();
+        unmeasured.d_metric = None;
+        let pack = assemble_fix_task(unmeasured, 2000);
+        assert_eq!(pack.arch_risk.d_metric, None);
+        assert_eq!(pack.arch_risk.layer_violation_risk, "unknown");
+        assert!(
+            pack.warnings
+                .iter()
+                .any(|w| w.contains("d_metric was not measured")),
+            "unmeasured metric must warn, not look like low risk: {:?}",
+            pack.warnings
+        );
+        let json = serde_json::to_value(&pack).expect("serialize");
+        assert!(
+            json["arch_risk"].get("d_metric").is_none(),
+            "unmeasured d_metric must be omitted, not serialized as 0.0: {}",
+            json["arch_risk"]
+        );
+    }
+
+    #[test]
+    fn pack_uses_architecture_distance_from_known_coupling() {
+        use crate::architecture::{ArchitectureAnalyzer, d_metric_for_module};
+        use crate::context::{ProjectAnalysisContext, ProjectSymbolIndex, TypeDefInfo};
+        use std::collections::{HashMap, HashSet};
+
+        let mut module_dependencies: HashMap<String, HashSet<String>> = HashMap::new();
+        module_dependencies.insert("a".into(), HashSet::from(["pain".into()]));
+        module_dependencies.insert("b".into(), HashSet::from(["pain".into()]));
+        module_dependencies.insert("c".into(), HashSet::from(["pain".into()]));
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            module_dependencies,
+            type_definitions: vec![TypeDefInfo {
+                name: "PainStruct".into(),
+                file_path: "pain/mod.rs".into(),
+                line_number: 1,
+                kind: "STRUCT".into(),
+            }],
+            ..Default::default()
+        });
+        let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 20, 4000);
+        let d = d_metric_for_module(&report.modules, "pain").expect("pain D");
+        assert!(d > 0.7, "zone-of-pain fixture must be high D, got {d}");
+        let mut inputs = realistic_inputs();
+        inputs.crate_layer = Some("pain".into());
+        inputs.d_metric = Some(d);
+        let pack = assemble_fix_task(inputs, 2000);
+        assert_eq!(pack.arch_risk.d_metric, Some(d));
+        assert_eq!(pack.arch_risk.layer_violation_risk, "high");
+        assert_eq!(pack.arch_risk.crate_layer, "pain");
     }
 }

@@ -9,14 +9,38 @@ use crate::intelligence::{
 };
 use crate::requests::BuildFixTaskReq;
 use cortex_analyzer::{
-    Analyzer, FixTaskInputs, SpanEmitter, assemble_fix_task, crate_name_from_path,
+    Analyzer, ArchitectureAnalyzeOptions, ArchitectureAnalyzer, FixTaskInputs, ModuleGranularity,
+    ProjectAnalysisContext, SpanEmitter, assemble_fix_task, crate_name_from_path,
+    d_metric_for_module,
 };
+use cortex_graph::GraphClient;
 use rmcp::ErrorData as McpError;
 use rmcp::model::CallToolResult;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ParsedBlast {
+    direct: usize,
+    transitive: usize,
+    crates: Vec<String>,
+    warnings: Vec<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ParsedTests {
+    names: Vec<String>,
+    warnings: Vec<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ParsedSignature {
+    signature: String,
+    public: bool,
+    warnings: Vec<String>,
+}
 
 fn discover_workspace_crates(repo: &Path) -> Vec<String> {
     let crates_dir = repo.join("crates");
@@ -34,19 +58,32 @@ fn discover_workspace_crates(repo: &Path) -> Vec<String> {
     names
 }
 
-fn blast_from_impact(payload: &Value) -> (usize, usize, Vec<String>) {
-    let summary = payload.get("summary").cloned().unwrap_or(json!({}));
+fn blast_from_impact(payload: &Value) -> ParsedBlast {
+    let Some(obj) = payload.as_object() else {
+        return ParsedBlast {
+            warnings: vec![
+                "impact payload is not an object; blast radius was not measured".to_string(),
+            ],
+            ..ParsedBlast::default()
+        };
+    };
+    let summary = obj.get("summary").and_then(Value::as_object);
     let direct = summary
-        .get("direct_callers")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as usize;
+        .and_then(|s| s.get("direct_callers"))
+        .and_then(Value::as_u64);
     let transitive = summary
-        .get("transitive_callers")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as usize;
+        .and_then(|s| s.get("transitive_callers"))
+        .and_then(Value::as_u64);
+    let mut warnings = Vec::new();
+    if direct.is_none() || transitive.is_none() {
+        warnings.push(
+            "impact payload missing summary.direct_callers/transitive_callers; blast radius was not measured"
+                .to_string(),
+        );
+    }
     let mut crates = Vec::new();
     for key in ["direct_callers", "transitive_callers"] {
-        if let Some(arr) = payload.get(key).and_then(Value::as_array) {
+        if let Some(arr) = obj.get(key).and_then(Value::as_array) {
             for row in arr {
                 let path = row
                     .get("caller")
@@ -61,19 +98,32 @@ fn blast_from_impact(payload: &Value) -> (usize, usize, Vec<String>) {
             }
         }
     }
-    (direct, transitive, crates)
+    ParsedBlast {
+        direct: direct.unwrap_or(0) as usize,
+        transitive: transitive.unwrap_or(0) as usize,
+        crates,
+        warnings,
+    }
 }
 
-fn tests_from_value(value: &Value) -> Vec<String> {
+fn tests_from_value(value: &Value) -> ParsedTests {
     let arr = match value {
         Value::Array(a) => a.clone(),
-        other => other
-            .get("tests")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
+        other => match other.get("tests").and_then(Value::as_array) {
+            Some(a) => a.clone(),
+            None => {
+                return ParsedTests {
+                    warnings: vec![
+                        "test context payload is not an array or {tests:[...]}; existing tests were not measured"
+                            .to_string(),
+                    ],
+                    ..ParsedTests::default()
+                };
+            }
+        },
     };
-    arr.iter()
+    let names: Vec<String> = arr
+        .iter()
         .filter_map(|t| {
             t.get("test_name")
                 .or_else(|| t.get("name"))
@@ -88,21 +138,109 @@ fn tests_from_value(value: &Value) -> Vec<String> {
                 })
         })
         .take(8)
-        .collect()
+        .collect();
+    let mut warnings = Vec::new();
+    if names.is_empty() && !arr.is_empty() {
+        warnings.push(
+            "test context rows lacked test_name/name; existing tests were not measured".to_string(),
+        );
+    }
+    ParsedTests { names, warnings }
 }
 
-fn signature_from_contract(value: &Value, fallback: &str) -> (String, bool) {
-    let first = value.as_array().and_then(|a| a.first());
-    let sig = first
-        .and_then(|c| {
-            c.get("signature_hint")
-                .or_else(|| c.get("signature"))
-                .and_then(Value::as_str)
-        })
-        .unwrap_or(fallback)
-        .to_string();
-    let public = sig.contains("pub ") || sig.starts_with("pub");
-    (sig, public)
+fn signature_from_contract(value: &Value, fallback: &str) -> ParsedSignature {
+    let Some(arr) = value.as_array() else {
+        return ParsedSignature {
+            signature: fallback.to_string(),
+            public: false,
+            warnings: vec![
+                "api contract payload is not an array; signature was not measured".to_string(),
+            ],
+        };
+    };
+    let first = arr.first();
+    let sig = first.and_then(|c| {
+        c.get("signature_hint")
+            .or_else(|| c.get("signature"))
+            .and_then(Value::as_str)
+    });
+    let mut warnings = Vec::new();
+    if sig.is_none() {
+        warnings.push(
+            "api contract rows lacked signature_hint/signature; signature was not measured"
+                .to_string(),
+        );
+    }
+    let signature = sig.unwrap_or(fallback).to_string();
+    let public = signature.contains("pub ") || signature.starts_with("pub");
+    ParsedSignature {
+        signature,
+        public,
+        warnings,
+    }
+}
+
+async fn measure_arch_d_metric(
+    client: &GraphClient,
+    repo_scope: &str,
+    crate_layer: Option<&str>,
+    include_hint: &[String],
+    freshness: &str,
+) -> (Option<String>, Option<f64>, Vec<String>) {
+    let layer = crate_layer
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mut warnings = Vec::new();
+    if !freshness.eq_ignore_ascii_case("fresh") {
+        warnings.push(format!(
+            "arch_risk.d_metric not measured: index freshness is {freshness}"
+        ));
+        return (layer, None, warnings);
+    }
+    let Some(crate_name) = layer.clone() else {
+        warnings.push(
+            "arch_risk.d_metric not measured: no crate_layer from primary symbol".to_string(),
+        );
+        return (None, None, warnings);
+    };
+    let branch = cortex_core::GitOperations::new(Path::new(repo_scope))
+        .get_current_branch()
+        .ok();
+    let context =
+        match ProjectAnalysisContext::build(client.clone(), repo_scope.to_string(), branch).await {
+            Ok(ctx) => ctx,
+            Err(e) => {
+                warnings.push(format!(
+                    "arch_risk.d_metric not measured: architecture context failed: {e}"
+                ));
+                return (Some(crate_name), None, warnings);
+            }
+        };
+    let include_paths = if include_hint.is_empty() {
+        vec![format!("crates/{crate_name}")]
+    } else {
+        include_hint.to_vec()
+    };
+    let report = ArchitectureAnalyzer::from_context(context).analyze_with_options(
+        ArchitectureAnalyzeOptions {
+            include_path_prefixes: include_paths,
+            exclude_path_prefixes: Vec::new(),
+            top_n: 20,
+            budget_tokens: 800,
+            granularity: ModuleGranularity::Crate,
+        },
+    );
+    warnings.extend(report.warnings.iter().cloned());
+    match d_metric_for_module(&report.modules, &crate_name) {
+        Some(distance) => (Some(crate_name), Some(distance), warnings),
+        None => {
+            warnings.push(format!(
+                "arch_risk.d_metric not measured: no architecture row for crate {crate_name}"
+            ));
+            (Some(crate_name), None, warnings)
+        }
+    }
 }
 
 pub(crate) async fn build_fix_task(
@@ -173,18 +311,22 @@ pub(crate) async fn build_fix_task(
         )
         .await;
         warnings.extend(impact_warnings);
-        let (d, t, crates) = blast_from_impact(&impact_payload);
-        direct = d;
-        transitive = t;
-        affected = crates;
+        let blast = blast_from_impact(&impact_payload);
+        warnings.extend(blast.warnings.iter().cloned());
+        direct = blast.direct;
+        transitive = blast.transitive;
+        affected = blast.crates;
 
         let tests_json = compute_test_context(&analyzer, &primary_name, 8).await;
-        existing_tests = tests_from_value(&tests_json);
+        let parsed_tests = tests_from_value(&tests_json);
+        warnings.extend(parsed_tests.warnings.iter().cloned());
+        existing_tests = parsed_tests.names;
 
         let contracts = compute_api_contract(&analyzer, &primary_name, 3).await;
-        let (sig, public) = signature_from_contract(&contracts, &primary_name);
-        api_signature = Some(sig);
-        api_public = public;
+        let parsed_sig = signature_from_contract(&contracts, &primary_name);
+        warnings.extend(parsed_sig.warnings.iter().cloned());
+        api_signature = Some(parsed_sig.signature);
+        api_public = parsed_sig.public;
 
         let patch = compute_patch_context(
             &analyzer,
@@ -213,6 +355,20 @@ pub(crate) async fn build_fix_task(
     let mut known = discover_workspace_crates(Path::new(&repo_scope));
     known.extend(affected.iter().cloned());
 
+    let crate_layer = emitters
+        .first()
+        .map(|e| crate_name_from_path(&e.file))
+        .filter(|s| !s.is_empty());
+    let (crate_layer, d_metric, arch_warnings) = measure_arch_d_metric(
+        &client,
+        &repo_scope,
+        crate_layer.as_deref(),
+        &include_hint,
+        &freshness_label,
+    )
+    .await;
+    warnings.extend(arch_warnings);
+
     let inputs = FixTaskInputs {
         span_names,
         chain_stage: req.chain_stage,
@@ -225,8 +381,8 @@ pub(crate) async fn build_fix_task(
         existing_tests,
         api_signature,
         api_public,
-        crate_layer: None,
-        d_metric: 0.0,
+        crate_layer,
+        d_metric,
         freshness: freshness_label.clone(),
         known_crates: known,
     };
@@ -250,6 +406,7 @@ pub(crate) async fn build_fix_task(
 mod tests {
     use super::*;
     use cortex_analyzer::assemble_fix_task;
+    use serde_json::json;
 
     #[test]
     fn composed_pack_smaller_than_five_envelopes() {
@@ -277,5 +434,116 @@ mod tests {
         );
         assert!(pack.estimated_tokens < 5 * 800);
         assert!(!pack.suggested_forbidden_paths.is_empty());
+    }
+
+    fn realistic_impact_payload() -> Value {
+        json!({
+            "root": {"name": "handle_create_session", "symbol_type": "function"},
+            "direct_callers": [
+                {"caller": {"name": "ingress", "path": "crates/session-cp/src/ingress.rs"}}
+            ],
+            "transitive_callers": [
+                {"caller": {"name": "retry", "path": "crates/session-up/src/retry.rs"}}
+            ],
+            "importers": [],
+            "summary": {
+                "direct_callers": 3,
+                "transitive_callers": 11,
+                "importers": 0,
+                "dependents": 3,
+                "blast_radius": "medium",
+                "depth_used": 2,
+                "budget_tokens": 500
+            }
+        })
+    }
+
+    #[test]
+    fn blast_from_impact_reads_summary_and_caller_paths() {
+        let parsed = blast_from_impact(&realistic_impact_payload());
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(parsed.direct, 3);
+        assert_eq!(parsed.transitive, 11);
+        assert_eq!(parsed.crates, vec!["session-cp", "session-up"]);
+    }
+
+    #[test]
+    fn blast_from_impact_unexpected_shape_warns_instead_of_silent_zero() {
+        let parsed = blast_from_impact(&json!({"unexpected": true}));
+        assert!(!parsed.warnings.is_empty(), "missing summary must warn");
+        assert!(
+            parsed.warnings.iter().any(|w| w.contains("not measured")),
+            "{:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.direct, 0);
+        assert_eq!(parsed.transitive, 0);
+        assert!(parsed.crates.is_empty());
+    }
+
+    #[test]
+    fn tests_from_value_reads_find_tests_for_rows() {
+        let payload = json!([
+            {
+                "test_name": "create_ok",
+                "path": "crates/session-cp/src/orchestrator.rs",
+                "line": 90
+            }
+        ]);
+        let parsed = tests_from_value(&payload);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(
+            parsed.names,
+            vec!["crates/session-cp/src/orchestrator.rs::create_ok"]
+        );
+    }
+
+    #[test]
+    fn tests_from_value_unexpected_shape_warns_instead_of_empty_success() {
+        let parsed = tests_from_value(&json!({"foo": 1}));
+        assert!(!parsed.warnings.is_empty());
+        assert!(parsed.names.is_empty());
+        assert!(
+            parsed.warnings.iter().any(|w| w.contains("not measured")),
+            "{:?}",
+            parsed.warnings
+        );
+    }
+
+    #[test]
+    fn signature_from_contract_reads_signature_hint() {
+        let payload = json!([{
+            "symbol": "handle_create_session",
+            "path": "crates/session-cp/src/orchestrator.rs",
+            "signature_hint": "pub async fn handle_create_session(...)",
+            "kind": "Function"
+        }]);
+        let parsed = signature_from_contract(&payload, "handle_create_session");
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(parsed.signature, "pub async fn handle_create_session(...)");
+        assert!(parsed.public);
+    }
+
+    #[test]
+    fn signature_from_contract_unexpected_shape_warns() {
+        let parsed = signature_from_contract(&json!({"unexpected": true}), "fallback");
+        assert!(!parsed.warnings.is_empty());
+        assert_eq!(parsed.signature, "fallback");
+        assert!(!parsed.public);
+        assert!(
+            parsed.warnings.iter().any(|w| w.contains("not measured")),
+            "{:?}",
+            parsed.warnings
+        );
+    }
+
+    #[test]
+    fn discover_workspace_crates_lists_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("crates/alpha")).unwrap();
+        fs::create_dir_all(dir.path().join("crates/beta")).unwrap();
+        fs::write(dir.path().join("crates/README"), "not a crate").unwrap();
+        let names = discover_workspace_crates(dir.path());
+        assert_eq!(names, vec!["alpha".to_string(), "beta".to_string()]);
     }
 }

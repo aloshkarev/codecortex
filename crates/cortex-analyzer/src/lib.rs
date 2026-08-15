@@ -85,7 +85,7 @@ pub use analyzer::{AnalyzePathFilters, Analyzer};
 pub use architecture::{
     ArchitectureAnalyzeOptions, ArchitectureAnalyzer, ArchitectureHotspots,
     ArchitectureQualityReport, ArchitectureSummary, ArchitectureZone, ModuleArchitectureMetrics,
-    metric_guide,
+    d_metric_for_module, metric_guide,
 };
 pub use architecture_drift::{
     ArchitectureBaseline, ArchitectureDriftReport, CrateBaseline, CrateSnapshot, DriftRules,

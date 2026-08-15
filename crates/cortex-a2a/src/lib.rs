@@ -29,7 +29,8 @@ pub use agent_card::{gateway_agent_card, role_agent_card};
 pub use bus::A2aBus;
 pub use closed_loop::{
     ClosedLoopStage, CycleDecision, CycleState, StopReason, WORKFLOW_CLOSED_LOOP_SDD,
-    advance_after_external, blackboard_key, evaluate_stop, idempotency_key, implementer_may_start,
+    advance_after_external, blackboard_key, closed_loop_context_uuid, closed_loop_task_uuid,
+    evaluate_stop, idempotency_key, implementer_may_start,
 };
 pub use codec::{envelope_to_message, message_to_envelope};
 pub use cooperation::{

@@ -1,7 +1,8 @@
 use crate::bus::A2aBus;
 use crate::closed_loop::{
-    CycleState, WORKFLOW_CLOSED_LOOP_SDD, advance_after_external, cycle_result_json, evaluate_stop,
-    idempotency_key, implementer_may_start,
+    CycleState, WORKFLOW_CLOSED_LOOP_SDD, advance_after_external, closed_loop_context_uuid,
+    closed_loop_task_uuid, cycle_result_json, evaluate_stop, idempotency_key,
+    implementer_may_start,
 };
 use crate::codec::envelope_to_message;
 use crate::cooperation::{
@@ -198,6 +199,13 @@ impl A2aHub {
             match SledTaskStore::open(&config.task_store_path) {
                 Ok(store) => {
                     self.tasks = store.task_store().clone();
+                    if let Ok(rows) = store.load_idempotent() {
+                        for (key, value) in rows {
+                            if value.get("pending").and_then(Value::as_bool) != Some(true) {
+                                self.idempotent_results.insert(key, value);
+                            }
+                        }
+                    }
                     self.sled_store = Some(Arc::new(store));
                 }
                 Err(e) => tracing::warn!("a2a sled task store unavailable: {e}"),
@@ -248,8 +256,98 @@ impl A2aHub {
             if let Some(obj) = stored.as_object_mut() {
                 obj.insert("cached".to_string(), json!(true));
             }
-            self.idempotent_results.insert(key, stored);
+            self.idempotent_results.insert(key.clone(), stored.clone());
+            if let Some(store) = &self.sled_store
+                && let Err(e) = store.put_idempotent(&key, &stored)
+            {
+                tracing::warn!("failed to persist idempotent result: {e}");
+            }
         }
+    }
+
+    fn closed_loop_ids(req: &SpawnSessionRequest) -> Option<(Uuid, Uuid)> {
+        let cycle = req.cycle_id.as_deref()?;
+        let task = req.client_task_id.as_deref()?;
+        Some((
+            closed_loop_task_uuid(cycle, task, req.attempt.unwrap_or(1)),
+            closed_loop_context_uuid(cycle),
+        ))
+    }
+
+    fn is_pending_marker(value: &Value) -> bool {
+        value.get("pending").and_then(Value::as_bool) == Some(true)
+    }
+
+    fn replay_closed_loop(
+        &self,
+        req: &SpawnSessionRequest,
+        task_id: Uuid,
+        context_id: Uuid,
+        result: Value,
+    ) -> SpawnSessionResponse {
+        SpawnSessionResponse {
+            task_id: task_id.to_string(),
+            context_id: context_id.to_string(),
+            poll: "get_task".to_string(),
+            subscribe_url: self.subscribe_url_for(&task_id.to_string()),
+            freshness: result
+                .get("freshness")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string(),
+            status: Some("completed".to_string()),
+            result: Some(result),
+            warnings: vec!["idempotent_replay".to_string()],
+            suggested_next_tools: spawn_tool_hints(&req.workflow),
+            artifact_count: Some(0),
+            rationale: Some("Returned cached result for (cycle_id, task_id, attempt)".to_string()),
+        }
+    }
+
+    fn existing_closed_loop_spawn(
+        &self,
+        req: &SpawnSessionRequest,
+    ) -> Option<SpawnSessionResponse> {
+        let key = Self::idempotency_key_for(req)?;
+        let (task_id, context_id) = Self::closed_loop_ids(req)?;
+        if let Some(existing) = self.tasks.get(&task_id) {
+            match existing.state {
+                TaskState::Working | TaskState::Submitted => {
+                    return Some(SpawnSessionResponse {
+                        task_id: task_id.to_string(),
+                        context_id: existing.context_id.to_string(),
+                        poll: "get_task".to_string(),
+                        subscribe_url: self.subscribe_url_for(&task_id.to_string()),
+                        freshness: "unknown".to_string(),
+                        status: Some(format!("{:?}", existing.state).to_lowercase()),
+                        result: existing.result.clone(),
+                        warnings: vec!["idempotent_in_progress".to_string()],
+                        suggested_next_tools: spawn_tool_hints(&req.workflow),
+                        artifact_count: Some(existing.artifacts.len()),
+                        rationale: Some(
+                            "Reattached to existing closed_loop task for (cycle_id, task_id, attempt)"
+                                .to_string(),
+                        ),
+                    });
+                }
+                TaskState::Completed | TaskState::Failed => {
+                    let result = existing.result.clone().or_else(|| {
+                        self.load_cycle_state(&task_id)
+                            .map(|state| cycle_result_json(&state))
+                    })?;
+                    self.remember_idempotent(req, &result);
+                    return Some(self.replay_closed_loop(req, task_id, context_id, result));
+                }
+                TaskState::Canceled | TaskState::Rejected => {}
+            }
+        }
+        if let Some(cached) = self.idempotent_results.get(&key) {
+            let cached = cached.clone();
+            if !Self::is_pending_marker(&cached) {
+                return Some(self.replay_closed_loop(req, task_id, context_id, cached));
+            }
+        }
+        None
     }
 
     fn store_cycle_state(&self, task_id: &Uuid, state: &CycleState) {
@@ -396,36 +494,20 @@ impl A2aHub {
             return Err(anyhow!("a2a.enabled is false in config.toml"));
         }
         self.validate_workflow(&req.workflow)?;
-        if req.workflow == WORKFLOW_CLOSED_LOOP_SDD
-            && let Some(key) = Self::idempotency_key_for(&req)
-        {
-            if let Some(cached) = self.idempotent_results.get(&key) {
-                let cached = cached.clone();
-                return Ok(SpawnSessionResponse {
-                    task_id: req.client_task_id.clone().unwrap_or_default(),
-                    context_id: req.cycle_id.clone().unwrap_or_default(),
-                    poll: "get_task".to_string(),
-                    subscribe_url: None,
-                    freshness: cached
-                        .get("freshness")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_string(),
-                    status: Some("completed".to_string()),
-                    result: Some(cached),
-                    warnings: vec!["idempotent_replay".to_string()],
-                    suggested_next_tools: spawn_tool_hints(&req.workflow),
-                    artifact_count: Some(0),
-                    rationale: Some(
-                        "Returned cached result for (cycle_id, task_id, attempt)".to_string(),
-                    ),
-                });
+        if req.workflow == WORKFLOW_CLOSED_LOOP_SDD {
+            if let Some(existing) = self.existing_closed_loop_spawn(&req) {
+                return Ok(existing);
             }
-            self.idempotent_results
-                .insert(key, json!({"pending": true}));
+            if let Some(key) = Self::idempotency_key_for(&req) {
+                self.idempotent_results
+                    .insert(key, json!({"pending": true}));
+            }
         }
-        let context_id = Uuid::new_v4();
-        let task_id = Uuid::new_v4();
+        let (task_id, context_id) = if req.workflow == WORKFLOW_CLOSED_LOOP_SDD {
+            Self::closed_loop_ids(&req).unwrap_or_else(|| (Uuid::new_v4(), Uuid::new_v4()))
+        } else {
+            (Uuid::new_v4(), Uuid::new_v4())
+        };
         let session_id = task_id.to_string();
         let record = A2aTaskRecord {
             id: task_id,
@@ -770,7 +852,6 @@ impl A2aHub {
                 let (result, terminal) = self
                     .run_closed_loop_sdd(task_id, context_id, &session_id, &req)
                     .await?;
-                self.remember_idempotent(&req, &result);
                 if !terminal {
                     self.persist_task_update(&task_id, |t| {
                         t.state = TaskState::Working;
@@ -779,6 +860,7 @@ impl A2aHub {
                     self.emit_task_wire(&task_id);
                     return Ok(());
                 }
+                self.remember_idempotent(&req, &result);
                 result
             }
             other => return Err(anyhow!("unknown a2a workflow: {other}")),
@@ -1076,15 +1158,19 @@ impl A2aHub {
             .unwrap_or_else(|| task_id.to_string());
         let attempt = req.attempt.unwrap_or(1);
         let max_attempts = self.config.workflows.closed_loop_sdd.max_attempts.max(1);
-        let mut state = CycleState::new(&cycle_id, &client_task, attempt);
-        state.include_paths = req.include_paths.clone();
-        if attempt > max_attempts {
-            state.attempt = attempt;
-        }
-        // Orchestrator plan is recorded as the spawn artifact; first wait is Testbed.
-        if !state.stage.is_terminal() {
-            state.stage = crate::closed_loop::ClosedLoopStage::Testbed;
-        }
+        let mut state = if let Some(existing) = self.load_cycle_state(&task_id) {
+            existing
+        } else {
+            let mut state = CycleState::new(&cycle_id, &client_task, attempt);
+            state.include_paths = req.include_paths.clone();
+            if attempt > max_attempts {
+                state.attempt = attempt;
+            }
+            if !state.stage.is_terminal() {
+                state.stage = crate::closed_loop::ClosedLoopStage::Testbed;
+            }
+            state
+        };
 
         let (decision, reason) = evaluate_stop(&state);
         crate::closed_loop::apply_decision(&mut state, decision, reason);

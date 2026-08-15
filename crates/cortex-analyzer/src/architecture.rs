@@ -79,6 +79,33 @@ pub struct ModuleArchitectureMetrics {
     pub sampled_loc: Option<usize>,
 }
 
+/// Martin's D (distance from the main sequence) for a crate or module path.
+///
+/// Returns `None` when `crate_or_path` is empty or no module row matches — callers
+/// must not substitute `0.0`, which is a real on-sequence measurement.
+pub fn d_metric_for_module(
+    modules: &[ModuleArchitectureMetrics],
+    crate_or_path: &str,
+) -> Option<f64> {
+    let target = crate_or_path.trim().trim_end_matches('/');
+    if target.is_empty() {
+        return None;
+    }
+    if let Some(row) = modules.iter().find(|m| m.module == target) {
+        return Some(row.distance);
+    }
+    let suffix = format!("/{target}");
+    let crate_key = format!("crates/{target}");
+    modules
+        .iter()
+        .find(|m| {
+            m.module.ends_with(&suffix)
+                || m.module == crate_key
+                || m.module.starts_with(&format!("{crate_key}/"))
+        })
+        .map(|m| m.distance)
+}
+
 /// Options for [`ArchitectureAnalyzer::analyze_with_options`].
 #[derive(Debug, Clone, Default)]
 pub struct ArchitectureAnalyzeOptions {
@@ -1274,5 +1301,35 @@ mod tests {
         assert_eq!(person.cohesion_basis.as_deref(), Some("field_access"));
         assert!(person.lcom.is_some());
         assert!(person.cohesion_score.is_some());
+    }
+
+    #[test]
+    fn d_metric_for_module_matches_measured_distance() {
+        let mut module_dependencies: HashMap<String, HashSet<String>> = HashMap::new();
+        module_dependencies.insert("a".into(), HashSet::from(["pain".into()]));
+        module_dependencies.insert("b".into(), HashSet::from(["pain".into()]));
+        module_dependencies.insert("c".into(), HashSet::from(["pain".into()]));
+        let type_definitions = vec![TypeDefInfo {
+            name: "PainStruct".into(),
+            file_path: "pain/mod.rs".into(),
+            line_number: 1,
+            kind: "STRUCT".into(),
+        }];
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            module_dependencies,
+            type_definitions,
+            ..Default::default()
+        });
+        let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 20, 4000);
+        let pain = report
+            .modules
+            .iter()
+            .find(|m| m.module == "pain")
+            .expect("pain");
+        // Ca=3, Ce=0, I=0, A=0 → D = |0+0-1| = 1.0
+        assert!((pain.distance - 1.0).abs() < f64::EPSILON);
+        assert_eq!(d_metric_for_module(&report.modules, "pain"), Some(1.0));
+        assert_eq!(d_metric_for_module(&report.modules, "does-not-exist"), None);
+        assert_eq!(d_metric_for_module(&report.modules, ""), None);
     }
 }

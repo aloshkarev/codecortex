@@ -84,7 +84,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 lancedb = "0.26"
 arrow-array = "57.3"
 arrow-schema = "57.3"
-uuid = { version = "1", default-features = false, features = ["v4", "serde"] }
+uuid = { version = "1", default-features = false, features = ["v4", "v5", "serde"] }
 hmac = "0.12"
 sha2 = "0.10"
 

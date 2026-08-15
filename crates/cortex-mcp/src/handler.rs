@@ -6960,7 +6960,7 @@ agents = [{}]
     }
 
     #[tool(
-        description = "Compose findings into one implementer task pack: primary symbols, blast radius, tests, API contract, arch risk, include/forbidden paths. One call instead of get_patch_context + get_api_contract + get_test_context + get_impact_graph. When index freshness is not fresh, the pack is not a high-confidence verdict."
+        description = "Compose findings into one implementer task pack: primary symbols, blast radius, tests, API contract, arch risk, include/forbidden paths. One call instead of get_patch_context + get_api_contract + get_test_context + get_impact_graph. arch_risk.d_metric is Martin's D from architecture analysis and is omitted (risk=unknown) when it cannot be measured. When index freshness is not fresh, the pack is not a high-confidence verdict."
     )]
     async fn build_fix_task(
         &self,
