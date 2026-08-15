@@ -80,9 +80,28 @@ pub fn role_agent_card(
             examples: vec![],
         });
     }
+    if role.may_write() {
+        skills.push(AgentSkillWire {
+            id: "write_scoped_code".to_string(),
+            name: "Write scoped code".to_string(),
+            description: "Apply patches only inside include_paths; forbidden_paths are off-limits."
+                .to_string(),
+            tags: vec![
+                "write".to_string(),
+                "codecortex".to_string(),
+                role.as_str().to_string(),
+            ],
+            examples: vec![],
+        });
+    }
+    let description = if role.may_write() {
+        format!("CodeCortex A2A role: {role} (write scoped to include_paths)")
+    } else {
+        format!("CodeCortex A2A role: {role} (read-only)")
+    };
     AgentCardWire {
         name: format!("CodeCortex {}", role),
-        description: format!("CodeCortex A2A role: {role}"),
+        description,
         supported_interfaces: vec![AgentInterfaceWire {
             url: path,
             protocol_binding: "HTTP+JSON".to_string(),
@@ -150,5 +169,48 @@ mod tests {
             .find(|s| s.id == "get_patch_context")
             .expect("patch context skill");
         assert!(skill.tags.contains(&"mcp".to_string()));
+    }
+
+    #[test]
+    fn closed_loop_roles_appear_on_agent_cards() {
+        let config = A2aConfig::default();
+        for role in [
+            AgentRole::TestbedRunner,
+            AgentRole::DpiSpecialist,
+            AgentRole::TemporalCorrelator,
+            AgentRole::Implementer,
+        ] {
+            let card = role_agent_card(role, &config, "http://127.0.0.1:8080", &[]);
+            assert!(
+                card.name
+                    .to_lowercase()
+                    .contains(&role.as_str().replace('_', " "))
+                    || card.description.contains(role.as_str())
+                    || card.name.contains(&role.to_string()),
+                "card should name role {role}: {} / {}",
+                card.name,
+                card.description
+            );
+        }
+    }
+
+    #[test]
+    fn only_implementer_card_advertises_write() {
+        let config = A2aConfig::default();
+        for role in AgentRole::all() {
+            let card = role_agent_card(*role, &config, "http://127.0.0.1:8080", &[]);
+            let has_write = card.skills.iter().any(|s| s.id == "write_scoped_code")
+                || card.description.contains("write scoped");
+            if *role == AgentRole::Implementer {
+                assert!(has_write, "Implementer card must advertise write");
+                assert!(!card.description.contains("read-only"));
+            } else {
+                assert!(!has_write, "{role} card must not advertise write");
+                assert!(
+                    card.description.contains("read-only"),
+                    "{role} should be labeled read-only"
+                );
+            }
+        }
     }
 }

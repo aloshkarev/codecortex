@@ -6,6 +6,7 @@
 pub mod a2a_errors;
 pub mod agent_card;
 pub mod bus;
+pub mod closed_loop;
 pub mod codec;
 pub mod cooperation;
 pub mod envelope;
@@ -26,6 +27,10 @@ pub mod wire;
 pub use a2a_errors::{A2aErrorBody, A2aErrorKind};
 pub use agent_card::{gateway_agent_card, role_agent_card};
 pub use bus::A2aBus;
+pub use closed_loop::{
+    ClosedLoopStage, CycleDecision, CycleState, StopReason, WORKFLOW_CLOSED_LOOP_SDD,
+    advance_after_external, blackboard_key, evaluate_stop, idempotency_key, implementer_may_start,
+};
 pub use codec::{envelope_to_message, message_to_envelope};
 pub use cooperation::{
     CooperationArtifact, CooperationArtifactKind, EXTENSION_INTELLIGENCE_COOPERATION,

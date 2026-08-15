@@ -151,6 +151,7 @@ const TOOL_NAMES: &[&str] = &[
     "list_telemetry_spans",
     "check_span_coverage",
     "check_architecture_drift",
+    "build_fix_task",
     "explain_result",
     "analyze_refactoring",
     "find_patterns",
@@ -261,6 +262,7 @@ const TOOL_METADATA: &[ToolMetadata] = &[
     bounded("list_telemetry_spans", IndexTier::Graph, false),
     bounded("check_span_coverage", IndexTier::Graph, false),
     expensive("check_architecture_drift", IndexTier::Graph, false),
+    bounded("build_fix_task", IndexTier::Graph, false),
     cheap("explain_result", IndexTier::None, false),
     bounded("analyze_refactoring", IndexTier::Graph, false),
     bounded("find_patterns", IndexTier::Graph, false),
@@ -574,6 +576,7 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
             ],
             avoid_when: vec![
                 "Do not assume dynamic format! span names are in the graph.".to_string(),
+                "Do not treat emitters as high-confidence when index freshness is not fresh.".to_string(),
             ],
             preconditions: vec![
                 "Graph index must include telemetry extractors from .cortex/span-extractors.toml.".to_string(),
@@ -588,7 +591,10 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
                 "Generate a static span-symbol map.".to_string(),
                 "Filter spans by crate path substring.".to_string(),
             ],
-            avoid_when: vec!["Use find_span_emitters when you already have a span name.".to_string()],
+            avoid_when: vec![
+                "Use find_span_emitters when you already have a span name.".to_string(),
+                "Do not treat the span list as complete when index freshness is not fresh.".to_string(),
+            ],
             preconditions: vec!["Graph index with telemetry extractors.".to_string()],
             follow_ups: vec!["find_span_emitters".to_string(), "check_span_coverage".to_string()],
             example: serde_json::json!({"crate_filter": "wmg-cp"}),
@@ -624,6 +630,23 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
             ],
             follow_ups: vec!["analyze_architecture".to_string(), "explain_index_freshness".to_string()],
             example: serde_json::json!({"baseline_path": "docs/architecture/metrics-baseline.json", "changed_paths": ["crates/wmg-cp"]}),
+        },
+        "build_fix_task" => ToolGuidance {
+            name: name.to_string(),
+            summary: "Compose span findings into one implementer pack (symbols, blast radius, tests, API, write scope).".to_string(),
+            use_cases: vec![
+                "Replace get_patch_context + get_api_contract + get_test_context + get_impact_graph with one bounded call.".to_string(),
+                "Seed an Implementer A2A task with include_paths and forbidden_paths.".to_string(),
+            ],
+            avoid_when: vec![
+                "Do not treat a stale-index pack as a high-confidence verdict.".to_string(),
+                "Do not invent symbols when span names have no emitters.".to_string(),
+            ],
+            preconditions: vec![
+                "Graph index; treat freshness other than fresh as a warning.".to_string(),
+            ],
+            follow_ups: vec!["get_test_context".to_string(), "cortex_a2a_spawn_session".to_string()],
+            example: serde_json::json!({"span_names": ["app.session.create"], "budget_tokens": 2000, "include_paths_hint": ["crates/session-cp/src/"]}),
         },
         "vector_search" | "vector_search_hybrid" | "search_across_projects" => ToolGuidance {
             name: name.to_string(),

@@ -520,6 +520,12 @@ pub struct A2aSpawnSessionReq {
     pub return_immediately: Option<bool>,
     pub wait_for_completion: Option<bool>,
     pub budget_tokens: Option<u32>,
+    /// Closed-loop cycle id (UUIDv4) for idempotency and blackboard keys.
+    pub cycle_id: Option<String>,
+    /// Closed-loop attempt number (max 3).
+    pub attempt: Option<u32>,
+    /// Caller task id combined with cycle_id+attempt for idempotent spawn.
+    pub client_task_id: Option<String>,
     /// Optional webhook URL registered as push config on spawn.
     pub push_callback_url: Option<String>,
 }
@@ -893,5 +899,21 @@ pub struct CheckArchitectureDriftReq {
     /// Optional changed paths; only crates intersecting these paths are gated
     pub changed_paths: Option<Vec<String>>,
     /// Graph repository scope when no current project is set
+    pub repo_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BuildFixTaskReq {
+    /// OpenTelemetry span names from TraceWeaver / findings (may be empty).
+    pub span_names: Option<Vec<String>>,
+    /// Causal-chain stage label (opaque to this tool).
+    pub chain_stage: Option<String>,
+    /// Broken symbol or stage hint when span lookup is empty.
+    pub broken_at: Option<String>,
+    /// Write-scope hint used as include_paths seed.
+    pub include_paths_hint: Option<Vec<String>>,
+    /// Hard cap for the composed pack (one call instead of five).
+    pub budget_tokens: Option<u64>,
+    /// Graph repository scope when no current project is set.
     pub repo_path: Option<String>,
 }

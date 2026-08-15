@@ -234,7 +234,12 @@ pub(crate) fn metadata_safe_fallbacks(intent: &str, graph_only: bool) -> Vec<&'s
             "explain_index_freshness",
             "get_impact_graph",
         ],
-        "patch" => vec!["get_api_contract", "get_test_context", "get_skeleton"],
+        "patch" => vec![
+            "build_fix_task",
+            "get_api_contract",
+            "get_test_context",
+            "get_skeleton",
+        ],
         _ => vec!["get_tool_guidance", "explain_result"],
     }
 }
@@ -289,6 +294,11 @@ pub(crate) fn recommendation_arguments(
         "get_patch_context" => json!({
             "task": task_text,
             "budget_tokens": budget
+        }),
+        "build_fix_task" => json!({
+            "span_names": ["app.session.create"],
+            "budget_tokens": budget.min(2000),
+            "include_paths_hint": ["src/"]
         }),
         "get_delta_context" => json!({
             "budget_tokens": budget

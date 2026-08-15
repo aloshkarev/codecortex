@@ -97,6 +97,7 @@ Compact category map: [references/mcp-tool-matrix.md](references/mcp-tool-matrix
 | dead code or complexity | `find_dead_code`, `calculate_cyclomatic_complexity` | `analyze_code_relationships` | strict filters first |
 | architecture / coupling / MI | `analyze_architecture` | `calculate_cyclomatic_complexity` | Martin Ca/Ce/I/A/D + MI; graph tier; freshness-gated |
 | span → symbol | `find_span_emitters` | `list_telemetry_spans` | file/name/line; `check_span_coverage` for format! sites |
+| findings → implementer pack | `build_fix_task` | `get_patch_context` | one bounded call; respect freshness; forbidden_paths required |
 | architecture gate | `check_architecture_drift` | `analyze_architecture` | shrink-only baseline; no high-confidence verdict unless freshness is fresh |
 | patterns or architecture role | `find_patterns` | `find_code` | confidence threshold |
 | refactor suggestions for symbol | `analyze_refactoring` | complexity + dead code | combine hotspots |

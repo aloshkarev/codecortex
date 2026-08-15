@@ -40,6 +40,15 @@ skills = ["get_impact_graph", "analyze_code_relationships"]
 mode = "external"
 agent_card_url = "http://127.0.0.1:3001/.well-known/agents/patch-planner.json"
 
+[a2a.roles.implementer]
+model = "cursor-grok-4.6-high"
+max_parallel = 3
+write_scope_required = true
+
+[a2a.workflows.closed_loop_sdd]
+enabled = true
+max_attempts = 3
+
 [a2a.server]
 http_enabled = true
 base_path = "/a2a/v1"
@@ -180,8 +189,10 @@ In-process roles call the **same** graph-backed intelligence module as MCP tools
 
 | Role step | MCP equivalent | Notes |
 | --- | --- | --- |
-| Patch planner | `get_patch_context` | Token-bounded targets, contracts, likely tests; capsule URI in task artifacts |
+| Patch planner | `get_patch_context` | Token-bounded targets, contracts, likely tests; capsule URI in task artifacts. **Read-only.** |
+| Implementer | `build_fix_task` then host write tools | Sole write role; requires `include_paths`. `write_scope_required` refuses empty scope. |
 | Analyzer | `get_impact_graph` | Depth-bounded callers/transitive blast radius; path-scoped freshness on spawn |
+| Testbed / DPI / correlator | external `send_message` | `closed_loop_sdd` waits for host `cortex_a2a_send_message` with `task_id` |
 | PR reviewer | `get_delta_context` + impact | When `source_branch` / `target_branch` set on spawn |
 | Validator | `validate_build` | `cargo check`; optional `[a2a].require_fresh_index = true` gate |
 

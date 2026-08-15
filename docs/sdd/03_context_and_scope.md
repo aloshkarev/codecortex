@@ -63,7 +63,7 @@ CodeCortex defines five primary external interface boundaries:
 
 | Interface Name | Protocol / Transport | Data Format | Endpoint / Address | Description |
 |---|---|---|---|---|
-| **MCP Tool Interface** | JSON-RPC 2.0 over Stdio, HTTP/SSE, WebSocket | JSON (wrapped in `Envelope<T>`) | `stdio`, `http://127.0.0.1:3000/mcp`, `ws://127.0.0.1:3000/ws` | Exposes 95 tools (`get_patch_context`, `get_impact_graph`, `find_code`, `analyze_architecture`, `find_span_emitters`, `check_architecture_drift`, etc.) via [cortex-mcp](../../crates/cortex-mcp). |
+| **MCP Tool Interface** | JSON-RPC 2.0 over Stdio, HTTP/SSE, WebSocket | JSON (wrapped in `Envelope<T>`) | `stdio`, `http://127.0.0.1:3000/mcp`, `ws://127.0.0.1:3000/ws` | Exposes 96 tools (`get_patch_context`, `get_impact_graph`, `find_code`, `analyze_architecture`, `find_span_emitters`, `check_architecture_drift`, `build_fix_task`, etc.) via [cortex-mcp](../../crates/cortex-mcp). |
 | **Developer CLI** | Operating System Process (Terminal) | Plain text, ANSI tables, JSON, YAML | `cortex [SUBCOMMAND]` (`~/.local/bin/cortex`) | Entry point via [cortex-cli](../../crates/cortex-cli) for indexing (`cortex index`), diagnostics (`cortex doctor`), daemon control. |
 | **FalkorDB Cypher Engine** | Redis RESP Protocol over TCP | RESP arrays / Cypher string query responses | `falkor://127.0.0.1:6379` (docker-compose host mapping `6380:6379`) | Stores AST nodes (`CodeNode`) and relationship edges (`CodeEdge`) via [cortex-graph](../../crates/cortex-graph). |
 | **LanceDB Embedded Vector API** | Embedded Rust API (In-Process) | Apache Arrow RecordBatches | File path: `~/.cortex/vector/` | Stores code snippet embeddings (1536-dim float arrays) via [cortex-vector](../../crates/cortex-vector) for semantic hybrid search. |

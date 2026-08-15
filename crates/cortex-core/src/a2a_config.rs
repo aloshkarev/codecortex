@@ -33,6 +33,12 @@ pub struct A2aRoleConfig {
     pub mcp_tools: Vec<String>,
     /// Max seconds to poll an external task for replies in `dispatch_sync`.
     pub reply_timeout_secs: u64,
+    /// Preferred host model id for this role (e.g. `cursor-grok-4.6-high`).
+    pub model: Option<String>,
+    /// Max parallel instances of this role in one cycle.
+    pub max_parallel: Option<usize>,
+    /// When true, the role cannot start without a non-empty `include_paths` write scope.
+    pub write_scope_required: bool,
 }
 
 impl Default for A2aRoleConfig {
@@ -45,6 +51,9 @@ impl Default for A2aRoleConfig {
             skills: Vec::new(),
             mcp_tools: Vec::new(),
             reply_timeout_secs: 30,
+            model: None,
+            max_parallel: None,
+            write_scope_required: false,
         }
     }
 }
@@ -307,12 +316,31 @@ impl Default for A2aPrReviewConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct A2aClosedLoopConfig {
+    pub enabled: bool,
+    pub default_budget_tokens: u32,
+    pub max_attempts: u32,
+}
+
+impl Default for A2aClosedLoopConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            default_budget_tokens: 6000,
+            max_attempts: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 #[derive(Default)]
 pub struct A2aWorkflowsConfig {
     pub consensus_review: A2aConsensusReviewConfig,
     pub patch_plan: A2aPatchPlanConfig,
     pub impact_review: A2aImpactReviewConfig,
     pub pr_review: A2aPrReviewConfig,
+    pub closed_loop_sdd: A2aClosedLoopConfig,
 }
 
 impl A2aWorkflowsConfig {
@@ -322,6 +350,7 @@ impl A2aWorkflowsConfig {
             "patch_plan" => self.patch_plan.enabled,
             "impact_review" => self.impact_review.enabled,
             "pr_review" => self.pr_review.enabled,
+            "closed_loop_sdd" => self.closed_loop_sdd.enabled,
             _ => false,
         }
     }
@@ -332,6 +361,7 @@ impl A2aWorkflowsConfig {
             "patch_plan",
             "impact_review",
             "pr_review",
+            "closed_loop_sdd",
         ]
     }
 }
@@ -437,6 +467,55 @@ impl Default for A2aConfig {
         );
         roles.insert("gateway".to_string(), A2aRoleConfig::default());
         roles.insert("pr_reviewer".to_string(), A2aRoleConfig::default());
+        roles.insert(
+            "testbed_runner".to_string(),
+            A2aRoleConfig {
+                mode: A2aRoleMode::External,
+                subscriptions: vec!["TaskDelegation".to_string()],
+                capabilities: vec!["CodeInsight".to_string()],
+                ..Default::default()
+            },
+        );
+        roles.insert(
+            "dpi_specialist".to_string(),
+            A2aRoleConfig {
+                mode: A2aRoleMode::External,
+                subscriptions: vec!["TaskDelegation".to_string()],
+                capabilities: vec!["CodeInsight".to_string()],
+                mcp_tools: vec![
+                    "airpulse_open_capture".to_string(),
+                    "airpulse_findings".to_string(),
+                ],
+                ..Default::default()
+            },
+        );
+        roles.insert(
+            "temporal_correlator".to_string(),
+            A2aRoleConfig {
+                mode: A2aRoleMode::External,
+                subscriptions: vec!["TaskDelegation".to_string()],
+                capabilities: vec!["CodeInsight".to_string()],
+                mcp_tools: vec![
+                    "ingest_ci_bundle".to_string(),
+                    "triage_ci_bundle".to_string(),
+                ],
+                ..Default::default()
+            },
+        );
+        roles.insert(
+            "implementer".to_string(),
+            A2aRoleConfig {
+                mode: A2aRoleMode::External,
+                subscriptions: vec!["TaskDelegation".to_string()],
+                capabilities: vec!["CodeInsight".to_string()],
+                skills: vec!["get_test_context".to_string()],
+                mcp_tools: vec!["get_test_context".to_string()],
+                model: Some("cursor-grok-4.6-high".to_string()),
+                max_parallel: Some(3),
+                write_scope_required: true,
+                ..Default::default()
+            },
+        );
 
         Self {
             enabled: false,
@@ -474,6 +553,13 @@ impl A2aConfig {
             .get(name)
             .map(|r| r.mode)
             .unwrap_or(A2aRoleMode::Disabled)
+    }
+
+    pub fn role_write_scope_required(&self, name: &str) -> bool {
+        self.roles
+            .get(name)
+            .map(|r| r.write_scope_required)
+            .unwrap_or(false)
     }
 
     pub fn blackboard_write_batch_size(&self, fallback_max_batch: usize) -> usize {
@@ -646,5 +732,38 @@ mod tests {
     fn resolve_returns_none_without_build_manifest() {
         let dir = TempDir::new().unwrap();
         assert!(A2aValidateConfig::default().resolve(dir.path()).is_none());
+    }
+
+    #[test]
+    fn implementer_role_deserializes_model_and_write_scope() {
+        let raw = r#"
+            [a2a.roles.implementer]
+            model = "cursor-grok-4.6-high"
+            max_parallel = 3
+            write_scope_required = true
+        "#;
+        #[derive(Deserialize)]
+        struct Wrapper {
+            a2a: A2aConfig,
+        }
+        let parsed: Wrapper = toml::from_str(raw).expect("toml");
+        let role = parsed
+            .a2a
+            .roles
+            .get("implementer")
+            .expect("implementer role");
+        assert_eq!(role.model.as_deref(), Some("cursor-grok-4.6-high"));
+        assert_eq!(role.max_parallel, Some(3));
+        assert!(role.write_scope_required);
+        assert!(parsed.a2a.workflows.closed_loop_sdd.enabled);
+        assert_eq!(parsed.a2a.workflows.closed_loop_sdd.max_attempts, 3);
+    }
+
+    #[test]
+    fn default_implementer_requires_write_scope() {
+        let cfg = A2aConfig::default();
+        assert!(cfg.role_write_scope_required("implementer"));
+        assert!(!cfg.role_write_scope_required("patch_planner"));
+        assert!(!cfg.role_write_scope_required("analyzer"));
     }
 }

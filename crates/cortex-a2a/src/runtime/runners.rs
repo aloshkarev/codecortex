@@ -27,6 +27,18 @@ pub fn build_runners() -> Vec<Arc<dyn RoleRunner>> {
         Arc::new(ValidatorRunner),
         Arc::new(IndexerRunner),
         Arc::new(PrReviewerRunner),
+        Arc::new(ClosedLoopRoleRunner {
+            role: AgentRole::TestbedRunner,
+        }),
+        Arc::new(ClosedLoopRoleRunner {
+            role: AgentRole::DpiSpecialist,
+        }),
+        Arc::new(ClosedLoopRoleRunner {
+            role: AgentRole::TemporalCorrelator,
+        }),
+        Arc::new(ClosedLoopRoleRunner {
+            role: AgentRole::Implementer,
+        }),
     ]
 }
 
@@ -611,6 +623,56 @@ impl RoleRunner for IndexerRunner {
                 .await;
         }
         Ok(vec![])
+    }
+}
+
+/// In-process stub for closed-loop external roles. They wait for host
+/// `send_message`; Implementer additionally enforces write scope.
+struct ClosedLoopRoleRunner {
+    role: AgentRole,
+}
+
+#[async_trait]
+impl RoleRunner for ClosedLoopRoleRunner {
+    fn role(&self) -> AgentRole {
+        self.role
+    }
+
+    async fn handle(&self, envelope: A2aEnvelope, ctx: &RoleContext) -> Result<Vec<A2aEnvelope>> {
+        if self.role == AgentRole::Implementer
+            && crate::closed_loop::implementer_may_start(&ctx.include_paths, true).is_err()
+        {
+            let reject = A2aEnvelope::new(
+                ctx.conversation_id,
+                AgentRole::Implementer,
+                AgentRole::Gateway,
+                A2aPayload::Reject {
+                    reason: "write_scope_required: include_paths must be non-empty".to_string(),
+                },
+            )
+            .with_task_id(ctx.task_id);
+            record_bb(ctx, &reject).await;
+            return Ok(vec![reject]);
+        }
+
+        let insight = A2aEnvelope::new(
+            ctx.conversation_id,
+            self.role,
+            AgentRole::Gateway,
+            A2aPayload::CodeInsight {
+                summary: format!(
+                    "{} waiting for external send_message (stage artifact)",
+                    self.role
+                ),
+                target_qualified_name: ctx.target_path(),
+                risk_level: RiskLevel::Low,
+                suggested_action: "await_external".to_string(),
+            },
+        )
+        .with_task_id(ctx.task_id);
+        record_bb(ctx, &insight).await;
+        let _ = envelope;
+        Ok(vec![insight])
     }
 }
 

@@ -1770,6 +1770,9 @@ alwaysApply: true
                 return_immediately: false,
                 wait_for_completion: true,
                 budget_tokens: 4000,
+                cycle_id: None,
+                attempt: None,
+                client_task_id: None,
             };
             match hub.spawn_session_async(spawn).await {
                 Ok(resp) => {

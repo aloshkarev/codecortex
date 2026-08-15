@@ -2332,6 +2332,29 @@
         "baseline",
         "fresh"
       ]
+    },
+    {
+      "tool": "build_fix_task",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Compose findings into one implementer task pack",
+      "args": {
+        "span_names": ["app.session.create"],
+        "budget_tokens": 2000
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "implementer",
+        "freshness",
+        "forbidden"
+      ]
     }
   ]
 }

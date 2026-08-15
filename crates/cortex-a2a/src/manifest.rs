@@ -12,6 +12,9 @@ pub struct RoleManifest {
     pub capabilities: Vec<String>,
     pub skills: Vec<String>,
     pub mcp_tools: Vec<String>,
+    pub model: Option<String>,
+    pub max_parallel: Option<usize>,
+    pub write_scope_required: bool,
     pub source: ManifestSource,
 }
 
@@ -40,6 +43,9 @@ impl RoleManifestRegistry {
                     capabilities: role_cfg.capabilities.clone(),
                     skills: role_cfg.skills.clone(),
                     mcp_tools: role_cfg.mcp_tools.clone(),
+                    model: role_cfg.model.clone(),
+                    max_parallel: role_cfg.max_parallel,
+                    write_scope_required: role_cfg.write_scope_required,
                     source: ManifestSource::Config,
                 },
             );
@@ -70,6 +76,13 @@ impl RoleManifestRegistry {
 
     pub fn get(&self, role: &str) -> Option<&RoleManifest> {
         self.roles.get(role)
+    }
+
+    pub fn write_scope_required(&self, role: &str) -> bool {
+        self.roles
+            .get(role)
+            .map(|m| m.write_scope_required)
+            .unwrap_or(false)
     }
 
     pub fn accepts_payload(&self, role: &str, payload_type: &str) -> bool {
@@ -120,11 +133,14 @@ impl RoleManifestRegistry {
             self.roles.insert(
                 role_key.clone(),
                 RoleManifest {
-                    role_name: role_key,
+                    role_name: role_key.clone(),
                     subscriptions: parsed.subscriptions,
                     capabilities: parsed.capabilities,
                     skills: parsed.skills,
                     mcp_tools: parsed.mcp_tools,
+                    model: None,
+                    max_parallel: None,
+                    write_scope_required: role_key == "implementer",
                     source: ManifestSource::Markdown,
                 },
             );

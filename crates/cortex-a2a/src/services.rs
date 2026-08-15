@@ -76,6 +76,11 @@ pub fn spawn_tool_hints(workflow: &str) -> Vec<String> {
             "pr_review".to_string(),
             "get_impact_graph".to_string(),
         ],
+        "closed_loop_sdd" => vec![
+            "build_fix_task".to_string(),
+            "index_status".to_string(),
+            "check_health".to_string(),
+        ],
         _ => vec!["get_patch_context".to_string()],
     }
 }

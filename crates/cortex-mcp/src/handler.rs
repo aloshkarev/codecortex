@@ -3624,6 +3624,9 @@ agents = [{}]
                     return_immediately: Some(false),
                     wait_for_completion: Some(true),
                     budget_tokens: Some(4000),
+                    cycle_id: None,
+                    attempt: None,
+                    client_task_id: None,
                     push_callback_url: None,
                 };
                 match self.cortex_a2a_spawn_session(Parameters(spawn_req)).await {
@@ -3914,6 +3917,9 @@ Impact: get_impact_graph on {tops}.
             return_immediately: req.return_immediately.unwrap_or(true),
             wait_for_completion: wait,
             budget_tokens: req.budget_tokens.unwrap_or(6000),
+            cycle_id: req.cycle_id.clone(),
+            attempt: req.attempt,
+            client_task_id: req.client_task_id.clone(),
         };
         match if wait {
             hub.spawn_session_async(spawn).await
@@ -4007,6 +4013,7 @@ Impact: get_impact_graph on {tops}.
         };
         let include_paths = req.include_paths.clone().unwrap_or_default();
         let raw = req.message.clone();
+        let data = serde_json::from_str::<Value>(&raw).ok();
         // Auto-generate structured M2M form (YAML+XML per contract) by default for send_message.
         let message_text = if req.use_structured.unwrap_or(true) {
             let wf = req.workflow.as_deref().unwrap_or("general");
@@ -4041,7 +4048,7 @@ Impact: get_impact_graph on {tops}.
                 role: "user".to_string(),
                 parts: vec![cortex_a2a::A2aPart {
                     text: Some(message_text),
-                    data: None,
+                    data,
                     metadata: Some(
                         serde_json::json!({"structured_m2m": true, "contract": "yaml_xml_procedural_v1"}),
                     ),
@@ -4203,6 +4210,9 @@ Impact: get_impact_graph on {tops}.
                 return_immediately: Some(true),
                 wait_for_completion: None,
                 budget_tokens: Some(6000),
+                cycle_id: None,
+                attempt: None,
+                client_task_id: None,
                 push_callback_url: None,
             };
             return self.cortex_a2a_spawn_session(Parameters(spawn_req)).await;
@@ -4519,6 +4529,9 @@ agents = [{}]
                     return_immediately: Some(false),
                     wait_for_completion: Some(true),
                     budget_tokens: Some(4000),
+                    cycle_id: None,
+                    attempt: None,
+                    client_task_id: None,
                     push_callback_url: None,
                 };
                 match self.cortex_a2a_spawn_session(Parameters(spawn_req)).await {
@@ -6907,7 +6920,7 @@ agents = [{}]
     }
 
     #[tool(
-        description = "Find functions that emit an OpenTelemetry span by name. Returns file, symbol name, and line. Optional callers via CALLS*1..3."
+        description = "Find functions that emit an OpenTelemetry span by name. Returns file, symbol name, and line. Optional callers via CALLS*1..3. When index freshness is not fresh, emitters are not high-confidence claims."
     )]
     async fn find_span_emitters(
         &self,
@@ -6917,7 +6930,7 @@ agents = [{}]
     }
 
     #[tool(
-        description = "List TelemetrySpan nodes in the graph. Optional crate_filter restricts by emitter path substring."
+        description = "List TelemetrySpan nodes in the graph. Optional crate_filter restricts by emitter path substring. When index freshness is not fresh, the list is not a high-confidence inventory."
     )]
     async fn list_telemetry_spans(
         &self,
@@ -6944,6 +6957,16 @@ agents = [{}]
         Parameters(req): Parameters<CheckArchitectureDriftReq>,
     ) -> Result<CallToolResult, McpError> {
         crate::handlers::telemetry::check_architecture_drift(self, req).await
+    }
+
+    #[tool(
+        description = "Compose findings into one implementer task pack: primary symbols, blast radius, tests, API contract, arch risk, include/forbidden paths. One call instead of get_patch_context + get_api_contract + get_test_context + get_impact_graph. When index freshness is not fresh, the pack is not a high-confidence verdict."
+    )]
+    async fn build_fix_task(
+        &self,
+        Parameters(req): Parameters<BuildFixTaskReq>,
+    ) -> Result<CallToolResult, McpError> {
+        crate::handlers::fix_task::build_fix_task(self, req).await
     }
 }
 

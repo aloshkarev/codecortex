@@ -233,8 +233,8 @@ async fn test_real_world_mcp_client_session_token_budgeting() {
     let meta = tool_metadata();
     assert_eq!(
         names.len(),
-        95,
-        "MCP server must export exactly 95 production tools"
+        96,
+        "MCP server must export exactly 96 production tools"
     );
 
     let context_tool_meta = meta.iter().find(|m| m.name == "get_context_capsule");

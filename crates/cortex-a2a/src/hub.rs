@@ -1,4 +1,8 @@
 use crate::bus::A2aBus;
+use crate::closed_loop::{
+    CycleState, WORKFLOW_CLOSED_LOOP_SDD, advance_after_external, cycle_result_json, evaluate_stop,
+    idempotency_key, implementer_may_start,
+};
 use crate::codec::envelope_to_message;
 use crate::cooperation::{
     CooperationArtifact, primary_workflow_artifact, task_cooperation_metadata,
@@ -24,6 +28,7 @@ use crate::wire::{
 use anyhow::{Result, anyhow};
 use chrono::Utc;
 use cortex_core::A2aConfig;
+use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -61,6 +66,13 @@ pub struct SpawnSessionRequest {
     pub wait_for_completion: bool,
     #[serde(default)]
     pub budget_tokens: u32,
+    #[serde(default)]
+    pub cycle_id: Option<String>,
+    #[serde(default)]
+    pub attempt: Option<u32>,
+    /// Caller-supplied task id for idempotency (`cycle_id` + `client_task_id` + `attempt`).
+    #[serde(default)]
+    pub client_task_id: Option<String>,
 }
 
 impl SpawnSessionRequest {
@@ -85,6 +97,9 @@ impl SpawnSessionRequest {
             return_immediately: true,
             wait_for_completion: false,
             budget_tokens,
+            cycle_id: None,
+            attempt: None,
+            client_task_id: None,
         }
     }
 }
@@ -126,6 +141,7 @@ pub struct A2aHub {
     task_events: TaskEventHub,
     events: Arc<RwLock<Vec<A2aEnvelope>>>,
     sled_store: Option<Arc<SledTaskStore>>,
+    idempotent_results: Arc<DashMap<String, Value>>,
 }
 
 impl A2aHub {
@@ -161,6 +177,7 @@ impl A2aHub {
             task_events: TaskEventHub::default(),
             events: Arc::new(RwLock::new(Vec::new())),
             sled_store: None,
+            idempotent_results: Arc::new(DashMap::new()),
         };
         let hub = hub.with_task_store_backend(&config);
         BusSupervisor::spawn(
@@ -217,6 +234,44 @@ impl A2aHub {
         } else {
             let _ = self.tasks.update(id, f);
         }
+    }
+
+    fn idempotency_key_for(req: &SpawnSessionRequest) -> Option<String> {
+        let cycle = req.cycle_id.as_deref()?;
+        let task = req.client_task_id.as_deref()?;
+        Some(idempotency_key(cycle, task, req.attempt.unwrap_or(1)))
+    }
+
+    fn remember_idempotent(&self, req: &SpawnSessionRequest, result: &Value) {
+        if let Some(key) = Self::idempotency_key_for(req) {
+            let mut stored = result.clone();
+            if let Some(obj) = stored.as_object_mut() {
+                obj.insert("cached".to_string(), json!(true));
+            }
+            self.idempotent_results.insert(key, stored);
+        }
+    }
+
+    fn store_cycle_state(&self, task_id: &Uuid, state: &CycleState) {
+        let encoded = serde_json::to_value(state).unwrap_or(json!({}));
+        self.persist_task_update(task_id, |t| {
+            let mut meta = t.metadata.take().unwrap_or_else(|| json!({}));
+            if let Some(obj) = meta.as_object_mut() {
+                obj.insert("closed_loop".to_string(), encoded);
+            } else {
+                meta = json!({ "closed_loop": encoded });
+            }
+            t.metadata = Some(meta);
+        });
+    }
+
+    fn load_cycle_state(&self, task_id: &Uuid) -> Option<CycleState> {
+        let rec = self.tasks.get(task_id)?;
+        rec.metadata
+            .as_ref()
+            .and_then(|m| m.get("closed_loop"))
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
     }
 
     pub fn push(&self) -> &PushDelivery {
@@ -341,6 +396,34 @@ impl A2aHub {
             return Err(anyhow!("a2a.enabled is false in config.toml"));
         }
         self.validate_workflow(&req.workflow)?;
+        if req.workflow == WORKFLOW_CLOSED_LOOP_SDD
+            && let Some(key) = Self::idempotency_key_for(&req)
+        {
+            if let Some(cached) = self.idempotent_results.get(&key) {
+                let cached = cached.clone();
+                return Ok(SpawnSessionResponse {
+                    task_id: req.client_task_id.clone().unwrap_or_default(),
+                    context_id: req.cycle_id.clone().unwrap_or_default(),
+                    poll: "get_task".to_string(),
+                    subscribe_url: None,
+                    freshness: cached
+                        .get("freshness")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    status: Some("completed".to_string()),
+                    result: Some(cached),
+                    warnings: vec!["idempotent_replay".to_string()],
+                    suggested_next_tools: spawn_tool_hints(&req.workflow),
+                    artifact_count: Some(0),
+                    rationale: Some(
+                        "Returned cached result for (cycle_id, task_id, attempt)".to_string(),
+                    ),
+                });
+            }
+            self.idempotent_results
+                .insert(key, json!({"pending": true}));
+        }
         let context_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();
         let session_id = task_id.to_string();
@@ -563,6 +646,7 @@ impl A2aHub {
             task_events: self.task_events.clone(),
             events: self.events.clone(),
             sled_store: self.sled_store.clone(),
+            idempotent_results: self.idempotent_results.clone(),
         }
     }
 
@@ -681,6 +765,21 @@ impl A2aHub {
             "pr_review" => {
                 self.run_pr_review(task_id, context_id, &session_id, &req)
                     .await?
+            }
+            "closed_loop_sdd" => {
+                let (result, terminal) = self
+                    .run_closed_loop_sdd(task_id, context_id, &session_id, &req)
+                    .await?;
+                self.remember_idempotent(&req, &result);
+                if !terminal {
+                    self.persist_task_update(&task_id, |t| {
+                        t.state = TaskState::Working;
+                        t.result = Some(result.clone());
+                    });
+                    self.emit_task_wire(&task_id);
+                    return Ok(());
+                }
+                result
             }
             other => return Err(anyhow!("unknown a2a workflow: {other}")),
         };
@@ -958,6 +1057,158 @@ impl A2aHub {
         }
 
         Err(anyhow!("consensus_review exceeded max rounds"))
+    }
+
+    async fn run_closed_loop_sdd(
+        &self,
+        task_id: Uuid,
+        context_id: Uuid,
+        session_id: &str,
+        req: &SpawnSessionRequest,
+    ) -> Result<(Value, bool)> {
+        let cycle_id = req
+            .cycle_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let client_task = req
+            .client_task_id
+            .clone()
+            .unwrap_or_else(|| task_id.to_string());
+        let attempt = req.attempt.unwrap_or(1);
+        let max_attempts = self.config.workflows.closed_loop_sdd.max_attempts.max(1);
+        let mut state = CycleState::new(&cycle_id, &client_task, attempt);
+        state.include_paths = req.include_paths.clone();
+        if attempt > max_attempts {
+            state.attempt = attempt;
+        }
+        // Orchestrator plan is recorded as the spawn artifact; first wait is Testbed.
+        if !state.stage.is_terminal() {
+            state.stage = crate::closed_loop::ClosedLoopStage::Testbed;
+        }
+
+        let (decision, reason) = evaluate_stop(&state);
+        crate::closed_loop::apply_decision(&mut state, decision, reason);
+
+        let ctx = self.role_ctx(session_id, context_id, task_id, req);
+        if !state.stage.is_terminal() {
+            let waiting = state.stage.waiting_role().unwrap_or(AgentRole::Gateway);
+            let env = A2aEnvelope::new(
+                context_id,
+                AgentRole::Gateway,
+                waiting,
+                A2aPayload::TaskDelegation {
+                    task_description: format!(
+                        "closed_loop_sdd cycle={} stage={}",
+                        cycle_id,
+                        state.stage.as_str()
+                    ),
+                    context_capsule_uri: format!("codecortex://session/{session_id}/capsule"),
+                },
+            )
+            .with_task_id(task_id);
+            let _ = self.dispatch_and_record(env, &ctx).await;
+        }
+
+        self.store_cycle_state(&task_id, &state);
+        let result = cycle_result_json(&state);
+        Ok((result, state.stage.is_terminal()))
+    }
+
+    fn apply_closed_loop_message(state: &mut CycleState, data: &Value) {
+        if let Some(paths) = data.get("include_paths").and_then(Value::as_array) {
+            state.include_paths = paths
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+        }
+        if let Some(refs) = data.get("symbol_refs").and_then(Value::as_array) {
+            state.symbol_refs = refs
+                .iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .or_else(|| v.get("symbol").and_then(Value::as_str).map(str::to_string))
+                })
+                .collect();
+        }
+        if let Some(f) = data.get("freshness").and_then(Value::as_str) {
+            state.freshness = f.to_string();
+        }
+        if let Some(n) = data.get("implementer_attempts").and_then(Value::as_u64) {
+            state.implementer_attempts = n as u32;
+        }
+        if let Some(n) = data.get("index_repair_attempts").and_then(Value::as_u64) {
+            state.index_repair_attempts = n as u32;
+        }
+        if let Some(b) = data.get("regression_improved").and_then(Value::as_bool) {
+            state.regression_improved = b;
+        }
+        if let Some(b) = data.get("health_score_changed").and_then(Value::as_bool) {
+            state.health_score_changed = b;
+        }
+        if let Some(b) = data.get("regression_detected").and_then(Value::as_bool) {
+            state.regression_detected = b;
+        }
+        if state.stage == crate::closed_loop::ClosedLoopStage::Implement {
+            state.implementer_attempts = state.implementer_attempts.saturating_add(1);
+        }
+        if state.stage == crate::closed_loop::ClosedLoopStage::IndexGuard
+            && !state.freshness.eq_ignore_ascii_case("fresh")
+        {
+            state.index_repair_attempts = state.index_repair_attempts.saturating_add(1);
+        }
+    }
+
+    fn resume_closed_loop(&self, task_id: Uuid, data: &Value) -> Result<SendMessageResponseWire> {
+        let mut state = self
+            .load_cycle_state(&task_id)
+            .ok_or_else(|| anyhow!("closed_loop state missing for {task_id}"))?;
+        Self::apply_closed_loop_message(&mut state, data);
+        if state.stage == crate::closed_loop::ClosedLoopStage::BuildFixTask
+            && implementer_may_start(
+                &state.include_paths,
+                self.config.role_write_scope_required("implementer"),
+            )
+            .is_err()
+        {
+            state.stage = crate::closed_loop::ClosedLoopStage::Stopped;
+            state.stop_reason = Some(crate::closed_loop::StopReason::WriteScopeMissing);
+        } else {
+            advance_after_external(&mut state);
+        }
+        self.store_cycle_state(&task_id, &state);
+        let result = cycle_result_json(&state);
+        let terminal = state.stage.is_terminal();
+        self.persist_task_update(&task_id, |t| {
+            t.result = Some(result.clone());
+            t.state = if terminal {
+                TaskState::Completed
+            } else {
+                TaskState::Working
+            };
+        });
+        if terminal {
+            let req_like = SpawnSessionRequest {
+                task: state.cycle_id.clone(),
+                workflow: WORKFLOW_CLOSED_LOOP_SDD.to_string(),
+                cycle_id: Some(state.cycle_id.clone()),
+                client_task_id: Some(state.task_id.clone()),
+                attempt: Some(state.attempt),
+                ..SpawnSessionRequest::with_scope(
+                    state.cycle_id.clone(),
+                    WORKFLOW_CLOSED_LOOP_SDD,
+                    state.include_paths.clone(),
+                    6000,
+                )
+            };
+            self.remember_idempotent(&req_like, &result);
+        }
+        self.emit_task_wire(&task_id);
+        let wire = self.get_task_wire(&task_id.to_string())?;
+        Ok(SendMessageResponseWire {
+            task: Some(wire),
+            message: None,
+        })
     }
 
     async fn run_patch_plan(
@@ -1321,6 +1572,26 @@ impl A2aHub {
         workflow: Option<&str>,
         include_paths: &[String],
     ) -> Result<SendMessageResponseWire> {
+        if let Some(tid) = req.message.task_id.as_deref()
+            && let Ok(uuid) = Uuid::parse_str(tid)
+            && let Some(task) = self.tasks.get(&uuid)
+            && task.workflow == WORKFLOW_CLOSED_LOOP_SDD
+            && task.state == TaskState::Working
+        {
+            let mut data = req
+                .message
+                .parts
+                .first()
+                .and_then(|p| p.data.clone())
+                .unwrap_or_else(|| json!({}));
+            if !include_paths.is_empty()
+                && let Some(obj) = data.as_object_mut()
+            {
+                obj.entry("include_paths".to_string())
+                    .or_insert_with(|| json!(include_paths));
+            }
+            return self.resume_closed_loop(uuid, &data);
+        }
         let return_immediately = req
             .configuration
             .as_ref()
@@ -1338,6 +1609,7 @@ impl A2aHub {
             "patch_plan" => self.config.workflows.patch_plan.default_budget_tokens,
             "impact_review" => self.config.workflows.impact_review.default_budget_tokens,
             "pr_review" => self.config.workflows.pr_review.default_budget_tokens,
+            "closed_loop_sdd" => self.config.workflows.closed_loop_sdd.default_budget_tokens,
             _ => self.config.workflows.consensus_review.default_budget_tokens,
         };
 

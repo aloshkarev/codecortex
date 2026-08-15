@@ -32,8 +32,11 @@ export TWAG=/run/media/alex/artefacts/projects/work/twag
 export CORTEX_BIN=./target/release/cortex-cli
 
 $CORTEX_BIN index "$TWAG" --force --graph-repository-path "$TWAG" \
-  --include-file components/cp/src/orchestrator.cpp \
-  --include-file components/cp/include/wmg/cp/orchestrator.hpp
+  --include-file crates/wmg-cp/src \
+  --include-file crates/wmg-tngf-cp/src \
+  --include-file crates/wmg-twif/src \
+  --include-file crates/wmg-up/src \
+  --include-file crates/wmg-osu/src
 
 $CORTEX_BIN index "$TWAG" --force --graph-repository-path "$TWAG" \
   --include-file third_party/tngf_cp/rdiameter/crates/rdiameter-core/src/node.rs \
@@ -42,6 +45,8 @@ $CORTEX_BIN index "$TWAG" --force --graph-repository-path "$TWAG" \
   --include-file third_party/tngf_cp/rdiameter/crates/rdiameter-core/src/relay.rs \
   --include-file third_party/tngf_cp/rdiameter/crates/rdiameter-core/src/peer.rs
 ```
+
+The C++ product path (`apps/`, `components/`, CMake `./build.sh`) was removed from TWAG. Index Rust crates under `crates/wmg-*` plus the Diameter stack in `third_party/tngf_cp/rdiameter`. Do not pass `--include-file components/cp/...`.
 
 ## Run graph-gated tests
 

@@ -71,6 +71,7 @@ pub mod context;
 pub mod coupling;
 pub mod cross_project;
 pub mod duplication;
+pub mod fix_task;
 pub mod metrics;
 pub mod navigation;
 pub mod refactoring;
@@ -109,6 +110,11 @@ pub use cross_project::{
     SharedDependency,
 };
 pub use duplication::{CodeLocation, DuplicateBlock, DuplicationConfig, DuplicationDetector};
+pub use fix_task::{
+    ApiContract, ArchRisk, BlastRadius, FixTaskInputs, FixTaskPack, PrimarySymbol, TestPack,
+    assemble_fix_task, crate_name_from_path, default_forbidden_prefixes, source_dir_for_file,
+    suggest_forbidden_paths,
+};
 pub use metrics::{
     HalsteadMetrics, compute_halstead, maintainability_index, maintainability_index_from_source,
 };

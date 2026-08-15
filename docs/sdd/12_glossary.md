@@ -314,7 +314,7 @@ The CodeCortex workspace comprises 13 distinct Rust crates partitioned across fo
 | `cortex-analyzer` | [`crates/cortex-analyzer`](../../crates/cortex-analyzer) | Core Analysis Engine Tier | Static code analysis engine evaluating call graph blast radius, Maintainability Index, Martin coupling metrics, and rule-sync policy governance. |
 | `cortex-pipeline` | [`crates/cortex-pipeline`](../../crates/cortex-pipeline) | Core Analysis Engine Tier | Extract-Cognify-Embed-Load (ECL) staging pipeline abstractions for modular index transformations. |
 | `cortex-a2a` | [`crates/cortex-a2a`](../../crates/cortex-a2a) | Protocol & Transport Tier | Agent-to-Agent communication subsystem (`A2aHub`, `A2aBus`), Agent Card discovery, and Sled-backed task persistence. |
-| `cortex-mcp` | [`crates/cortex-mcp`](../../crates/cortex-mcp) | Protocol & Transport Tier | Model Context Protocol server exposing 95 tools, ring payload buffering (`response_buffer.rs`), credential scrubbing (`redact_secrets`), and path scoping (`resolve_repo_scope`). |
+| `cortex-mcp` | [`crates/cortex-mcp`](../../crates/cortex-mcp) | Protocol & Transport Tier | Model Context Protocol server exposing 96 tools, ring payload buffering (`response_buffer.rs`), credential scrubbing (`redact_secrets`), and path scoping (`resolve_repo_scope`). |
 | `cortex-cli` | [`crates/cortex-cli`](../../crates/cortex-cli) | Client Runtimes Tier | Developer CLI binary providing `cortex doctor`, `cortex index run`, `cortex analyze architecture`, `cortex workspace bootstrap`, and daemon administration. |
 | `cortex-benches` | [`crates/cortex-benches`](../../crates/cortex-benches) | Client Runtimes Tier | Criterion performance benchmarking suite evaluating latency budgets against `perf_budget.json`. |
 

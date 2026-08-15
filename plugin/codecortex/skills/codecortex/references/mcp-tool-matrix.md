@@ -13,6 +13,7 @@ Authoritative per-tool metadata lives in `codecortex://tools/catalog`, `get_tool
 | Navigation | `go_to_definition`, `find_all_usages`, `quick_info` | `graph` | Cheap to bounded |
 | Architecture | `analyze_architecture`, `check_architecture_drift` | `graph` | `top_n:0` + `budget_tokens:0` = full project; drift is shrink-only and freshness-gated |
 | Telemetry | `find_span_emitters`, `list_telemetry_spans`, `check_span_coverage` | `graph` | span name → file/name/line; coverage reports `dynamic_span_sites` |
+| Implementer pack | `build_fix_task` | `graph` | one call: symbols + blast + tests + forbidden_paths; respect freshness |
 | Quality | `analyze_code_smells`, `find_dead_code`, `calculate_cyclomatic_complexity`, `analyze_refactoring` | `none`/`graph` | Smells scan source; dead-code needs graph |
 | Vector / hybrid | `vector_search_hybrid` | `graph_and_vector` | NL discovery |
 | Agent context | `get_patch_context`, `get_delta_context`, `get_context_capsule` | `graph` or hybrid | Token budgets |

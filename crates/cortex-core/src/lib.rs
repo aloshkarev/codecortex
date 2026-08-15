@@ -92,8 +92,9 @@ pub mod tokens;
 pub use a2a_blackboard::{A2aBlackboard, AgentInsightRecord, insight_id};
 #[cfg(feature = "full")]
 pub use a2a_config::{
-    A2aBlackboardConfig, A2aConfig, A2aConsensusReviewConfig, A2aRoleConfig, A2aRoleMode,
-    A2aServerConfig, A2aTaskStoreKind, A2aValidateConfig, A2aWorkflowsConfig, ValidateBuildPlan,
+    A2aBlackboardConfig, A2aClosedLoopConfig, A2aConfig, A2aConsensusReviewConfig, A2aRoleConfig,
+    A2aRoleMode, A2aServerConfig, A2aTaskStoreKind, A2aValidateConfig, A2aWorkflowsConfig,
+    ValidateBuildPlan,
 };
 pub use complexity::{
     ComplexityRating, compute_cognitive_complexity, compute_cyclomatic_complexity,

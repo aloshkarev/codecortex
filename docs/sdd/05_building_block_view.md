@@ -204,10 +204,11 @@ graph TD
   - `hub.rs`: `A2aHub` orchestrator managing task execution, agent role registration, and workflow routines.
   - `bus.rs`: `A2aBus` in-process pub-sub broadcast bus using `tokio::sync::broadcast` and role MPSC channels.
   - `envelope.rs` & `payload.rs`: `A2aEnvelope`, `A2aPayload` tagged enum message definitions.
-  - `roles.rs`: `AgentRole` enum (`Gateway`, `Indexer`, `Analyzer`, `PatchPlanner`, `PrReviewer`, `Validator`).
+  - `roles.rs`: `AgentRole` enum (`Gateway`, `Indexer`, `Analyzer`, `PatchPlanner`, `PrReviewer`, `Validator`, `TestbedRunner`, `DpiSpecialist`, `TemporalCorrelator`, `Implementer`).
+  - `closed_loop.rs`: `closed_loop_sdd` stages, stop rules, idempotency keys, write-scope gate.
   - `wire.rs` & `spec_codec.rs`: Spec-compliant A2A JSON wire codecs.
   - `task_store/`: `SledTaskStore` persistent task database.
-  - `cooperation.rs`: Workflow routines (`consensus_review`, `patch_plan`, `impact_review`, `pr_review`).
+  - `cooperation.rs`: Workflow routines (`consensus_review`, `patch_plan`, `impact_review`, `pr_review`, `closed_loop_sdd`).
 
 #### 9. `cortex-clang` ([`crates/cortex-clang`](../../crates/cortex-clang))
 - **File Location**: `crates/cortex-clang/src/`
