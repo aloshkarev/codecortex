@@ -5,7 +5,8 @@
         "mcp",
         "start"
       ],
-      "command": "cortex"
+      "command": "cortex",
+      "cwd": "/run/media/alex/artefacts/projects/open/codecortex"
     }
   }
 }
