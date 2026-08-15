@@ -64,7 +64,7 @@
 
 mod analyzer;
 pub mod architecture;
-pub mod test_symbols;
+pub mod architecture_drift;
 pub mod clones;
 pub mod code_smells;
 pub mod context;
@@ -77,12 +77,19 @@ pub mod refactoring;
 pub mod review;
 pub mod smells;
 pub mod symbol_resolve;
+pub mod telemetry;
+pub mod test_symbols;
 
 pub use analyzer::{AnalyzePathFilters, Analyzer};
 pub use architecture::{
     ArchitectureAnalyzeOptions, ArchitectureAnalyzer, ArchitectureHotspots,
     ArchitectureQualityReport, ArchitectureSummary, ArchitectureZone, ModuleArchitectureMetrics,
     metric_guide,
+};
+pub use architecture_drift::{
+    ArchitectureBaseline, ArchitectureDriftReport, CrateBaseline, CrateSnapshot, DriftRules,
+    DriftVerdict, LayerConstraint, LayerViolationHit, compare_architecture_drift,
+    layer_constraint_cypher, layer_hits_from_rows, snapshots_from_modules,
 };
 pub use clones::{CloneCandidate, FunctionBody, find_clone_pairs, tokenize_body};
 pub use code_smells::{
@@ -134,3 +141,4 @@ pub use symbol_resolve::{
     is_definitional_kind, normalize_repo_relative_file, normalize_repo_scope,
     type_definition_kind_cypher_predicate,
 };
+pub use telemetry::{SpanEmitter, TelemetrySpanInfo};

@@ -11,7 +11,7 @@ pub use cortex_core::AnalyzePathFilters;
 
 #[derive(Clone)]
 pub struct Analyzer {
-    graph: GraphClient,
+    pub(crate) graph: GraphClient,
     /// When set, graph queries filter by FalkorDB `repository_path` (project scan path).
     repository_path: Option<String>,
     branch: Option<String>,
@@ -37,7 +37,7 @@ impl Analyzer {
         self
     }
 
-    fn repo_filter_cypher(&self, alias: &str) -> (String, Vec<(&'static str, String)>) {
+    pub(crate) fn repo_filter_cypher(&self, alias: &str) -> (String, Vec<(&'static str, String)>) {
         let mut clauses = Vec::new();
         let mut params = Vec::new();
         if let Some(repo) = &self.repository_path {
@@ -66,7 +66,7 @@ impl Analyzer {
 /// Previous naive inject always inserted `WHERE {filter}` after the first MATCH line, which
 /// produced invalid Cypher when the next non-empty clause was already a `WHERE` (e.g. find_tests).
 /// Merge into that WHERE instead; otherwise insert a new WHERE line.
-fn inject_repo_where(base: &str, filter: &str) -> String {
+pub(crate) fn inject_repo_where(base: &str, filter: &str) -> String {
     let lines: Vec<&str> = base.lines().collect();
     if lines.is_empty() {
         return format!("{base} WHERE {filter}");

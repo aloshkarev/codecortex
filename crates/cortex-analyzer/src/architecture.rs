@@ -70,6 +70,12 @@ pub struct ModuleArchitectureMetrics {
     pub maintainability_index: Option<f64>,
     pub avg_cyclomatic: Option<f64>,
     pub avg_cognitive: Option<f64>,
+    /// Max file-level cyclomatic complexity among sampled sources (shrink-only gate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cc_max: Option<u32>,
+    /// Max file-level cognitive complexity among sampled sources (shrink-only gate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cog_max: Option<u32>,
     pub sampled_loc: Option<usize>,
 }
 
@@ -291,6 +297,8 @@ impl ArchitectureAnalyzer {
             let mut weight_sum = 0.0;
             let mut cc_sum = 0.0;
             let mut cog_sum = 0.0;
+            let mut cc_max = 0u32;
+            let mut cog_max = 0u32;
             let mut mi_count = 0usize;
             let mut sampled_loc = 0usize;
 
@@ -324,8 +332,12 @@ impl ArchitectureAnalyzer {
                         let weight = loc.max(1) as f64;
                         mi_weighted += maintainability_index_from_source(snippet) * weight;
                         weight_sum += weight;
-                        cc_sum += f64::from(cyclomatic_complexity(snippet));
-                        cog_sum += f64::from(cognitive_complexity(snippet));
+                        let cc = cyclomatic_complexity(snippet);
+                        let cog = cognitive_complexity(snippet);
+                        cc_sum += f64::from(cc);
+                        cog_sum += f64::from(cog);
+                        cc_max = cc_max.max(cc);
+                        cog_max = cog_max.max(cog);
                         sampled_loc = sampled_loc.saturating_add(loc);
                         mi_count += 1;
                     }
@@ -360,6 +372,8 @@ impl ArchitectureAnalyzer {
                 maintainability_index,
                 avg_cyclomatic,
                 avg_cognitive,
+                cc_max: if mi_count > 0 { Some(cc_max) } else { None },
+                cog_max: if mi_count > 0 { Some(cog_max) } else { None },
                 sampled_loc: if sampled_loc > 0 {
                     Some(sampled_loc)
                 } else {
