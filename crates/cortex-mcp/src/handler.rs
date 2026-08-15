@@ -6905,6 +6905,46 @@ agents = [{}]
     ) -> Result<CallToolResult, McpError> {
         crate::handlers::ctx::ctx_peek(self, req).await
     }
+
+    #[tool(
+        description = "Find functions that emit an OpenTelemetry span by name. Returns file, symbol name, and line. Optional callers via CALLS*1..3."
+    )]
+    async fn find_span_emitters(
+        &self,
+        Parameters(req): Parameters<FindSpanEmittersReq>,
+    ) -> Result<CallToolResult, McpError> {
+        crate::handlers::telemetry::find_span_emitters(self, req).await
+    }
+
+    #[tool(
+        description = "List TelemetrySpan nodes in the graph. Optional crate_filter restricts by emitter path substring."
+    )]
+    async fn list_telemetry_spans(
+        &self,
+        Parameters(req): Parameters<ListTelemetrySpansReq>,
+    ) -> Result<CallToolResult, McpError> {
+        crate::handlers::telemetry::list_telemetry_spans(self, req).await
+    }
+
+    #[tool(
+        description = "Compare span coverage: graph span names vs source scan. Returns missing literals and dynamic_span_sites for format!/non-literal names."
+    )]
+    async fn check_span_coverage(
+        &self,
+        Parameters(req): Parameters<CheckSpanCoverageReq>,
+    ) -> Result<CallToolResult, McpError> {
+        crate::handlers::telemetry::check_span_coverage(self, req).await
+    }
+
+    #[tool(
+        description = "Shrink-only architecture drift gate against a metrics baseline. Refuses a high-confidence verdict when index freshness is not fresh. Reports pass/warn/fail with violations and deltas."
+    )]
+    async fn check_architecture_drift(
+        &self,
+        Parameters(req): Parameters<CheckArchitectureDriftReq>,
+    ) -> Result<CallToolResult, McpError> {
+        crate::handlers::telemetry::check_architecture_drift(self, req).await
+    }
 }
 
 #[tool_handler]

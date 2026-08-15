@@ -13,6 +13,8 @@ alwaysApply: false
 | Callers / callees | `analyze_code_relationships` |
 | Overrides / hierarchy / deps / chain | `find_overrides`, `class_hierarchy`, `module_dependencies`, `find_call_chain` |
 | Architecture (Martin/MI) | `analyze_architecture` (`top_n: 0`, `budget_tokens: 0` = full project) |
+| Span → symbol | `find_span_emitters` / `list_telemetry_spans` / `check_span_coverage` |
+| Architecture drift gate | `check_architecture_drift` (freshness must be `fresh`) |
 | Code smells | `analyze_code_smells` |
 | Blast radius | `get_impact_graph` |
 | Dead code / complexity | `find_dead_code`, `calculate_cyclomatic_complexity` |

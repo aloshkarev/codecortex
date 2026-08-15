@@ -11,7 +11,8 @@ Authoritative per-tool metadata lives in `codecortex://tools/catalog`, `get_tool
 | Relationships | `analyze_code_relationships` or thin: `find_overrides`, `class_hierarchy`, `module_dependencies`, `find_call_chain` | `graph` | Expensive; scope with include_paths |
 | Impact | `get_impact_graph`, `search_logic_flow` | `graph` | Scope first |
 | Navigation | `go_to_definition`, `find_all_usages`, `quick_info` | `graph` | Cheap to bounded |
-| Architecture | `analyze_architecture` | `graph` | `top_n:0` + `budget_tokens:0` = full project |
+| Architecture | `analyze_architecture`, `check_architecture_drift` | `graph` | `top_n:0` + `budget_tokens:0` = full project; drift is shrink-only and freshness-gated |
+| Telemetry | `find_span_emitters`, `list_telemetry_spans`, `check_span_coverage` | `graph` | span name → file/name/line; coverage reports `dynamic_span_sites` |
 | Quality | `analyze_code_smells`, `find_dead_code`, `calculate_cyclomatic_complexity`, `analyze_refactoring` | `none`/`graph` | Smells scan source; dead-code needs graph |
 | Vector / hybrid | `vector_search_hybrid` | `graph_and_vector` | NL discovery |
 | Agent context | `get_patch_context`, `get_delta_context`, `get_context_capsule` | `graph` or hybrid | Token budgets |
@@ -23,7 +24,7 @@ Authoritative per-tool metadata lives in `codecortex://tools/catalog`, `get_tool
 
 | CLI `cortex analyze …` | MCP |
 | --- | --- |
-| architecture | `analyze_architecture` |
+| architecture | `analyze_architecture` / `check_architecture_drift` |
 | smells | `analyze_code_smells` |
 | complexity | `calculate_cyclomatic_complexity` |
 | dead-code | `find_dead_code` |

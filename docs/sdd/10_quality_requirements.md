@@ -240,7 +240,7 @@ Usability caters to both human software engineers and autonomous AI agents.
 - **Self-Diagnostics (`cortex doctor`)**:
   - Diagnostic preflight check inspecting FalkorDB Redis connectivity, LanceDB storage health, libclang dynamic library availability, watermarks, and environment configuration.
 - **MCP Tool Discoverability**:
-  - All 91 tools in [`crates/cortex-mcp`](../../crates/cortex-mcp) provide full JSON schema specifications, docstrings, usage examples, and token overhead estimations.
+  - All 95 tools in [`crates/cortex-mcp`](../../crates/cortex-mcp) provide full JSON schema specifications, docstrings, usage examples, and token overhead estimations.
 - **Zero-Config Workspace Setup**:
   - `cortex workspace bootstrap` automatically scans the repository layout, infers primary programming languages, builds `.ai-sync.toml`, and initializes local graph database tables.
 

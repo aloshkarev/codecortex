@@ -48,11 +48,7 @@ async fn test_real_world_polyglot_indexing_workflow() {
         // AST parsing
         if let Ok(parser) = parser_registry.parser_for_path(&file_path) {
             let parse_res = parser.parse(source_code, &file_path);
-            assert!(
-                parse_res.is_ok(),
-                "Parsing must succeed for {}",
-                lang_name
-            );
+            assert!(parse_res.is_ok(), "Parsing must succeed for {}", lang_name);
         }
 
         // Skeleton compression
@@ -237,8 +233,8 @@ async fn test_real_world_mcp_client_session_token_budgeting() {
     let meta = tool_metadata();
     assert_eq!(
         names.len(),
-        84,
-        "MCP server must export exactly 84 production tools"
+        95,
+        "MCP server must export exactly 95 production tools"
     );
 
     let context_tool_meta = meta.iter().find(|m| m.name == "get_context_capsule");

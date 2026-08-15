@@ -2246,6 +2246,92 @@
         "call",
         "chain"
       ]
+    },
+    {
+      "tool": "find_span_emitters",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Find functions that emit an OpenTelemetry span by name",
+      "args": {
+        "span_name": "wmg.gtpc.create_session",
+        "include_callers": false,
+        "budget_tokens": 2000
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "span",
+        "emit"
+      ]
+    },
+    {
+      "tool": "list_telemetry_spans",
+      "profile": [
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "List TelemetrySpan nodes in the graph",
+      "args": {
+        "crate_filter": "wmg-cp"
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "span",
+        "telemetry"
+      ]
+    },
+    {
+      "tool": "check_span_coverage",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Compare span names in the graph with a source scan",
+      "args": {
+        "budget_tokens": 3000
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "coverage",
+        "dynamic"
+      ]
+    },
+    {
+      "tool": "check_architecture_drift",
+      "profile": [
+        "pr",
+        "nightly"
+      ],
+      "tier": "graph",
+      "description_claim": "Shrink-only architecture drift gate against a metrics baseline",
+      "args": {
+        "baseline_path": "docs/architecture/metrics-baseline.json"
+      },
+      "assertions": [
+        {
+          "type": "not_error"
+        }
+      ],
+      "description_keywords": [
+        "architecture",
+        "baseline",
+        "fresh"
+      ]
     }
   ]
 }

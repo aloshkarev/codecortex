@@ -4,7 +4,7 @@ use cortex_mcp::{
 };
 use std::collections::{BTreeSet, HashSet};
 
-const EXPECTED_TOOL_COUNT: usize = 91;
+const EXPECTED_TOOL_COUNT: usize = 95;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CoverageKind {
@@ -168,6 +168,22 @@ const FULL_SURFACE_PROFILES: &[CoverageProfile] = &[
     },
     CoverageProfile {
         tool: "find_tests",
+        kind: CoverageKind::RequiresIndexedGraph,
+    },
+    CoverageProfile {
+        tool: "find_span_emitters",
+        kind: CoverageKind::RequiresIndexedGraph,
+    },
+    CoverageProfile {
+        tool: "list_telemetry_spans",
+        kind: CoverageKind::RequiresIndexedGraph,
+    },
+    CoverageProfile {
+        tool: "check_span_coverage",
+        kind: CoverageKind::RequiresIndexedGraph,
+    },
+    CoverageProfile {
+        tool: "check_architecture_drift",
         kind: CoverageKind::RequiresIndexedGraph,
     },
     CoverageProfile {

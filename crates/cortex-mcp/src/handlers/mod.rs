@@ -11,4 +11,5 @@ pub(crate) mod capsule;
 pub(crate) mod ctx;
 pub(crate) mod impact;
 pub(crate) mod memory;
+pub(crate) mod telemetry;
 pub(crate) mod watch;

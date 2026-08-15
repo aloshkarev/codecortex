@@ -96,6 +96,8 @@ Compact category map: [references/mcp-tool-matrix.md](references/mcp-tool-matrix
 | path from A to B | `find_call_chain` / `search_logic_flow` | `analyze_code_relationships` | thin alias or `call_chain` |
 | overrides / hierarchy / module deps | `find_overrides`, `class_hierarchy`, `module_dependencies` | `analyze_code_relationships` | graph index required |
 | architecture metrics | `analyze_architecture` | `calculate_cyclomatic_complexity` | `top_n:0` + `budget_tokens:0` = full project |
+| span → symbol | `find_span_emitters` | `list_telemetry_spans` | file/name/line; `check_span_coverage` for format! sites |
+| architecture gate | `check_architecture_drift` | `analyze_architecture` | shrink-only baseline; no high-confidence verdict unless freshness is fresh |
 | code smells | `analyze_code_smells` | `analyze_refactoring` | path + min_severity + limit |
 | dead code or complexity | `find_dead_code`, `calculate_cyclomatic_complexity` | `analyze_code_relationships` | strict filters first |
 | patterns or architecture role | `find_patterns` | `find_code` | confidence threshold |

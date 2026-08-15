@@ -91,10 +91,14 @@ use cortex_analyzer::{
     detect_dead_code_with_context, detect_duplicate_code, detect_duplicate_code_with_context,
     detect_feature_envy, detect_feature_envy_with_context, detect_inappropriate_intimacy,
     detect_inappropriate_intimacy_with_context, detect_shotgun_surgery,
-    detect_shotgun_surgery_with_context,
+    detect_shotgun_surgery_with_context, ArchitectureBaseline, DriftVerdict,
+    compare_architecture_drift, layer_constraint_cypher, layer_hits_from_rows,
+    snapshots_from_modules,
 };
 use cortex_core::{CortexConfig, FileChangeType, FileDiff, GitOperations, SearchKind};
-use cortex_graph::{BundleStore, CrossProjectQueryBuilder, GraphClient, is_branch_index_current};
+use cortex_graph::{
+    BundleStore, CrossProjectQueryBuilder, GraphClient, get_branch_indexes, is_branch_index_current,
+};
 use cortex_indexer::{IndexChangePlan, Indexer};
 use cortex_mcp::{
     AgentPackInstallOptions, EditorConfigureMode, EditorConfigureOptions, configure_editors,
@@ -849,6 +853,9 @@ enum AnalyzeCommand {
         /// Module grouping: directory (default), crate (Cargo/package root), or file
         #[arg(long, default_value = "directory", value_parser = ["directory", "crate", "file"])]
         granularity: String,
+        /// Compare against a shrink-only metrics baseline (JSON or TSV) and print a drift verdict
+        #[arg(long)]
+        baseline: Option<String>,
         #[command(flatten)]
         filters: AnalyzeFilterArgs,
     },
@@ -2957,6 +2964,7 @@ async fn run_analyze(
         budget_tokens,
         min_instability,
         granularity,
+        baseline,
         filters,
     } = &command
     {
@@ -2967,6 +2975,7 @@ async fn run_analyze(
             *budget_tokens,
             *min_instability,
             granularity,
+            baseline.as_deref(),
             &filters.to_filters(),
             format,
             scope,
@@ -3287,6 +3296,7 @@ async fn run_analyze_architecture(
     budget_tokens: usize,
     min_instability: Option<f64>,
     granularity: &str,
+    baseline: Option<&str>,
     filters: &AnalyzePathFilters,
     format: OutputFormat,
     scope: &ProjectScope,
@@ -3326,7 +3336,7 @@ async fn run_analyze_architecture(
         });
     }
 
-    let output = serde_json::json!({
+    let mut output = serde_json::json!({
         "path": path,
         "top_n": top_n,
         "budget_tokens": budget_tokens,
@@ -3344,8 +3354,64 @@ async fn run_analyze_architecture(
         "suggested_next_tools": report.suggested_next_tools,
         "metric_guide": report.metric_guide,
     });
+    if let Some(baseline_path) = baseline {
+        let candidate = std::path::Path::new(baseline_path);
+        let loaded = if candidate.is_file() {
+            ArchitectureBaseline::load_path(candidate)
+        } else {
+            let (repo, _) = crate::scope::navigation_scope(scope)?;
+            ArchitectureBaseline::load_path(&std::path::Path::new(&repo).join(baseline_path))
+        }
+        .map_err(|e| anyhow::anyhow!(e))?;
+        let snapshots = snapshots_from_modules(&report.modules);
+        let freshness = architecture_freshness(config, scope).await;
+        let mut layer_hits = Vec::new();
+        if freshness == "fresh" {
+            if let Ok(graph) = GraphClient::connect(config).await {
+                for constraint in &loaded.layer_constraints {
+                    let cypher = layer_constraint_cypher(constraint);
+                    if let Ok(rows) = graph.raw_query(&cypher).await {
+                        layer_hits.extend(layer_hits_from_rows(constraint, &rows));
+                    }
+                }
+            }
+        }
+        let drift = compare_architecture_drift(&loaded, &snapshots, &layer_hits, &freshness, None);
+        output
+            .as_object_mut()
+            .expect("object")
+            .insert("drift".to_string(), serde_json::to_value(&drift)?);
+        print_formatted(format, &output)?;
+        match drift.verdict {
+            DriftVerdict::Fail => anyhow::bail!("architecture drift fail"),
+            DriftVerdict::Warn => {
+                anyhow::bail!("architecture drift warn (no high-confidence verdict)")
+            }
+            DriftVerdict::Pass => {}
+        }
+        return Ok(());
+    }
     print_formatted(format, &output)?;
     Ok(())
+}
+
+async fn architecture_freshness(config: &CortexConfig, scope: &ProjectScope) -> String {
+    let Ok((repo, branch)) = crate::scope::navigation_scope(scope) else {
+        return "unknown".to_string();
+    };
+    let Ok(graph) = GraphClient::connect(config).await else {
+        return "unknown".to_string();
+    };
+    let Ok(indexes) = get_branch_indexes(&graph, &repo).await else {
+        return "unknown".to_string();
+    };
+    let rec = if let Some(b) = branch.as_deref() {
+        indexes.iter().find(|r| r.branch == b)
+    } else {
+        indexes.first()
+    };
+    rec.map(|r| r.graph_freshness.as_str().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 async fn run_analyze_smells(

@@ -855,3 +855,43 @@ pub struct ProjectMetricsReq {
     /// Path to project (optional, uses current project)
     pub path: Option<String>,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FindSpanEmittersReq {
+    /// Span name (e.g. `wmg.gtpc.create_session`)
+    pub span_name: String,
+    /// When true, also return up to 20 distinct caller names (CALLS*1..3)
+    pub include_callers: Option<bool>,
+    /// Token budget for the response envelope (caps emitter rows)
+    pub budget_tokens: Option<u64>,
+    /// Graph repository scope when no current project is set
+    pub repo_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListTelemetrySpansReq {
+    /// Optional crate/path substring filter on emitter files
+    pub crate_filter: Option<String>,
+    /// Graph repository scope when no current project is set
+    pub repo_path: Option<String>,
+    /// Maximum rows (default 200, max 2000)
+    pub limit: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckSpanCoverageReq {
+    /// Graph repository scope / scan root
+    pub repo_path: Option<String>,
+    /// Token budget for the response envelope
+    pub budget_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckArchitectureDriftReq {
+    /// Path to baseline JSON or TSV (absolute or relative to repo_path)
+    pub baseline_path: String,
+    /// Optional changed paths; only crates intersecting these paths are gated
+    pub changed_paths: Option<Vec<String>>,
+    /// Graph repository scope when no current project is set
+    pub repo_path: Option<String>,
+}
