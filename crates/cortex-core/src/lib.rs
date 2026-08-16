@@ -66,6 +66,7 @@ pub mod complexity;
 pub mod error;
 pub mod language;
 pub mod model;
+pub mod parse_completeness;
 
 #[cfg(feature = "full")]
 pub mod a2a_blackboard;
@@ -130,6 +131,10 @@ pub use mcp_config::{McpConfig, McpNetworkConfig, McpProfileKind, McpToolsConfig
 pub use model::{
     CodeEdge, CodeNode, EdgeKind, EntityKind, FreshnessReport, IndexFreshness, IndexedFile,
     ProjectProfile, Repository, SearchKind,
+};
+pub use parse_completeness::{
+    FileParseRecord, LanguageParseCompleteness, ParseCompleteness, ParseFileOutcome,
+    UNKNOWN_PARSE_LANGUAGE, apply_parse_update, compute_parse_completeness,
 };
 #[cfg(feature = "full")]
 pub use path_scope::AnalyzePathFilters;

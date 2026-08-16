@@ -287,7 +287,7 @@ mod tests {
     use super::*;
     use crate::IndexReport;
     use crate::incremental::IndexRunMode;
-    use cortex_core::IndexFreshness;
+    use cortex_core::{IndexFreshness, ParseCompleteness};
 
     fn baseline_report() -> IndexReport {
         IndexReport {
@@ -341,6 +341,7 @@ mod tests {
             truncated: false,
             max_files_cap: None,
             freshness: IndexFreshness::Fresh,
+            parse_completeness: ParseCompleteness::Unknown,
             edge_spill_read_secs: 0.0,
             edge_spill_bolt_secs: 0.0,
             edge_spill_bolt_by_rel_type: Vec::new(),

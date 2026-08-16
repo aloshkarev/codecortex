@@ -1,10 +1,18 @@
 //! Path-scoped index freshness from branch metadata and per-file hash watermarks.
 
 use super::index_jobs::apply_warming_graph_label;
-use cortex_core::IndexFreshness;
+use cortex_core::{IndexFreshness, ParseCompleteness};
 use cortex_graph::{GraphClient, get_branch_indexes, schema::BranchIndexRecord};
 use cortex_indexer::{ScopedPathFreshness, check_scoped_path_freshness, open_hash_cache};
 use std::path::PathBuf;
+
+/// Published parse completeness: unknown when no branch record exists.
+/// Freshness labels are unchanged; completeness is informational until T20/T21.
+pub fn published_parse_completeness(record: Option<&BranchIndexRecord>) -> ParseCompleteness {
+    record
+        .map(|record| record.parse_completeness.clone())
+        .unwrap_or_default()
+}
 
 /// Freshness label for scoped paths: `fresh`, `stale`, `partial`, or `unknown`.
 pub async fn path_freshness(
@@ -549,5 +557,19 @@ mod tests {
     fn empty_include_paths_uses_repo_wide_graph_freshness() {
         let record = sample_record(IndexFreshness::Stale, IndexFreshness::Fresh);
         assert_eq!(record.graph_freshness.as_str(), "stale");
+    }
+
+    #[test]
+    fn missing_branch_record_publishes_unknown_completeness() {
+        assert!(published_parse_completeness(None).is_unknown());
+    }
+
+    #[test]
+    fn completeness_does_not_change_freshness_labels() {
+        let record = sample_record(IndexFreshness::Fresh, IndexFreshness::Unknown);
+        assert_eq!(record.graph_freshness, IndexFreshness::Fresh);
+        assert!(published_parse_completeness(Some(&record)).is_unknown());
+        let (label, _) = envelope_freshness_from_record(&record, "/repo");
+        assert_eq!(label, "partial");
     }
 }

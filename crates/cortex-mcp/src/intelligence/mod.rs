@@ -19,7 +19,7 @@ pub use freshness::{
     ModalityRepairCommands, combine_graph_vector_labels, envelope_freshness_from_record,
     flattened_repair_commands, freshness_meaning, modality_freshness_snapshot,
     modality_freshness_snapshot_with_jobs, overall_meaning, path_freshness,
-    repair_commands_for_modalities, repo_envelope_freshness,
+    published_parse_completeness, repair_commands_for_modalities, repo_envelope_freshness,
 };
 pub use impact::{
     ImpactGraphParams, build_impact_pack, compute_impact_graph, impact_summary_for_a2a,

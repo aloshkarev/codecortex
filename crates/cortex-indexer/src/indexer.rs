@@ -5,12 +5,13 @@ use crate::incremental::{IndexChangePlan, IndexRunMode};
 use cortex_core::index_scope::normalize_root;
 use cortex_core::{
     CodeEdge, CodeNode, CortexError, CortexIgnoreOptions, CortexIgnoreWalker, EdgeKind, EntityKind,
-    IndexedFile, Language, Repository, Result, default_global_cortexignore_path,
-    ensure_cortexignore_template,
+    FileParseRecord, IndexedFile, Language, ParseCompleteness, Repository, Result,
+    default_global_cortexignore_path, ensure_cortexignore_template,
 };
 use cortex_graph::{
     BranchIndexRecord, GraphClient, NodeWriter, create_branch_index, delete_branch_index,
-    is_branch_index_current, mark_branch_index_stale, upsert_file_tombstone,
+    is_branch_index_current, load_file_parse_records, mark_branch_index_stale,
+    upsert_file_tombstone,
 };
 use cortex_parser::ParserRegistry;
 use rayon::prelude::*;
@@ -25,6 +26,9 @@ use std::time::{Duration, Instant};
 use tracing::{Level, debug, info, instrument, span, warn};
 
 use crate::edge_spill::{DeferredIndexedSpill, EdgeSpill};
+use crate::parse_completeness::{
+    error_parse_record, file_parse_record, merge_index_parse_completeness, unreached_parse_record,
+};
 
 /// Process-global sled hash-cache handles keyed by canonical path.
 static HASH_CACHE_REGISTRY: LazyLock<Mutex<HashMap<PathBuf, Weak<sled::Db>>>> =
@@ -414,6 +418,9 @@ pub struct IndexReport {
     pub max_files_cap: Option<usize>,
     /// Graph freshness state after this run.
     pub freshness: cortex_core::IndexFreshness,
+    /// Whole-index parse completeness after this run (unknown when nothing was in scope).
+    #[serde(default)]
+    pub parse_completeness: ParseCompleteness,
     /// NDJSON read + deserialize during edge flush (set when `CORTEX_INDEX_PROFILE=1`).
     #[serde(default)]
     pub edge_spill_read_secs: f64,
@@ -559,10 +566,8 @@ impl ParseBatchContext {
                         Ok(parsed) => {
                             if parsed.has_error {
                                 self.parse_error_files.fetch_add(1, Ordering::Relaxed);
-                                self.parse_error_nodes.fetch_add(
-                                    parsed.error_node_count as usize,
-                                    Ordering::Relaxed,
-                                );
+                                self.parse_error_nodes
+                                    .fetch_add(parsed.error_node_count as usize, Ordering::Relaxed);
                             }
                             let mut nodes = parsed.nodes;
                             let edges = parsed.edges;
@@ -1046,6 +1051,18 @@ impl Indexer {
             let sg = Instant::now();
             if is_branch_index_current(&self.client, &repository_path, br, ch).await? {
                 phase_skip_guard_secs = sg.elapsed().as_secs_f64();
+                let parse_completeness =
+                    load_file_parse_records(&self.client, &repository_path, Some(br))
+                        .await
+                        .map(|records| {
+                            merge_index_parse_completeness(
+                                records,
+                                Vec::new(),
+                                Vec::new(),
+                                Vec::<String>::new(),
+                            )
+                        })
+                        .unwrap_or(ParseCompleteness::Unknown);
                 return Ok(IndexReport {
                     scanned_files: 0,
                     indexed_files: 0,
@@ -1099,6 +1116,7 @@ impl Indexer {
                     truncated: false,
                     max_files_cap: None,
                     freshness: cortex_core::IndexFreshness::Fresh,
+                    parse_completeness,
                     edge_spill_read_secs: 0.0,
                     edge_spill_bolt_secs: 0.0,
                     edge_spill_bolt_by_rel_type: Vec::new(),
@@ -1158,14 +1176,16 @@ impl Indexer {
             )
         };
         let scanned_files = files.len();
-
-        let files: Vec<_> = if config.max_files > 0 && files.len() > config.max_files {
-            change_plan.truncated = true;
-            change_plan.max_files_cap = Some(config.max_files);
-            files.into_iter().take(config.max_files).collect()
-        } else {
-            files
-        };
+        let (files, truncated_unreached): (Vec<PathBuf>, Vec<PathBuf>) =
+            if config.max_files > 0 && files.len() > config.max_files {
+                change_plan.truncated = true;
+                change_plan.max_files_cap = Some(config.max_files);
+                let mut iter = files.into_iter();
+                let kept: Vec<_> = iter.by_ref().take(config.max_files).collect();
+                (kept, iter.collect())
+            } else {
+                (files, Vec::new())
+            };
 
         // Only infer deletions when discovery is a complete repo scan. Partial
         // sets (explicit changed_files, include_files, max_files truncation)
@@ -1272,6 +1292,8 @@ impl Indexer {
             None
         };
         let mut cache_pairs = Vec::<(String, String)>::new();
+        let mut run_parse_records = Vec::<FileParseRecord>::new();
+        let mut seen_parse_paths = HashSet::<String>::new();
         let mut indexed_file_count = 0usize;
         let mut skipped_files = 0usize;
         let mut symbol_count = 0usize;
@@ -1343,10 +1365,8 @@ impl Indexer {
             telemetry,
         });
         let files_arc = Arc::new(files);
-        let include_index = crate::include_resolve::IncludeIndex::from_paths(
-            files_arc.iter().cloned(),
-            &root,
-        );
+        let include_index =
+            crate::include_resolve::IncludeIndex::from_paths(files_arc.iter().cloned(), &root);
         // Project-wide -I from build detection
         let project_include_dirs: Vec<std::path::PathBuf> = {
             let detector = crate::build_detector::BuildDetector::new(&root);
@@ -1377,6 +1397,7 @@ impl Indexer {
             let batch_start = i * parse_batch_size;
             let batch_end = ((i + 1) * parse_batch_size).min(files_arc.len());
             let batch_paths: Vec<PathBuf> = files_arc[batch_start..batch_end].to_vec();
+            let batch_paths_for_tally = batch_paths.clone();
 
             let (d_parse, parsed) = if pipeline_on {
                 if i == 0 {
@@ -1434,10 +1455,16 @@ impl Indexer {
             phase_incremental_graph += t_inc.elapsed();
 
             let mut batch_nodes = Vec::new();
-            for item in parsed {
+            for (batch_path, item) in batch_paths_for_tally.iter().zip(parsed) {
                 match item {
                     Ok(Some(mut file)) => {
                         indexed_file_count += 1;
+                        seen_parse_paths.insert(file.path.clone());
+                        run_parse_records.push(file_parse_record(
+                            Path::new(&file.path),
+                            file.language,
+                            file.parse_has_error,
+                        ));
                         // Resolve C/C++ includes and Rust mods before spilling edges
                         let file_path = std::path::PathBuf::from(&file.path);
                         let mut extra_inc = project_include_dirs.clone();
@@ -1461,9 +1488,8 @@ impl Indexer {
                         }
                         stamp_signatures_on_file(&mut file);
                         // Per-file link first (same-TU duals); global pass after loop.
-                        let _ = crate::prototype_link::link_prototypes_to_definitions(
-                            &mut file.nodes,
-                        );
+                        let _ =
+                            crate::prototype_link::link_prototypes_to_definitions(&mut file.nodes);
                         for n in &file.nodes {
                             if matches!(n.kind, EntityKind::Class | EntityKind::Struct)
                                 || (matches!(n.kind, EntityKind::Method | EntityKind::Function)
@@ -1530,10 +1556,19 @@ impl Indexer {
                             &mut file,
                         )?;
                     }
-                    Ok(None) => skipped_files += 1,
+                    Ok(None) => {
+                        skipped_files += 1;
+                        seen_parse_paths.insert(batch_path.display().to_string());
+                    }
                     Err(e) => {
                         eprintln!("Warning: Failed to parse file: {}", e);
                         skipped_files += 1;
+                        seen_parse_paths.insert(batch_path.display().to_string());
+                        if matches!(e, CortexError::Timeout(_)) {
+                            run_parse_records.push(unreached_parse_record(batch_path));
+                        } else {
+                            run_parse_records.push(error_parse_record(batch_path));
+                        }
                     }
                 }
             }
@@ -1570,8 +1605,7 @@ impl Indexer {
         // Cross-TU MemberOf for C++ out-of-line methods (class in .h, body in .cpp).
         // Incremental reindex of a lone .cpp does not re-parse the header — hydrate
         // Class/Struct by parent_type name from the existing graph when missing in-batch.
-        let missing_parents =
-            crate::member_of_resolve::missing_parent_type_names(&member_of_nodes);
+        let missing_parents = crate::member_of_resolve::missing_parent_type_names(&member_of_nodes);
         if !missing_parents.is_empty() {
             match self
                 .client
@@ -1783,8 +1817,7 @@ impl Indexer {
                     config.index_reach_depth,
                     config.index_reach_max_ids,
                 );
-                crate::reach::write_reach_to_graph(&self.client, &reach_index, write_chunk)
-                    .await?;
+                crate::reach::write_reach_to_graph(&self.client, &reach_index, write_chunk).await?;
                 info!(
                     target: "cortex_indexer::metrics",
                     phase = "reach_index",
@@ -1933,9 +1966,7 @@ impl Indexer {
                 Ok(result) => {
                     // Residual CallTargets are normal (stdlib, ambiguous overloads, macros).
                     // Only warn when resolution made no progress despite open CallTargets.
-                    if result.resolved == 0
-                        && (result.ambiguous > 0 || result.unresolved > 0)
-                    {
+                    if result.resolved == 0 && (result.ambiguous > 0 || result.unresolved > 0) {
                         tracing::warn!(
                             target: "cortex_indexer::metrics",
                             resolved = result.resolved,
@@ -2057,6 +2088,44 @@ impl Indexer {
             .map(|b| b.to_string())
             .collect();
 
+        // Whole-index completeness: graph File nodes overlaid with this run.
+        // Unreached selected files join the denominator only if they are not
+        // already indexed, so timeout/truncation cannot inflate the ratio.
+        let mut leftover_unreached: Vec<FileParseRecord> = files_arc
+            .iter()
+            .filter(|path| !seen_parse_paths.contains(&path.display().to_string()))
+            .map(|path| unreached_parse_record(path))
+            .collect();
+        leftover_unreached.extend(
+            truncated_unreached
+                .iter()
+                .map(|path| unreached_parse_record(path)),
+        );
+        let deleted_paths: Vec<String> = change_plan
+            .deleted_files
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        let graph_records = match load_file_parse_records(
+            &self.client,
+            &repository_path,
+            branch.as_deref(),
+        )
+        .await
+        {
+            Ok(records) => records,
+            Err(e) => {
+                warn!(error = %e, "failed to load file parse records for completeness");
+                Vec::new()
+            }
+        };
+        let parse_completeness = merge_index_parse_completeness(
+            graph_records,
+            run_parse_records,
+            leftover_unreached,
+            deleted_paths,
+        );
+
         // Only promote to "current" if the run completed without timeout.
         // A timed-out run is partial; recording it as current would cause
         // future runs to skip re-indexing, leaving the graph stale.
@@ -2085,6 +2154,7 @@ impl Indexer {
                     &change_plan.deleted_files,
                 ));
                 record.worktree_hash = Some(worktree_hash_from_plan(&change_plan, ch));
+                record.parse_completeness = parse_completeness.clone();
                 create_branch_index(&self.client, &record).await?;
             }
 
@@ -2189,6 +2259,7 @@ impl Indexer {
             } else {
                 cortex_core::IndexFreshness::Fresh
             },
+            parse_completeness,
             edge_spill_read_secs,
             edge_spill_bolt_secs,
             edge_spill_bolt_by_rel_type,
@@ -2615,14 +2686,14 @@ fn collect_file_nodes(
     // Propagate parse errors onto the stable File shell (parser File nodes may be
     // dropped by rewrite_file_endpoint_ids / dual File upserts).
     let parse_err = file.parse_has_error
-        || file.nodes.iter().any(|n| {
-            n.properties.get("parse_has_error").map(String::as_str) == Some("true")
-        });
+        || file
+            .nodes
+            .iter()
+            .any(|n| n.properties.get("parse_has_error").map(String::as_str) == Some("true"));
     if parse_err {
         for n in nodes.iter_mut().skip(shell_start) {
             if n.kind == EntityKind::File {
-                n.properties
-                    .insert("parse_has_error".into(), "true".into());
+                n.properties.insert("parse_has_error".into(), "true".into());
             }
         }
     }
@@ -3248,14 +3319,11 @@ mod tests {
         include_files_empty: bool,
         force: bool,
     ) -> bool {
-        let discovery_is_complete = plan.changed_files.is_empty()
-            && include_files_empty
-            && !plan.truncated;
+        let discovery_is_complete =
+            plan.changed_files.is_empty() && include_files_empty && !plan.truncated;
         discovery_is_complete
             && plan.deleted_files.is_empty()
-            && (plan.mode == IndexRunMode::Incremental
-                || plan.mode == IndexRunMode::Full
-                || force)
+            && (plan.mode == IndexRunMode::Incremental || plan.mode == IndexRunMode::Full || force)
     }
 
     #[test]
@@ -3376,16 +3444,14 @@ mod tests {
         }
 
         let run_pairs = vec![(changed.display().to_string(), "new-hash".to_string())];
-        let merged = merge_branch_cache_path_hashes(
-            &cache,
-            repo,
-            &branch,
-            &run_pairs,
-            &[removed.clone()],
-        )
-        .unwrap();
+        let merged =
+            merge_branch_cache_path_hashes(&cache, repo, &branch, &run_pairs, &[removed.clone()])
+                .unwrap();
         let map: HashMap<_, _> = merged.into_iter().collect();
-        assert_eq!(map.get(&keep.display().to_string()), Some(&keep_state.content_hash));
+        assert_eq!(
+            map.get(&keep.display().to_string()),
+            Some(&keep_state.content_hash)
+        );
         assert_eq!(
             map.get(&changed.display().to_string()),
             Some(&"new-hash".to_string())

@@ -7,8 +7,8 @@
 
 use crate::GraphClient;
 use chrono::{DateTime, Utc};
-use cortex_core::IndexFreshness;
 use cortex_core::Result;
+use cortex_core::{FileParseRecord, IndexFreshness, ParseCompleteness, ParseFileOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,6 +147,10 @@ pub struct BranchIndexRecord {
     /// Last failed update reason, if any.
     #[serde(default)]
     pub last_failed_update_reason: Option<String>,
+    /// Parse completeness of the whole branch index (not just the last run).
+    /// Missing on pre-T19 records; deserializes as unknown, never 0% or 100%.
+    #[serde(default)]
+    pub parse_completeness: ParseCompleteness,
 }
 
 impl BranchIndexRecord {
@@ -175,6 +179,7 @@ impl BranchIndexRecord {
             vector_freshness: IndexFreshness::Unknown,
             last_successful_update_at: Some(Utc::now()),
             last_failed_update_reason: None,
+            parse_completeness: ParseCompleteness::Unknown,
         }
     }
 }
@@ -348,7 +353,8 @@ pub async fn create_branch_index(client: &GraphClient, record: &BranchIndexRecor
             bi.graph_freshness = $graph_freshness,
             bi.vector_freshness = $vector_freshness,
             bi.last_successful_update_at = $last_successful_update_at,
-            bi.last_failed_update_reason = $last_failed_update_reason
+            bi.last_failed_update_reason = $last_failed_update_reason,
+            bi.parse_completeness = $parse_completeness
         "#;
 
     let params = vec![
@@ -388,6 +394,11 @@ pub async fn create_branch_index(client: &GraphClient, record: &BranchIndexRecor
             "last_failed_update_reason",
             record.last_failed_update_reason.clone().unwrap_or_default(),
         ),
+        (
+            "parse_completeness",
+            serde_json::to_string(&record.parse_completeness)
+                .unwrap_or_else(|_| "{\"status\":\"unknown\"}".to_string()),
+        ),
     ];
 
     client.query_with_params(cypher, params).await?;
@@ -415,7 +426,8 @@ pub async fn get_branch_indexes(
                bi.graph_freshness AS graph_freshness,
                bi.vector_freshness AS vector_freshness,
                bi.last_successful_update_at AS last_successful_update_at,
-               bi.last_failed_update_reason AS last_failed_update_reason
+               bi.last_failed_update_reason AS last_failed_update_reason,
+               bi.parse_completeness AS parse_completeness
         ORDER BY bi.indexed_at DESC
         "#;
 
@@ -510,7 +522,83 @@ fn decode_branch_index_row(row: &serde_json::Value) -> BranchIndexRecord {
             "last_failed_update_reason",
             "bi.last_failed_update_reason",
         )),
+        parse_completeness: completeness_field(row),
     }
+}
+
+fn completeness_field(row: &serde_json::Value) -> ParseCompleteness {
+    let value = row
+        .get("parse_completeness")
+        .or_else(|| row.get("bi.parse_completeness"));
+    match value {
+        None | Some(serde_json::Value::Null) => ParseCompleteness::Unknown,
+        Some(serde_json::Value::String(raw)) if raw.is_empty() => ParseCompleteness::Unknown,
+        Some(serde_json::Value::String(raw)) => serde_json::from_str(raw).unwrap_or_default(),
+        Some(other) => serde_json::from_value(other.clone()).unwrap_or_default(),
+    }
+}
+
+fn parse_error_flag(value: Option<&serde_json::Value>) -> bool {
+    match value {
+        Some(v) if v.is_boolean() => v.as_bool().unwrap_or(false),
+        Some(v) if v.is_string() => matches!(
+            v.as_str(),
+            Some("true") | Some("1") | Some("True") | Some("TRUE")
+        ),
+        Some(v) if v.is_number() => v.as_i64().is_some_and(|n| n != 0),
+        _ => false,
+    }
+}
+
+/// File-node parse outcomes for whole-index completeness.
+///
+/// Empty `lang` is the `unknown` language bucket and counts as not-ok so it
+/// cannot silently leave the denominator. Missing `parse_has_error` is not an
+/// error when a language is known.
+pub async fn load_file_parse_records(
+    client: &GraphClient,
+    repository_path: &str,
+    branch: Option<&str>,
+) -> Result<Vec<FileParseRecord>> {
+    let cypher = r#"
+        MATCH (n:File)
+        WHERE n.repository_path = $repository_path
+          AND ($branch = '' OR n.branch = $branch)
+        RETURN n.path AS path, n.lang AS lang, n.parse_has_error AS parse_has_error
+        "#;
+    let params = vec![
+        ("repository_path", repository_path.to_string()),
+        ("branch", branch.unwrap_or_default().to_string()),
+    ];
+    let rows = client.query_with_params(cypher, params).await?;
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        let path = row
+            .get("path")
+            .or_else(|| row.get("n.path"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if path.is_empty() {
+            continue;
+        }
+        let lang = row
+            .get("lang")
+            .or_else(|| row.get("n.lang"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let has_error = parse_error_flag(
+            row.get("parse_has_error")
+                .or_else(|| row.get("n.parse_has_error")),
+        );
+        let outcome = if lang.trim().is_empty() || has_error {
+            ParseFileOutcome::Error
+        } else {
+            ParseFileOutcome::Ok
+        };
+        records.push(FileParseRecord::new(path, lang, outcome));
+    }
+    Ok(records)
 }
 
 fn non_empty(value: String) -> Option<String> {
@@ -877,6 +965,7 @@ mod tests {
         assert!(!record.is_stale);
         assert_eq!(record.graph_freshness, IndexFreshness::Fresh);
         assert_eq!(record.vector_freshness, IndexFreshness::Unknown);
+        assert!(record.parse_completeness.is_unknown());
         assert!(record.last_successful_update_at.is_some());
     }
 
@@ -948,6 +1037,62 @@ mod tests {
             record.last_failed_update_reason.as_deref(),
             Some("delete tombstone pending")
         );
+        assert!(record.parse_completeness.is_unknown());
+    }
+
+    #[test]
+    fn branch_index_record_without_completeness_fields_deserializes_unknown() {
+        let json = r#"{
+            "id": "branch:/repo@main",
+            "repository_path": "/repo",
+            "branch": "main",
+            "commit_hash": "abc123",
+            "indexed_at": "2024-01-02T03:04:05Z",
+            "file_count": 12,
+            "symbol_count": 34,
+            "is_stale": false,
+            "index_duration_ms": 56
+        }"#;
+        let record: BranchIndexRecord = serde_json::from_str(json).unwrap();
+        assert!(
+            record.parse_completeness.is_unknown(),
+            "pre-T19 records must not look 0% or 100% complete"
+        );
+    }
+
+    #[test]
+    fn decode_branch_index_row_without_completeness_is_unknown() {
+        let row = serde_json::json!({
+            "id": "branch:/repo@main",
+            "repository_path": "/repo",
+            "branch": "main",
+            "commit_hash": "abc123",
+            "indexed_at": "2024-01-02T03:04:05Z",
+            "file_count": 1,
+            "symbol_count": 2,
+            "is_stale": false,
+            "index_duration_ms": 3
+        });
+        let record = decode_branch_index_row(&row);
+        assert!(record.parse_completeness.is_unknown());
+    }
+
+    #[test]
+    fn decode_branch_index_row_reads_stored_completeness_json() {
+        let row = serde_json::json!({
+            "id": "branch:/repo@main",
+            "repository_path": "/repo",
+            "branch": "main",
+            "commit_hash": "abc123",
+            "indexed_at": "2024-01-02T03:04:05Z",
+            "file_count": 2,
+            "symbol_count": 2,
+            "is_stale": false,
+            "index_duration_ms": 3,
+            "parse_completeness": "{\"status\":\"known\",\"ratio\":0.5,\"files_ok\":1,\"files_in_scope\":2,\"files_with_error\":1,\"files_unreached\":0,\"by_language\":[{\"language\":\"rust\",\"ratio\":0.5,\"files_ok\":1,\"files_in_scope\":2,\"files_with_error\":1,\"files_unreached\":0}]}"
+        });
+        let record = decode_branch_index_row(&row);
+        assert_eq!(record.parse_completeness.ratio(), Some(0.5));
     }
 
     #[test]
@@ -1019,7 +1164,9 @@ mod tests {
             super::index_row_has_label_property(&row, "CodeNode", "id"),
             "must detect id inside properties list string"
         );
-        assert!(super::index_row_has_label_property(&row, "CodeNode", "path"));
+        assert!(super::index_row_has_label_property(
+            &row, "CodeNode", "path"
+        ));
         assert!(!super::index_row_has_label_property(
             &row, "CodeNode", "missing"
         ));
