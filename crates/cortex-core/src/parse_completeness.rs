@@ -131,6 +131,19 @@ impl ParseCompleteness {
     }
 }
 
+/// Outcome for a parse-target file given its stored language and error flag.
+///
+/// Empty/whitespace `lang` is always [`ParseFileOutcome::Error`]. A parse target
+/// with no determined language is never `Ok` and never omitted from the
+/// denominator. Non-targets never become a [`FileParseRecord`] at all.
+pub fn outcome_for_file_language(lang: &str, parse_has_error: bool) -> ParseFileOutcome {
+    if lang.trim().is_empty() || parse_has_error {
+        ParseFileOutcome::Error
+    } else {
+        ParseFileOutcome::Ok
+    }
+}
+
 /// Overlay a run onto a whole-index snapshot.
 ///
 /// `Ok` / `Error` replace the previous row for that path. `Unreached` is inserted

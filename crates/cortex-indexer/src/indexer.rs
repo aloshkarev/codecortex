@@ -27,7 +27,8 @@ use tracing::{Level, debug, info, instrument, span, warn};
 
 use crate::edge_spill::{DeferredIndexedSpill, EdgeSpill};
 use crate::parse_completeness::{
-    error_parse_record, file_parse_record, merge_index_parse_completeness, unreached_parse_record,
+    cache_hit_parse_record, error_parse_record, file_parse_record, merge_index_parse_completeness,
+    unreached_parse_record,
 };
 
 /// Process-global sled hash-cache handles keyed by canonical path.
@@ -1559,6 +1560,7 @@ impl Indexer {
                     Ok(None) => {
                         skipped_files += 1;
                         seen_parse_paths.insert(batch_path.display().to_string());
+                        run_parse_records.push(cache_hit_parse_record(batch_path));
                     }
                     Err(e) => {
                         eprintln!("Warning: Failed to parse file: {}", e);

@@ -135,6 +135,7 @@ pub use model::{
 pub use parse_completeness::{
     FileParseRecord, LanguageParseCompleteness, ParseCompleteness, ParseFileOutcome,
     UNKNOWN_PARSE_LANGUAGE, apply_parse_update, compute_parse_completeness,
+    outcome_for_file_language,
 };
 #[cfg(feature = "full")]
 pub use path_scope::AnalyzePathFilters;

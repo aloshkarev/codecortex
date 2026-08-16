@@ -3,7 +3,10 @@
 use cortex_core::{
     FileParseRecord, ParseCompleteness, ParseFileOutcome, compute_parse_completeness,
 };
-use cortex_indexer::{file_parse_record, merge_index_parse_completeness, unreached_parse_record};
+use cortex_indexer::{
+    cache_hit_parse_record, file_parse_record, merge_index_parse_completeness,
+    unreached_parse_record,
+};
 use cortex_parser::ParserRegistry;
 use std::fs;
 use std::path::Path;
@@ -129,4 +132,64 @@ fn truncated_unreached_files_stay_in_the_denominator() {
     let completeness =
         merge_index_parse_completeness(graph, this_run, unreached, Vec::<String>::new());
     assert_eq!(completeness.ratio(), Some(0.5));
+}
+
+/// Deleted paths must drop graph rows even when the snapshot starts empty
+/// (timeout skipped graph tombstones, so `graph_records` still contains them).
+#[test]
+fn deleted_paths_are_removed_after_graph_rows_load() {
+    let graph = vec![
+        rec("keep.rs", "rust", ParseFileOutcome::Ok),
+        rec("gone.rs", "rust", ParseFileOutcome::Error),
+    ];
+    let this_run = vec![rec("keep.rs", "rust", ParseFileOutcome::Ok)];
+    let completeness =
+        merge_index_parse_completeness(graph, this_run, Vec::new(), vec!["gone.rs".to_string()]);
+    assert_eq!(
+        completeness.ratio(),
+        Some(1.0),
+        "deleted gone.rs must leave keep.rs as the whole index, got {completeness:?}"
+    );
+    match completeness {
+        ParseCompleteness::Known { files_in_scope, .. } => assert_eq!(files_in_scope, 1),
+        ParseCompleteness::Unknown => panic!("remaining indexed file must stay known"),
+    }
+}
+
+#[test]
+fn cache_hit_missing_from_graph_stays_in_the_denominator() {
+    let completeness = merge_index_parse_completeness(
+        Vec::new(),
+        vec![cache_hit_parse_record(Path::new("cached.rs"))],
+        Vec::new(),
+        Vec::<String>::new(),
+    );
+    match completeness {
+        ParseCompleteness::Known {
+            files_in_scope,
+            files_unreached,
+            ratio,
+            ..
+        } => {
+            assert_eq!(files_in_scope, 1);
+            assert_eq!(files_unreached, 1);
+            assert_eq!(ratio, 0.0);
+        }
+        ParseCompleteness::Unknown => {
+            panic!("cache hit with empty graph must not silently leave the denominator")
+        }
+    }
+}
+
+#[test]
+fn cache_hit_does_not_replace_an_indexed_graph_row() {
+    let graph = vec![rec("cached.rs", "rust", ParseFileOutcome::Ok)];
+    let this_run = vec![cache_hit_parse_record(Path::new("cached.rs"))];
+    let completeness =
+        merge_index_parse_completeness(graph, this_run, Vec::new(), Vec::<String>::new());
+    assert_eq!(completeness.ratio(), Some(1.0));
+    match completeness {
+        ParseCompleteness::Known { files_in_scope, .. } => assert_eq!(files_in_scope, 1),
+        ParseCompleteness::Unknown => panic!("graph row must stay known"),
+    }
 }

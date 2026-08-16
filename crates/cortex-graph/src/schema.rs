@@ -8,7 +8,7 @@
 use crate::GraphClient;
 use chrono::{DateTime, Utc};
 use cortex_core::Result;
-use cortex_core::{FileParseRecord, IndexFreshness, ParseCompleteness, ParseFileOutcome};
+use cortex_core::{FileParseRecord, IndexFreshness, ParseCompleteness, outcome_for_file_language};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -552,9 +552,9 @@ fn parse_error_flag(value: Option<&serde_json::Value>) -> bool {
 
 /// File-node parse outcomes for whole-index completeness.
 ///
-/// Empty `lang` is the `unknown` language bucket and counts as not-ok so it
-/// cannot silently leave the denominator. Missing `parse_has_error` is not an
-/// error when a language is known.
+/// A `File` node is a parse target. Empty `lang` uses
+/// [`outcome_for_file_language`]: `Error` in the `unknown` bucket, never omitted.
+/// Missing `parse_has_error` is not an error when a language is known.
 pub async fn load_file_parse_records(
     client: &GraphClient,
     repository_path: &str,
@@ -591,11 +591,7 @@ pub async fn load_file_parse_records(
             row.get("parse_has_error")
                 .or_else(|| row.get("n.parse_has_error")),
         );
-        let outcome = if lang.trim().is_empty() || has_error {
-            ParseFileOutcome::Error
-        } else {
-            ParseFileOutcome::Ok
-        };
+        let outcome = outcome_for_file_language(lang, has_error);
         records.push(FileParseRecord::new(path, lang, outcome));
     }
     Ok(records)

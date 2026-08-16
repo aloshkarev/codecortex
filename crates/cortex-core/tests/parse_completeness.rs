@@ -3,7 +3,7 @@
 
 use cortex_core::{
     FileParseRecord, ParseCompleteness, ParseFileOutcome, UNKNOWN_PARSE_LANGUAGE,
-    apply_parse_update, compute_parse_completeness,
+    apply_parse_update, compute_parse_completeness, outcome_for_file_language,
 };
 use std::collections::BTreeMap;
 
@@ -124,6 +124,26 @@ fn unknown_language_stays_in_the_denominator() {
             .iter()
             .any(|row| row.language == UNKNOWN_PARSE_LANGUAGE && row.files_in_scope == 1),
         "unknown language must be a published bucket, got {by_language:?}"
+    );
+}
+
+#[test]
+fn parse_target_without_language_is_error_not_omitted() {
+    assert_eq!(
+        outcome_for_file_language("", false),
+        ParseFileOutcome::Error
+    );
+    assert_eq!(
+        outcome_for_file_language("   ", false),
+        ParseFileOutcome::Error
+    );
+    assert_eq!(
+        outcome_for_file_language("rust", true),
+        ParseFileOutcome::Error
+    );
+    assert_eq!(
+        outcome_for_file_language("rust", false),
+        ParseFileOutcome::Ok
     );
 }
 
