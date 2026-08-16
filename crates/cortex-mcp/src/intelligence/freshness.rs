@@ -1,17 +1,55 @@
 //! Path-scoped index freshness from branch metadata and per-file hash watermarks.
 
+use super::impact_trust::{
+    HighConfidenceImpactGuard, apply_high_confidence_freshness_guard, parse_completeness_from_load,
+    parse_completeness_scope_kind,
+};
 use super::index_jobs::apply_warming_graph_label;
 use cortex_core::{IndexFreshness, ParseCompleteness};
-use cortex_graph::{GraphClient, get_branch_indexes, schema::BranchIndexRecord};
+use cortex_graph::{
+    GraphClient, get_branch_indexes, load_file_parse_records_scoped, schema::BranchIndexRecord,
+};
 use cortex_indexer::{ScopedPathFreshness, check_scoped_path_freshness, open_hash_cache};
 use std::path::PathBuf;
 
 /// Published parse completeness: unknown when no branch record exists.
-/// Freshness labels are unchanged; completeness is informational until T20/T21.
+/// Freshness labels are unchanged; scoped completeness is applied by the high-confidence guard.
 pub fn published_parse_completeness(record: Option<&BranchIndexRecord>) -> ParseCompleteness {
     record
         .map(|record| record.parse_completeness.clone())
         .unwrap_or_default()
+}
+
+/// Completeness of File nodes in the request scope. Load errors are unknown, never 1.0.
+pub async fn load_scoped_parse_completeness(
+    client: &GraphClient,
+    repository_path: &str,
+    include_paths: &[String],
+) -> ParseCompleteness {
+    let branch = match get_branch_indexes(client, repository_path).await {
+        Ok(records) => records.into_iter().next().map(|record| record.branch),
+        Err(_) => return parse_completeness_from_load(None),
+    };
+    match load_file_parse_records_scoped(client, repository_path, branch.as_deref(), include_paths)
+        .await
+    {
+        Ok(records) => parse_completeness_from_load(Some(records)),
+        Err(_) => parse_completeness_from_load(None),
+    }
+}
+
+/// Existing freshness guard with scoped parse completeness folded in.
+pub async fn high_confidence_guard_for_scope(
+    client: &GraphClient,
+    repository_path: &str,
+    include_paths: &[String],
+    freshness_label: &str,
+    tool_name: &str,
+) -> HighConfidenceImpactGuard {
+    let completeness = load_scoped_parse_completeness(client, repository_path, include_paths).await;
+    apply_high_confidence_freshness_guard(freshness_label, tool_name, &completeness).with_scope(
+        parse_completeness_scope_kind(repository_path, include_paths),
+    )
 }
 
 /// Freshness label for scoped paths: `fresh`, `stale`, `partial`, or `unknown`.

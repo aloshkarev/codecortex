@@ -257,3 +257,25 @@ fn normalize_language(language: String) -> String {
         trimmed.to_ascii_lowercase()
     }
 }
+
+fn normalize_scope_path(path: &str) -> String {
+    path.replace('\\', "/")
+        .trim()
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// True when completeness should use every File in the repository.
+///
+/// Empty `include_paths`, or include_paths that are only the repository root,
+/// is the whole index — not a silently invented 1.0 over zero files.
+pub fn include_paths_are_repository_scope(repository_path: &str, include_paths: &[String]) -> bool {
+    if include_paths.is_empty() {
+        return true;
+    }
+    let repo = normalize_scope_path(repository_path);
+    include_paths.iter().all(|path| {
+        let normalized = normalize_scope_path(path);
+        normalized.is_empty() || normalized == repo
+    })
+}

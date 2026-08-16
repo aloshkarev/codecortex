@@ -104,9 +104,10 @@ pub use pool::{ConnectionPool, PoolConfig, PoolStats, PooledConnection};
 pub use query_engine::{AnalysisQuery, QueryEngine};
 pub use schema::{
     BranchIndexRecord, clear_file_tombstone, create_branch_index, delete_branch_index,
-    delete_file_index, ensure_constraints, ensure_navigation_schema, get_branch_indexes,
-    is_branch_index_current, load_file_parse_records, mark_branch_index_stale,
-    mark_branch_vector_fresh, upsert_file_tombstone, warn_if_falkordb_codenode_id_index_missing,
+    delete_file_index, ensure_constraints, ensure_navigation_schema, filter_file_parse_records,
+    get_branch_indexes, is_branch_index_current, load_file_parse_records,
+    load_file_parse_records_scoped, mark_branch_index_stale, mark_branch_vector_fresh,
+    upsert_file_tombstone, warn_if_falkordb_codenode_id_index_missing,
 };
 pub use scoped_query::{QueryScope, ScopedQueryBuilder, ScopedResult};
 pub use timeout::{QueryTiming, QueryType, TimeoutConfig, TimeoutExecutor};

@@ -4,8 +4,8 @@ use crate::contracts::EnvelopeBuilder;
 use crate::handler::{CortexHandler, resolve_repo_scope};
 use crate::intelligence::{
     ImpactGraphParams, PatchContextParams, ScopeFilters, annotate_relationship_payload,
-    apply_high_confidence_freshness_guard, compute_api_contract, compute_impact_graph,
-    compute_patch_context, compute_test_context, parse_freshness_label, repo_envelope_freshness,
+    compute_api_contract, compute_impact_graph, compute_patch_context, compute_test_context,
+    high_confidence_guard_for_scope, parse_freshness_label, repo_envelope_freshness,
 };
 use crate::requests::BuildFixTaskReq;
 use cortex_analyzer::{
@@ -389,7 +389,14 @@ pub(crate) async fn build_fix_task(
     let pack = assemble_fix_task(inputs, budget);
     warnings.extend(pack.warnings.iter().cloned());
     let mut payload = serde_json::to_value(&pack).unwrap_or(json!({}));
-    let guard = apply_high_confidence_freshness_guard(&freshness_label, "build_fix_task");
+    let guard = high_confidence_guard_for_scope(
+        &client,
+        &repo_scope,
+        &include_hint,
+        &freshness_label,
+        "build_fix_task",
+    )
+    .await;
     annotate_relationship_payload(&mut payload, &guard);
     warnings.extend(guard.warnings.iter().cloned());
 

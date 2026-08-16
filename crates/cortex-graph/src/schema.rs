@@ -8,7 +8,10 @@
 use crate::GraphClient;
 use chrono::{DateTime, Utc};
 use cortex_core::Result;
-use cortex_core::{FileParseRecord, IndexFreshness, ParseCompleteness, outcome_for_file_language};
+use cortex_core::{
+    AnalyzePathFilters, FileParseRecord, IndexFreshness, ParseCompleteness,
+    include_paths_are_repository_scope, outcome_for_file_language,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -597,6 +600,44 @@ pub async fn load_file_parse_records(
     Ok(records)
 }
 
+/// Restrict loaded File parse rows to `include_paths`.
+///
+/// Empty `include_paths`, or include_paths that is only the repository root, keeps
+/// every row (whole-repository denominator). Uses the same [`FileParseRecord`]
+/// rows as [`load_file_parse_records`] — `parse_has_error` is not reinterpreted.
+pub fn filter_file_parse_records(
+    records: Vec<FileParseRecord>,
+    repository_path: &str,
+    include_paths: &[String],
+) -> Vec<FileParseRecord> {
+    if include_paths_are_repository_scope(repository_path, include_paths) {
+        return records;
+    }
+    let filters = AnalyzePathFilters {
+        include_paths: include_paths.to_vec(),
+        ..AnalyzePathFilters::default()
+    };
+    records
+        .into_iter()
+        .filter(|record| filters.matches_path(&record.path))
+        .collect()
+}
+
+/// Like [`load_file_parse_records`], then [`filter_file_parse_records`].
+pub async fn load_file_parse_records_scoped(
+    client: &GraphClient,
+    repository_path: &str,
+    branch: Option<&str>,
+    include_paths: &[String],
+) -> Result<Vec<FileParseRecord>> {
+    let records = load_file_parse_records(client, repository_path, branch).await?;
+    Ok(filter_file_parse_records(
+        records,
+        repository_path,
+        include_paths,
+    ))
+}
+
 fn non_empty(value: String) -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
@@ -1166,5 +1207,48 @@ mod tests {
         assert!(!super::index_row_has_label_property(
             &row, "CodeNode", "missing"
         ));
+    }
+
+    fn rec(path: &str, lang: &str, err: bool) -> FileParseRecord {
+        FileParseRecord::new(path, lang, outcome_for_file_language(lang, err))
+    }
+
+    #[test]
+    fn empty_include_paths_keep_all_parse_records() {
+        let records = vec![
+            rec("/repo/crates/wmg-cp/src/lib.rs", "rust", false),
+            rec("/repo/concept/extra/foo.c", "c", true),
+        ];
+        let scoped = filter_file_parse_records(records.clone(), "/repo", &[]);
+        assert_eq!(scoped.len(), 2);
+    }
+
+    #[test]
+    fn scoped_include_does_not_match_sibling_prefix() {
+        let records = vec![
+            rec("/repo/crates/wmg-cp/src/lib.rs", "rust", false),
+            rec("/repo/crates/wmg-cp-bin/src/main.rs", "rust", false),
+            rec("/repo/concept/extra/foo.c", "c", true),
+        ];
+        let scoped = filter_file_parse_records(records, "/repo", &["crates/wmg-cp".to_string()]);
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].path, "/repo/crates/wmg-cp/src/lib.rs");
+    }
+
+    #[test]
+    fn repo_root_include_is_whole_repository() {
+        let records = vec![
+            rec("/repo/crates/wmg-cp/src/lib.rs", "rust", false),
+            rec("/repo/concept/extra/foo.c", "c", true),
+        ];
+        let scoped = filter_file_parse_records(records, "/repo", &["/repo".to_string()]);
+        assert_eq!(scoped.len(), 2);
+    }
+
+    #[test]
+    fn empty_scope_after_filter_is_empty_not_synthetic_ok() {
+        let records = vec![rec("/repo/crates/wmg-cp/src/lib.rs", "rust", false)];
+        let scoped = filter_file_parse_records(records, "/repo", &["concept/extra".to_string()]);
+        assert!(scoped.is_empty());
     }
 }

@@ -3,9 +3,11 @@
 use crate::contracts::EnvelopeBuilder;
 use crate::handler::{CortexHandler, resolve_repo_scope};
 use crate::intelligence::{
-    HighConfidenceImpactGuard, annotate_relationship_payload,
-    apply_high_confidence_freshness_guard, parse_freshness_label, repo_envelope_freshness,
+    HighConfidenceImpactGuard, annotate_relationship_payload, high_confidence_guard_for_scope,
+    parse_freshness_label, repo_envelope_freshness,
 };
+#[cfg(test)]
+use crate::intelligence::apply_high_confidence_freshness_guard;
 use crate::requests::{
     CheckArchitectureDriftReq, CheckSpanCoverageReq, FindSpanEmittersReq, ListTelemetrySpansReq,
 };
@@ -37,12 +39,14 @@ fn emitter_limit(budget_tokens: Option<u64>) -> usize {
 /// Automatic CI/orchestrator callers of `check_span_coverage` will not consult
 /// `index_status` themselves; a stale graph must not present `missing[]` /
 /// `extra[]` as high-confidence coverage.
+#[cfg(test)]
 fn apply_telemetry_freshness(
     tool: &str,
     freshness_label: &str,
     payload: &mut Value,
+    completeness: &cortex_core::ParseCompleteness,
 ) -> HighConfidenceImpactGuard {
-    let guard = apply_high_confidence_freshness_guard(freshness_label, tool);
+    let guard = apply_high_confidence_freshness_guard(freshness_label, tool, completeness);
     annotate_relationship_payload(payload, &guard);
     guard
 }
@@ -86,6 +90,14 @@ pub(crate) async fn find_span_emitters(
     let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
     let client = h.graph_client().await?;
     let (freshness_label, warnings) = repo_freshness(&client, &repo_scope).await;
+    let guard = high_confidence_guard_for_scope(
+        &client,
+        &repo_scope,
+        &[],
+        &freshness_label,
+        "find_span_emitters",
+    )
+    .await;
     let analyzer = Analyzer::new(client).with_repository_scope(repo_scope.clone(), None);
     let include_callers = req.include_callers.unwrap_or(false);
     let limit = emitter_limit(req.budget_tokens);
@@ -104,7 +116,7 @@ pub(crate) async fn find_span_emitters(
         "emitters": emitters,
         "count": emitters.len(),
     });
-    let guard = apply_telemetry_freshness("find_span_emitters", &freshness_label, &mut payload);
+    annotate_relationship_payload(&mut payload, &guard);
     Ok(telemetry_envelope(
         started,
         "find_span_emitters",
@@ -123,6 +135,14 @@ pub(crate) async fn list_telemetry_spans(
     let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
     let client = h.graph_client().await?;
     let (freshness_label, warnings) = repo_freshness(&client, &repo_scope).await;
+    let guard = high_confidence_guard_for_scope(
+        &client,
+        &repo_scope,
+        &[],
+        &freshness_label,
+        "list_telemetry_spans",
+    )
+    .await;
     let analyzer = Analyzer::new(client).with_repository_scope(repo_scope, None);
     let limit = req.limit.unwrap_or(200).clamp(1, 2000) as usize;
     let spans = analyzer
@@ -133,7 +153,7 @@ pub(crate) async fn list_telemetry_spans(
         "spans": spans,
         "count": spans.len(),
     });
-    let guard = apply_telemetry_freshness("list_telemetry_spans", &freshness_label, &mut payload);
+    annotate_relationship_payload(&mut payload, &guard);
     Ok(telemetry_envelope(
         started,
         "list_telemetry_spans",
@@ -163,6 +183,14 @@ pub(crate) async fn check_span_coverage(
     let client = h.graph_client().await?;
     let (freshness_label, freshness_warnings) = repo_freshness(&client, &repo_scope).await;
     warnings.extend(freshness_warnings);
+    let guard = high_confidence_guard_for_scope(
+        &client,
+        &repo_scope,
+        &[],
+        &freshness_label,
+        "check_span_coverage",
+    )
+    .await;
     let analyzer = Analyzer::new(client).with_repository_scope(repo_scope, None);
     let graph_names = analyzer
         .list_telemetry_span_names()
@@ -176,7 +204,7 @@ pub(crate) async fn check_span_coverage(
         report.dynamic_span_sites.pop();
     }
     let mut payload = json!(report);
-    let guard = apply_telemetry_freshness("check_span_coverage", &freshness_label, &mut payload);
+    annotate_relationship_payload(&mut payload, &guard);
     Ok(telemetry_envelope(
         started,
         "check_span_coverage",
@@ -202,7 +230,14 @@ pub(crate) async fn check_architecture_drift(
     let repo_scope = resolve_repo_scope(req.repo_path.as_deref());
     let client = h.graph_client().await?;
     let (freshness_label, mut warnings) = repo_freshness(&client, &repo_scope).await;
-    let guard = apply_high_confidence_freshness_guard(&freshness_label, "check_architecture_drift");
+    let guard = high_confidence_guard_for_scope(
+        &client,
+        &repo_scope,
+        &[],
+        &freshness_label,
+        "check_architecture_drift",
+    )
+    .await;
     warnings.extend(guard.warnings.iter().cloned());
 
     let baseline_path = resolve_baseline_path(&repo_scope, &req.baseline_path);
@@ -218,14 +253,21 @@ pub(crate) async fn check_architecture_drift(
     };
 
     if freshness_label != "fresh" {
-        let report = compare_architecture_drift(&baseline, &[], &[], &freshness_label, None);
+        let mut report = json!(compare_architecture_drift(
+            &baseline,
+            &[],
+            &[],
+            &freshness_label,
+            None
+        ));
+        annotate_relationship_payload(&mut report, &guard);
         return Ok(EnvelopeBuilder::new(started)
             .audit_tool("check_architecture_drift")
             .cost_class("expensive")
             .freshness(parse_freshness_label(&freshness_label))
             .partial(true)
             .warnings(warnings)
-            .success(json!(report)));
+            .success(report));
     }
 
     let branch = cortex_core::GitOperations::new(Path::new(&repo_scope))
@@ -276,12 +318,15 @@ pub(crate) async fn check_architecture_drift(
         "fresh",
         changed.as_deref(),
     );
+    let mut payload = json!(drift);
+    annotate_relationship_payload(&mut payload, &guard);
     Ok(EnvelopeBuilder::new(started)
         .audit_tool("check_architecture_drift")
         .cost_class("expensive")
         .freshness(parse_freshness_label(&freshness_label))
+        .partial(guard.partial)
         .warnings(warnings)
-        .success(json!(drift)))
+        .success(payload))
 }
 
 fn resolve_baseline_path(repo: &str, baseline: &str) -> PathBuf {
@@ -297,6 +342,18 @@ fn resolve_baseline_path(repo: &str, baseline: &str) -> PathBuf {
 mod tests {
     use super::*;
     use crate::intelligence::HighConfidenceClaims;
+    use cortex_core::ParseCompleteness;
+
+    fn fully_parsed() -> ParseCompleteness {
+        ParseCompleteness::Known {
+            ratio: 1.0,
+            files_ok: 1,
+            files_in_scope: 1,
+            files_with_error: 0,
+            files_unreached: 0,
+            by_language: Vec::new(),
+        }
+    }
 
     #[test]
     fn stale_span_coverage_is_not_high_confidence() {
@@ -304,7 +361,12 @@ mod tests {
             "missing": ["wmg.attach"],
             "extra": [],
         });
-        let guard = apply_telemetry_freshness("check_span_coverage", "stale", &mut payload);
+        let guard = apply_telemetry_freshness(
+            "check_span_coverage",
+            "stale",
+            &mut payload,
+            &fully_parsed(),
+        );
         assert_eq!(guard.claims, HighConfidenceClaims::Refused);
         assert!(guard.partial);
         assert!(
@@ -314,12 +376,14 @@ mod tests {
         );
         assert_eq!(payload["high_confidence_claims"], "refused");
         assert_eq!(payload["missing"][0], "wmg.attach");
+        assert_eq!(payload["high_confidence_reason"], json!(["stale_index"]));
     }
 
     #[test]
     fn stale_find_span_emitters_is_not_high_confidence() {
         let mut payload = json!({"emitters": [], "count": 0});
-        let guard = apply_telemetry_freshness("find_span_emitters", "stale", &mut payload);
+        let guard =
+            apply_telemetry_freshness("find_span_emitters", "stale", &mut payload, &fully_parsed());
         assert_eq!(guard.claims, HighConfidenceClaims::Refused);
         assert_eq!(payload["high_confidence_claims"], "refused");
     }
@@ -327,7 +391,12 @@ mod tests {
     #[test]
     fn stale_list_telemetry_spans_is_not_high_confidence() {
         let mut payload = json!({"spans": [], "count": 0});
-        let guard = apply_telemetry_freshness("list_telemetry_spans", "unknown", &mut payload);
+        let guard = apply_telemetry_freshness(
+            "list_telemetry_spans",
+            "unknown",
+            &mut payload,
+            &fully_parsed(),
+        );
         assert_eq!(guard.claims, HighConfidenceClaims::Limited);
         assert_eq!(payload["high_confidence_claims"], "limited");
         assert!(guard.warnings.iter().any(|w| w.contains("unknown")));
@@ -336,7 +405,12 @@ mod tests {
     #[test]
     fn fresh_telemetry_keeps_high_confidence() {
         let mut payload = json!({"missing": [], "extra": []});
-        let guard = apply_telemetry_freshness("check_span_coverage", "fresh", &mut payload);
+        let guard = apply_telemetry_freshness(
+            "check_span_coverage",
+            "fresh",
+            &mut payload,
+            &fully_parsed(),
+        );
         assert_eq!(guard.claims, HighConfidenceClaims::Allowed);
         assert!(!guard.partial);
         assert!(guard.warnings.is_empty());

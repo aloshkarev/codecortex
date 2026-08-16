@@ -2,8 +2,9 @@
 //! Unknown is an explicit state, never 1.0, when the denominator is empty.
 
 use cortex_core::{
-    FileParseRecord, ParseCompleteness, ParseFileOutcome, UNKNOWN_PARSE_LANGUAGE,
-    apply_parse_update, compute_parse_completeness, outcome_for_file_language,
+    apply_parse_update, compute_parse_completeness, include_paths_are_repository_scope,
+    outcome_for_file_language, FileParseRecord, ParseCompleteness, ParseFileOutcome,
+    UNKNOWN_PARSE_LANGUAGE,
 };
 use std::collections::BTreeMap;
 
@@ -205,11 +206,9 @@ fn incremental_update_keeps_completeness_over_the_whole_index() {
             ..
         } => {
             assert_eq!(files_in_scope, 4);
-            assert!(
-                by_language
-                    .iter()
-                    .any(|row| row.language == "python" && row.files_with_error == 1)
-            );
+            assert!(by_language
+                .iter()
+                .any(|row| row.language == "python" && row.files_with_error == 1));
         }
         ParseCompleteness::Unknown => panic!("whole-index completeness must stay known"),
     }
@@ -247,4 +246,21 @@ fn published_summary_has_no_file_paths() {
         "parse completeness JSON must not include file paths: {json}"
     );
     assert!(!json.contains("lib.rs"));
+}
+
+#[test]
+fn empty_or_repo_root_include_paths_are_repository_scope() {
+    assert!(include_paths_are_repository_scope("/repo", &[]));
+    assert!(include_paths_are_repository_scope(
+        "/repo",
+        &["/repo".to_string()]
+    ));
+    assert!(include_paths_are_repository_scope(
+        "/repo/",
+        &["/repo".to_string()]
+    ));
+    assert!(!include_paths_are_repository_scope(
+        "/repo",
+        &["crates/wmg-cp".to_string()]
+    ));
 }
