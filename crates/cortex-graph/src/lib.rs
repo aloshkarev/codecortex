@@ -73,6 +73,7 @@
 pub mod backend;
 pub mod blackboard;
 pub mod bundle;
+pub mod call_resolve;
 pub mod client;
 pub mod cross_project;
 mod edge_profile;

@@ -1,14 +1,13 @@
 //! Graph Database Client (FalkorDB-only).
 
 use crate::backend::{BackendKind, detect_backend_from_config};
+use crate::call_resolve::{self, CallSite, CalleeCandidate};
 use crate::edge_profile::EdgeWriteProfile;
 use crate::falkordb::FalkorDbClient;
 use crate::falkordb_params::GraphParam;
 use crate::schema;
 use anyhow::Context;
-use cortex_core::{
-    CodeEdge, CodeNode, CortexConfig, CortexError, EntityKind, Repository, Result,
-};
+use cortex_core::{CodeEdge, CodeNode, CortexConfig, CortexError, EntityKind, Repository, Result};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -253,7 +252,8 @@ fn falkordb_mixed_rel_edge_cypher() -> &'static str {
                 "FOREACH (_ IN CASE item.rel WHEN '{rt}' THEN [1] ELSE [] END |\n\
                    MERGE (from)-[r:{rt}]->(to) SET r.kind = item.kind, r.properties = item.properties, \
 r.callee_name = item.callee_name, r.symbol_name = item.symbol_name, \
-r.callee_qualifier = item.callee_qualifier)\n"
+r.callee_qualifier = item.callee_qualifier, r.callee_import = item.callee_import, \
+r.callee_kind = item.callee_kind)\n"
             ));
         }
         s.push_str("RETURN count(*) AS applied");
@@ -398,9 +398,7 @@ async fn sample_missing_edge_endpoints(
             let t = row.get("t").and_then(|v| v.as_str()).unwrap_or("?");
             let mf = row.get("mf").and_then(|v| v.as_bool()).unwrap_or(false);
             let mt = row.get("mt").and_then(|v| v.as_bool()).unwrap_or(false);
-            format!(
-                "{f} -> {t} (miss_from={mf}, miss_to={mt})"
-            )
+            format!("{f} -> {t} (miss_from={mf}, miss_to={mt})")
         })
         .collect()
 }
@@ -834,7 +832,8 @@ impl GraphClient {
              MERGE (from)-[r:{rel_type}]->(to)
              SET r.kind = $kind, r.properties = $properties,
                  r.callee_name = $callee_name, r.symbol_name = $symbol_name,
-                 r.callee_qualifier = $callee_qualifier"
+                 r.callee_qualifier = $callee_qualifier,
+                 r.callee_import = $callee_import, r.callee_kind = $callee_kind"
         );
 
         let params = vec![
@@ -863,6 +862,20 @@ impl GraphClient {
                 "callee_qualifier",
                 edge.properties
                     .get("callee_qualifier")
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            (
+                "callee_import",
+                edge.properties
+                    .get("callee_import")
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            (
+                "callee_kind",
+                edge.properties
+                    .get("callee_kind")
                     .cloned()
                     .unwrap_or_default(),
             ),
@@ -1101,7 +1114,7 @@ impl GraphClient {
     /// Strategy (FalkorDB-friendly — no per-name cartesian join over all CALLS edges):
     /// 1. Page-load Function|Method (id, name, path, parent_type, is_prototype).
     /// 2. Prefer definitions over prototypes when collapsing name maps.
-    /// 3. Page CALLS→CallTarget; resolve same-file → parent_type → unique name.
+    /// 3. Page CALLS→CallTarget; resolve same-file → qualifier → import origin → neighborhood → unique name.
     /// 4. Rewrite winners with UNWIND id-keyed MERGE batches.
     async fn resolve_call_targets_disambiguated(
         &self,
@@ -1131,8 +1144,8 @@ impl GraphClient {
         let mut callees: Vec<CalleeInfo> = Vec::new();
         let mut by_path_name: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
-        let mut by_parent_name: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut ids_by_name_path: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        let mut parent_type_by_id: HashMap<String, String> = HashMap::new();
         // Resolve ids with C internal linkage (`is_static`) — restricted neighborhood.
         let mut static_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut skip = 0usize;
@@ -1205,11 +1218,8 @@ impl GraphClient {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     == "true";
-                let is_static = row
-                    .get("is_static")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    == "true";
+                let is_static =
+                    row.get("is_static").and_then(|v| v.as_str()).unwrap_or("") == "true";
                 if resolve_id.is_empty() || name.is_empty() {
                     continue;
                 }
@@ -1234,16 +1244,16 @@ impl GraphClient {
                         .entry((path.clone(), name.clone()))
                         .or_default()
                         .push(resolve_id.clone());
-                    by_name.entry(name.clone()).or_default().push(resolve_id.clone());
+                    by_name
+                        .entry(name.clone())
+                        .or_default()
+                        .push(resolve_id.clone());
                     ids_by_name_path
                         .entry(name.clone())
                         .or_default()
                         .push((resolve_id.clone(), path.clone()));
                     if !parent_type.is_empty() {
-                        by_parent_name
-                            .entry((parent_type.clone(), name.clone()))
-                            .or_default()
-                            .push(resolve_id.clone());
+                        parent_type_by_id.insert(resolve_id.clone(), parent_type.clone());
                     }
                 } else {
                     // Prototypes: same-file path+name only.
@@ -1293,12 +1303,7 @@ impl GraphClient {
             // Prefer non-prototype, then impl-file definition
             let non_proto: Vec<_> = uniq
                 .iter()
-                .filter(|id| {
-                    info_by_id
-                        .get(*id)
-                        .map(|c| !c.is_prototype)
-                        .unwrap_or(true)
-                })
+                .filter(|id| info_by_id.get(*id).map(|c| !c.is_prototype).unwrap_or(true))
                 .cloned()
                 .collect();
             if non_proto.len() == 1 {
@@ -1306,12 +1311,7 @@ impl GraphClient {
             }
             let impls: Vec<_> = non_proto
                 .iter()
-                .filter(|id| {
-                    info_by_id
-                        .get(*id)
-                        .map(|c| c.is_impl_file)
-                        .unwrap_or(false)
-                })
+                .filter(|id| info_by_id.get(*id).map(|c| c.is_impl_file).unwrap_or(false))
                 .cloned()
                 .collect();
             if impls.len() == 1 {
@@ -1331,14 +1331,6 @@ impl GraphClient {
             })
             .collect();
         let unique_path_name: HashMap<(String, String), String> = by_path_name
-            .into_iter()
-            .filter_map(|(k, ids)| pick_preferred(&ids).map(|id| (k, id)))
-            .collect();
-        let unique_name: HashMap<String, String> = by_name
-            .into_iter()
-            .filter_map(|(k, ids)| pick_preferred(&ids).map(|id| (k, id)))
-            .collect();
-        let unique_parent_name: HashMap<(String, String), String> = by_parent_name
             .into_iter()
             .filter_map(|(k, ids)| pick_preferred(&ids).map(|id| (k, id)))
             .collect();
@@ -1388,10 +1380,7 @@ impl GraphClient {
                 if from_p.is_empty() || to_p.is_empty() {
                     continue;
                 }
-                includes_of
-                    .entry(from_p)
-                    .or_default()
-                    .insert(to_p);
+                includes_of.entry(from_p).or_default().insert(to_p);
             }
             if n < PAGE {
                 break;
@@ -1413,44 +1402,41 @@ impl GraphClient {
 
         // Transitive include closure (bounded) so a.c → a.h → b.h reaches TUs of b.h
         const INCLUDE_DEPTH: usize = 4;
-        let path_match = |a: &str, b: &str| -> bool {
-            a == b || a.ends_with(b) || b.ends_with(a)
-        };
-        let expand_closure =
-            |start: &str| -> std::collections::HashSet<String> {
-                let mut seen = std::collections::HashSet::new();
-                let mut frontier = vec![start.to_string()];
-                for _ in 0..INCLUDE_DEPTH {
-                    if frontier.is_empty() {
-                        break;
+        let path_match = |a: &str, b: &str| -> bool { a == b || a.ends_with(b) || b.ends_with(a) };
+        let expand_closure = |start: &str| -> std::collections::HashSet<String> {
+            let mut seen = std::collections::HashSet::new();
+            let mut frontier = vec![start.to_string()];
+            for _ in 0..INCLUDE_DEPTH {
+                if frontier.is_empty() {
+                    break;
+                }
+                let mut next = Vec::new();
+                for f in frontier.drain(..) {
+                    if !seen.insert(f.clone()) {
+                        continue;
                     }
-                    let mut next = Vec::new();
-                    for f in frontier.drain(..) {
-                        if !seen.insert(f.clone()) {
-                            continue;
+                    if let Some(tos) = includes_of.get(&f) {
+                        for t in tos {
+                            if !seen.contains(t) {
+                                next.push(t.clone());
+                            }
                         }
-                        if let Some(tos) = includes_of.get(&f) {
+                    }
+                    // Also match by ends_with key variants
+                    for (from, tos) in &includes_of {
+                        if path_match(from, &f) {
                             for t in tos {
                                 if !seen.contains(t) {
                                     next.push(t.clone());
                                 }
                             }
                         }
-                        // Also match by ends_with key variants
-                        for (from, tos) in &includes_of {
-                            if path_match(from, &f) {
-                                for t in tos {
-                                    if !seen.contains(t) {
-                                        next.push(t.clone());
-                                    }
-                                }
-                            }
-                        }
                     }
-                    frontier = next;
                 }
-                seen
-            };
+                frontier = next;
+            }
+            seen
+        };
 
         let path_is_c_header = |p: &str| -> bool {
             let l = p.to_ascii_lowercase();
@@ -1462,49 +1448,47 @@ impl GraphClient {
         };
         // External-linkage neighborhood: same path + transitive includes + reverse
         // (impl TUs). Same-directory bare names are intentionally excluded.
-        let path_in_neighborhood =
-            |caller_path: &str, callee_path: &str| -> bool {
-                if caller_path == callee_path || path_match(caller_path, callee_path) {
+        let path_in_neighborhood = |caller_path: &str, callee_path: &str| -> bool {
+            if caller_path == callee_path || path_match(caller_path, callee_path) {
+                return true;
+            }
+            let closure = expand_closure(caller_path);
+            // Headers / files in transitive include set of caller
+            if closure.iter().any(|p| path_match(p, callee_path)) {
+                return true;
+            }
+            // TUs that include any header in that closure (impl files)
+            for h in &closure {
+                if let Some(impls) = reverse_includes.get(h)
+                    && impls.iter().any(|p| path_match(p, callee_path))
+                {
                     return true;
                 }
-                let closure = expand_closure(caller_path);
-                // Headers / files in transitive include set of caller
-                if closure.iter().any(|p| path_match(p, callee_path)) {
-                    return true;
-                }
-                // TUs that include any header in that closure (impl files)
-                for h in &closure {
-                    if let Some(impls) = reverse_includes.get(h)
-                        && impls.iter().any(|p| path_match(p, callee_path))
-                    {
+                // reverse_includes keys may not match path strings exactly
+                for (hk, impls) in &reverse_includes {
+                    if path_match(hk, h) && impls.iter().any(|p| path_match(p, callee_path)) {
                         return true;
                     }
-                    // reverse_includes keys may not match path strings exactly
-                    for (hk, impls) in &reverse_includes {
-                        if path_match(hk, h) && impls.iter().any(|p| path_match(p, callee_path)) {
-                            return true;
-                        }
-                    }
                 }
-                // Same-directory heuristic is intentionally NOT used for free
-                // functions: sibling `.c` files often share bare names (`init`,
-                // `setup`) without any include relationship — inventing CALLS
-                // there destroys graph truth. Include / reverse-include only.
-                false
-            };
+            }
+            // Same-directory heuristic is intentionally NOT used for free
+            // functions: sibling `.c` files often share bare names (`init`,
+            // `setup`) without any include relationship — inventing CALLS
+            // there destroys graph truth. Include / reverse-include only.
+            false
+        };
         // Internal linkage: same path, or static/inline body on an *included header* only.
         // Never same-dir sibling .c or reverse-include peer TUs.
-        let path_in_static_neighborhood =
-            |caller_path: &str, callee_path: &str| -> bool {
-                if caller_path == callee_path || path_match(caller_path, callee_path) {
-                    return true;
-                }
-                if !path_is_c_header(callee_path) {
-                    return false;
-                }
-                let closure = expand_closure(caller_path);
-                closure.iter().any(|p| path_match(p, callee_path))
-            };
+        let path_in_static_neighborhood = |caller_path: &str, callee_path: &str| -> bool {
+            if caller_path == callee_path || path_match(caller_path, callee_path) {
+                return true;
+            }
+            if !path_is_c_header(callee_path) {
+                return false;
+            }
+            let closure = expand_closure(caller_path);
+            closure.iter().any(|p| path_match(p, callee_path))
+        };
 
         // --- page CALLS→CallTarget and decide rewrites ---
         #[derive(Clone)]
@@ -1525,7 +1509,9 @@ impl GraphClient {
                  WHERE caller.repository_path = $repo{caller_branch}
                  RETURN caller.id AS caller_id, caller.path AS caller_path,
                         ct.id AS ct_id, coalesce(old.callee_name, ct.name) AS callee_name,
-                        coalesce(old.callee_qualifier, '') AS callee_qualifier
+                        coalesce(old.callee_qualifier, '') AS callee_qualifier,
+                        coalesce(old.callee_import, '') AS callee_import,
+                        coalesce(old.callee_kind, '') AS callee_kind
                  SKIP {skip} LIMIT {PAGE}"
             );
             let mut params = HashMap::new();
@@ -1570,57 +1556,89 @@ impl GraphClient {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
+                let mut callee_import = row
+                    .get("callee_import")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let callee_kind = row
+                    .get("callee_kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
                 if caller.is_empty() || ct.is_empty() || callee_name.is_empty() {
                     unresolved += 1;
                     continue;
                 }
-                // Ladder: same-file → parent_type/qualifier → include/dir neighborhood → repo-unique.
-                let mut resolved_id = unique_path_name
-                    .get(&(caller_path.clone(), callee_name.clone()))
-                    .cloned()
-                    .or_else(|| {
-                        if !callee_qualifier.is_empty() {
-                            unique_parent_name
-                                .get(&(callee_qualifier.clone(), callee_name.clone()))
-                                .cloned()
-                        } else {
-                            None
-                        }
-                    });
-                if resolved_id.is_none()
-                    && let Some(cands) = ids_by_name_path.get(&callee_name)
+                if callee_import.is_empty() {
+                    let imported = includes_of
+                        .get(&caller_path)
+                        .into_iter()
+                        .flatten()
+                        .chain(
+                            includes_of
+                                .iter()
+                                .filter(|(from, _)| call_resolve::path_match(from, &caller_path))
+                                .flat_map(|(_, tos)| tos.iter()),
+                        )
+                        .map(String::as_str);
+                    callee_import =
+                        call_resolve::infer_import_from_module_ids(&callee_name, imported);
+                }
+                let decision = if let Some(id) =
+                    unique_path_name.get(&(caller_path.clone(), callee_name.clone()))
                 {
-                    let local: Vec<String> = cands
-                        .iter()
-                        .filter(|(id, p)| {
-                            if static_ids.contains(id) {
-                                path_in_static_neighborhood(&caller_path, p)
-                            } else {
-                                path_in_neighborhood(&caller_path, p)
-                            }
+                    call_resolve::ResolveDecision::Resolved(id.clone())
+                } else {
+                    let named: Vec<CalleeCandidate> = ids_by_name_path
+                        .get(&callee_name)
+                        .map(|pairs| {
+                            pairs
+                                .iter()
+                                .map(|(id, path)| CalleeCandidate {
+                                    id: id.clone(),
+                                    path: path.clone(),
+                                    parent_type: parent_type_by_id
+                                        .get(id)
+                                        .cloned()
+                                        .unwrap_or_default(),
+                                })
+                                .collect()
                         })
-                        .map(|(id, _)| id.clone())
-                        .collect();
-                    if let Some(id) = pick_preferred(&local) {
-                        resolved_id = Some(id);
-                    }
-                }
-                // Never use global unique-name for static-only collisions.
-                if resolved_id.is_none()
-                    && let Some(id) = unique_name.get(&callee_name)
-                    && !static_ids.contains(id)
-                {
-                    resolved_id = Some(id.clone());
-                }
-                match resolved_id {
-                    Some(callee) => rewrites.push(Rewrite {
+                        .unwrap_or_default();
+                    call_resolve::decide_call_target(
+                        &CallSite {
+                            caller_path: &caller_path,
+                            callee_name: &callee_name,
+                            callee_qualifier: &callee_qualifier,
+                            callee_import: &callee_import,
+                            callee_kind: &callee_kind,
+                        },
+                        &named,
+                        |cand| {
+                            if static_ids.contains(&cand.id) {
+                                path_in_static_neighborhood(&caller_path, &cand.path)
+                            } else {
+                                path_in_neighborhood(&caller_path, &cand.path)
+                            }
+                        },
+                        pick_preferred,
+                    )
+                };
+                match decision {
+                    call_resolve::ResolveDecision::Resolved(callee) => rewrites.push(Rewrite {
                         caller,
                         ct,
                         callee,
                         callee_name,
                     }),
-                    None if multi_names.contains(&callee_name) => ambiguous += 1,
-                    None => unresolved += 1,
+                    call_resolve::ResolveDecision::Ambiguous => ambiguous += 1,
+                    call_resolve::ResolveDecision::Unresolved
+                        if multi_names.contains(&callee_name) =>
+                    {
+                        ambiguous += 1;
+                    }
+                    call_resolve::ResolveDecision::Unresolved => unresolved += 1,
                 }
             }
             if n < PAGE {
@@ -1700,9 +1718,7 @@ impl GraphClient {
         let clients = falkordb_clients(self.driver.as_ref()).ok_or_else(|| {
             CortexError::Database("internal: falkordb driver without clients".to_string())
         })?;
-        clients[0]
-            .raw_query_with_params(cypher, Some(params))
-            .await
+        clients[0].raw_query_with_params(cypher, Some(params)).await
     }
 
     fn sum_named_count(&self, rows: Vec<Value>, field: &str) -> Result<usize> {
@@ -1949,7 +1965,12 @@ impl GraphClient {
                  RETURN count(r) AS resolved"
             );
             total += self
-                .run_count_query(&cypher_from, repository_path, branch, "resolve_implements_from")
+                .run_count_query(
+                    &cypher_from,
+                    repository_path,
+                    branch,
+                    "resolve_implements_from",
+                )
                 .await;
         }
         Ok(total)
@@ -2247,6 +2268,24 @@ fn build_edge_batch_param(edges: &[&CodeEdge]) -> GraphParam {
                 GraphParam::String(
                     edge.properties
                         .get("callee_qualifier")
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+            );
+            item.insert(
+                "callee_import".to_string(),
+                GraphParam::String(
+                    edge.properties
+                        .get("callee_import")
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+            );
+            item.insert(
+                "callee_kind".to_string(),
+                GraphParam::String(
+                    edge.properties
+                        .get("callee_kind")
                         .cloned()
                         .unwrap_or_default(),
                 ),

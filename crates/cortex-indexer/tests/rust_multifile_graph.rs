@@ -19,8 +19,8 @@ fn parse_rs(registry: &ParserRegistry, path: &Path, source: &str) -> IndexedFile
         content_hash: String::new(),
         nodes: parsed.nodes,
         edges: parsed.edges,
-            parse_has_error: false,
-        }
+        parse_has_error: false,
+    }
 }
 
 #[test]
@@ -62,7 +62,9 @@ fn multifile_implements_memberof_and_mod_imports() {
     let mut all_implements = Vec::new();
     let mut all_edges = Vec::new();
 
-    for name in ["lib.rs", "geom.rs", "draw.rs", "impls.rs", "util.rs", "app.rs"] {
+    for name in [
+        "lib.rs", "geom.rs", "draw.rs", "impls.rs", "util.rs", "app.rs",
+    ] {
         let path = src.join(name);
         let source = fs::read_to_string(&path).unwrap();
         let mut file = parse_rs(&registry, &path, &source);
@@ -120,12 +122,14 @@ fn multifile_implements_memberof_and_mod_imports() {
         .find(|n| n.name == "Drawable" && n.kind == EntityKind::Trait)
         .expect("Drawable");
     assert!(
-        all_implements.iter().any(|e| e.from == point.id && e.to == draw.id),
+        all_implements
+            .iter()
+            .any(|e| e.from == point.id && e.to == draw.id),
         "Point should IMPLEMENTS Drawable, got {all_implements:?}"
     );
 
     // Cross-file MemberOf for draw method → Point
-    let mut member_nodes: Vec<_> = all_nodes
+    let member_nodes: Vec<_> = all_nodes
         .iter()
         .filter(|n| {
             matches!(
@@ -142,8 +146,7 @@ fn multifile_implements_memberof_and_mod_imports() {
                 && e.to == point.id
                 && all_nodes.iter().any(|n| n.id == e.from && n.name == "draw")
         }) || member_nodes.iter().any(|n| {
-            n.name == "draw"
-                && n.properties.get("parent_type").map(String::as_str) == Some("Point")
+            n.name == "draw" && n.properties.get("parent_type").map(String::as_str) == Some("Point")
         }),
         "draw method should MemberOf Point or stamp parent_type; mo={mo:?}"
     );
@@ -179,4 +182,173 @@ fn multifile_implements_memberof_and_mod_imports() {
     // Two free helpers — no false prototype collapse (separate module already covered)
     let _ = all_edges;
     let _ = member_nodes;
+}
+
+#[test]
+fn imported_homonym_does_not_resolve_to_other_crate() {
+    use cortex_graph::call_resolve::{
+        CallSite, CalleeCandidate, ResolveDecision, decide_call_target, unique_id,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("crates/session/src")).unwrap();
+    fs::create_dir_all(root.join("crates/orchestrator/src")).unwrap();
+    fs::create_dir_all(root.join("crates/caller/src")).unwrap();
+    fs::write(
+        root.join("crates/session/src/lib.rs"),
+        "pub fn prepare_create_session() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/orchestrator/src/lib.rs"),
+        "pub fn prepare_create_session() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/caller/src/lib.rs"),
+        "use session::prepare_create_session;\nfn begin() {\n    prepare_create_session();\n}\n",
+    )
+    .unwrap();
+
+    let registry = ParserRegistry::new();
+    let caller_path = root.join("crates/caller/src/lib.rs");
+    let source = fs::read_to_string(&caller_path).unwrap();
+    let caller = parse_rs(&registry, &caller_path, &source);
+    let call = caller
+        .edges
+        .iter()
+        .find(|e| {
+            e.kind == EdgeKind::Calls
+                && e.properties.get("callee_name").map(String::as_str)
+                    == Some("prepare_create_session")
+        })
+        .expect("call edge");
+    assert_eq!(
+        call.properties.get("callee_import").map(String::as_str),
+        Some("session::prepare_create_session")
+    );
+
+    let session = parse_rs(
+        &registry,
+        &root.join("crates/session/src/lib.rs"),
+        "pub fn prepare_create_session() {}\n",
+    );
+    let orch = parse_rs(
+        &registry,
+        &root.join("crates/orchestrator/src/lib.rs"),
+        "pub fn prepare_create_session() {}\n",
+    );
+    let session_fn = session
+        .nodes
+        .iter()
+        .find(|n| n.name == "prepare_create_session" && n.kind == EntityKind::Function)
+        .expect("session fn");
+    let orch_fn = orch
+        .nodes
+        .iter()
+        .find(|n| n.name == "prepare_create_session" && n.kind == EntityKind::Function)
+        .expect("orch fn");
+
+    let cands = vec![
+        CalleeCandidate {
+            id: session_fn.id.clone(),
+            path: session_fn.path.clone().unwrap_or_default(),
+            parent_type: String::new(),
+        },
+        CalleeCandidate {
+            id: orch_fn.id.clone(),
+            path: orch_fn.path.clone().unwrap_or_default(),
+            parent_type: String::new(),
+        },
+    ];
+    let decision = decide_call_target(
+        &CallSite {
+            caller_path: caller.path.as_str(),
+            callee_name: "prepare_create_session",
+            callee_qualifier: "",
+            callee_import: call
+                .properties
+                .get("callee_import")
+                .map(String::as_str)
+                .unwrap_or(""),
+            callee_kind: call
+                .properties
+                .get("callee_kind")
+                .map(String::as_str)
+                .unwrap_or("free"),
+        },
+        &cands,
+        |_| false,
+        unique_id,
+    );
+    assert_eq!(
+        decision,
+        ResolveDecision::Resolved(session_fn.id.clone()),
+        "imported homonym must resolve to the use-bound crate, not the other crate"
+    );
+}
+
+#[test]
+fn imported_cross_crate_call_resolves_real_edge() {
+    use cortex_graph::call_resolve::{
+        CallSite, CalleeCandidate, ResolveDecision, decide_call_target, unique_id,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("crates/util/src")).unwrap();
+    fs::create_dir_all(root.join("crates/app/src")).unwrap();
+    fs::write(root.join("crates/util/src/lib.rs"), "pub fn helper() {}\n").unwrap();
+    fs::write(
+        root.join("crates/app/src/lib.rs"),
+        "use util::helper;\nfn run() {\n    helper();\n}\n",
+    )
+    .unwrap();
+
+    let registry = ParserRegistry::new();
+    let app = parse_rs(
+        &registry,
+        &root.join("crates/app/src/lib.rs"),
+        &fs::read_to_string(root.join("crates/app/src/lib.rs")).unwrap(),
+    );
+    let util = parse_rs(
+        &registry,
+        &root.join("crates/util/src/lib.rs"),
+        "pub fn helper() {}\n",
+    );
+    let call = app
+        .edges
+        .iter()
+        .find(|e| {
+            e.kind == EdgeKind::Calls
+                && e.properties.get("callee_name").map(String::as_str) == Some("helper")
+        })
+        .expect("call");
+    let helper = util
+        .nodes
+        .iter()
+        .find(|n| n.name == "helper" && n.kind == EntityKind::Function)
+        .expect("helper");
+    let decision = decide_call_target(
+        &CallSite {
+            caller_path: app.path.as_str(),
+            callee_name: "helper",
+            callee_qualifier: "",
+            callee_import: call
+                .properties
+                .get("callee_import")
+                .map(String::as_str)
+                .unwrap_or(""),
+            callee_kind: "free",
+        },
+        &[CalleeCandidate {
+            id: helper.id.clone(),
+            path: helper.path.clone().unwrap_or_default(),
+            parent_type: String::new(),
+        }],
+        |_| false,
+        unique_id,
+    );
+    assert_eq!(decision, ResolveDecision::Resolved(helper.id.clone()));
 }

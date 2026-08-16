@@ -6,7 +6,7 @@ use super::common::{
 use super::query_cache::once_query;
 use crate::parser_impl::ParseResult;
 use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
 use tree_sitter::{Query, QueryCursor, StreamingIterator};
@@ -399,9 +399,180 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
     augment_navigation_edges(source, path, tree, &mut result);
     // parent_type now available — finish self.method() qualifiers
     stamp_self_call_qualifiers(&mut result);
+    stamp_import_bound_calls(source, tree, &mut result);
     augment_rust_has_field(source, path, tree, &mut result);
     augment_rust_attributes(source, path, tree, &mut result);
     result
+}
+
+/// Local name → origin path from `use` (aliases included). Conflicting bindings are dropped.
+struct UseBindings {
+    names: HashMap<String, String>,
+    globs: Vec<String>,
+    conflicts: HashSet<String>,
+}
+
+fn join_use_prefix(prefix: &str, rest: &str) -> String {
+    let rest = rest.trim().trim_start_matches("::");
+    if prefix.is_empty() {
+        rest.to_string()
+    } else if rest.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{prefix}::{rest}")
+    }
+}
+
+fn bind_use_name(out: &mut UseBindings, local: &str, origin: String) {
+    if local.is_empty() || local == "self" || local == "crate" || local == "super" {
+        return;
+    }
+    if out.conflicts.contains(local) {
+        return;
+    }
+    if let Some(existing) = out.names.get(local) {
+        if existing != &origin {
+            out.names.remove(local);
+            out.conflicts.insert(local.to_string());
+        }
+        return;
+    }
+    out.names.insert(local.to_string(), origin);
+}
+
+fn collect_use_tree(node: tree_sitter::Node<'_>, src: &[u8], prefix: &str, out: &mut UseBindings) {
+    match node.kind() {
+        "identifier" | "scoped_identifier" | "crate" | "self" | "super" => {
+            let path = join_use_prefix(prefix, super::common::node_text(node, src).trim());
+            if let Some(leaf) = path.rsplit("::").next().map(str::to_string) {
+                bind_use_name(out, &leaf, path);
+            }
+        }
+        "use_as_clause" => {
+            let path_node = node.child_by_field_name("path");
+            let alias_node = node.child_by_field_name("alias");
+            let origin = path_node
+                .map(|n| join_use_prefix(prefix, super::common::node_text(n, src).trim()))
+                .filter(|s| !s.is_empty());
+            let alias = alias_node
+                .map(|n| super::common::node_text(n, src).trim().to_string())
+                .filter(|s| !s.is_empty());
+            if let (Some(origin), Some(alias)) = (origin, alias) {
+                bind_use_name(out, &alias, origin);
+            } else {
+                let mut named = Vec::new();
+                let mut walk = node.walk();
+                for child in node.named_children(&mut walk) {
+                    named.push(child);
+                }
+                if named.len() >= 2 {
+                    let origin =
+                        join_use_prefix(prefix, super::common::node_text(named[0], src).trim());
+                    let alias = super::common::node_text(named[named.len() - 1], src)
+                        .trim()
+                        .to_string();
+                    bind_use_name(out, &alias, origin);
+                }
+            }
+        }
+        "use_list" => {
+            let mut walk = node.walk();
+            for child in node.named_children(&mut walk) {
+                collect_use_tree(child, src, prefix, out);
+            }
+        }
+        "scoped_use_list" => {
+            let path = node
+                .child_by_field_name("path")
+                .map(|n| super::common::node_text(n, src).trim().to_string())
+                .unwrap_or_default();
+            let next = join_use_prefix(prefix, &path);
+            if let Some(list) = node.child_by_field_name("list") {
+                collect_use_tree(list, src, &next, out);
+            } else {
+                let mut walk = node.walk();
+                for child in node.named_children(&mut walk) {
+                    if child.kind() == "use_list" {
+                        collect_use_tree(child, src, &next, out);
+                    }
+                }
+            }
+        }
+        "use_wildcard" => {
+            let text = super::common::node_text(node, src).trim();
+            let origin = text.trim_end_matches('*').trim_end_matches(':').trim();
+            let path = join_use_prefix(prefix, origin);
+            if !path.is_empty() {
+                out.globs.push(path);
+            }
+        }
+        _ => {
+            let mut walk = node.walk();
+            for child in node.named_children(&mut walk) {
+                collect_use_tree(child, src, prefix, out);
+            }
+        }
+    }
+}
+
+fn collect_rust_use_bindings(source: &str, tree: &tree_sitter::Tree) -> UseBindings {
+    let src = source.as_bytes();
+    let mut out = UseBindings {
+        names: HashMap::new(),
+        globs: Vec::new(),
+        conflicts: HashSet::new(),
+    };
+    fn visit(node: tree_sitter::Node<'_>, src: &[u8], out: &mut UseBindings) {
+        if node.kind() == "use_declaration" {
+            if let Some(arg) = node.child_by_field_name("argument") {
+                collect_use_tree(arg, src, "", out);
+            } else {
+                let mut walk = node.walk();
+                for child in node.named_children(&mut walk) {
+                    if child.kind() != "visibility_modifier" {
+                        collect_use_tree(child, src, "", out);
+                    }
+                }
+            }
+            return;
+        }
+        let mut walk = node.walk();
+        for child in node.named_children(&mut walk) {
+            visit(child, src, out);
+        }
+    }
+    visit(tree.root_node(), src, &mut out);
+    out
+}
+
+/// Stamp `callee_import` on free-function CALLS bound by a `use` in this file.
+fn stamp_import_bound_calls(source: &str, tree: &tree_sitter::Tree, result: &mut ParseResult) {
+    let bindings = collect_rust_use_bindings(source, tree);
+    let unique_glob = if bindings.globs.len() == 1 {
+        Some(format!("{}::*", bindings.globs[0]))
+    } else {
+        None
+    };
+    for edge in &mut result.edges {
+        if edge.kind != EdgeKind::Calls {
+            continue;
+        }
+        if edge.properties.get("callee_kind").map(String::as_str) != Some("free") {
+            continue;
+        }
+        if edge.properties.contains_key("callee_qualifier") {
+            continue;
+        }
+        let Some(name) = edge.properties.get("callee_name").cloned() else {
+            continue;
+        };
+        if let Some(origin) = bindings.names.get(&name) {
+            edge.properties
+                .insert("callee_import".into(), origin.clone());
+        } else if let Some(glob) = unique_glob.as_ref() {
+            edge.properties.insert("callee_import".into(), glob.clone());
+        }
+    }
 }
 
 /// After MemberOf stamps `parent_type`, set `callee_qualifier` on `self.method()` CALLS.
@@ -647,7 +818,10 @@ fn augment_rust_has_field(
             .find(|n| {
                 matches!(
                     n.kind,
-                    EntityKind::Struct | EntityKind::Enum | EntityKind::EnumVariant | EntityKind::Class
+                    EntityKind::Struct
+                        | EntityKind::Enum
+                        | EntityKind::EnumVariant
+                        | EntityKind::Class
                 ) && n.name == type_name
             })
             .map(|n| n.id.clone())
@@ -789,12 +963,13 @@ fn walk_rust_function_attrs(
                         stack.push(child);
                     }
                 }
-                other if other.ends_with("_item")
-                    || other == "declaration_list"
-                    || other == "source_file"
-                    || other == "impl_item"
-                    || other == "trait_item"
-                    || other == "mod_item" =>
+                other
+                    if other.ends_with("_item")
+                        || other == "declaration_list"
+                        || other == "source_file"
+                        || other == "impl_item"
+                        || other == "trait_item"
+                        || other == "mod_item" =>
                 {
                     // Attributes apply only to the immediately following item
                     if other != "attribute_item" {
@@ -806,8 +981,7 @@ fn walk_rust_function_attrs(
                 }
                 _ => {
                     // Non-item nodes clear pending attrs (e.g. comments might not)
-                    if child.is_named()
-                        && !matches!(child.kind(), "line_comment" | "block_comment")
+                    if child.is_named() && !matches!(child.kind(), "line_comment" | "block_comment")
                     {
                         pending_attrs.clear();
                         stack.push(child);
@@ -991,10 +1165,9 @@ mod tests {
         assert!(
             result.edges.iter().any(|e| {
                 matches!(e.kind, EdgeKind::MemberOf)
-                    && result
-                        .nodes
-                        .iter()
-                        .any(|n| n.id == e.to && n.name == "Drawable" && n.kind == EntityKind::Trait)
+                    && result.nodes.iter().any(|n| {
+                        n.id == e.to && n.name == "Drawable" && n.kind == EntityKind::Trait
+                    })
             }),
             "trait methods should MemberOf trait"
         );
@@ -1161,7 +1334,10 @@ mod tests {
             "variable ids must use PascalCase EntityKind prefix, got {}",
             var.id
         );
-        assert!(!var.id.starts_with("var:"), "legacy lowercase var: prefix is forbidden");
+        assert!(
+            !var.id.starts_with("var:"),
+            "legacy lowercase var: prefix is forbidden"
+        );
     }
 
     #[test]
@@ -1446,6 +1622,135 @@ mod tests {
                 .filter(|e| e.kind == EdgeKind::Calls)
                 .map(|e| &e.to)
                 .collect::<Vec<_>>()
+        );
+    }
+
+    fn call_prop<'a>(
+        result: &'a ParseResult,
+        caller: &str,
+        callee: &str,
+        key: &str,
+    ) -> Option<&'a str> {
+        result.edges.iter().find_map(|e| {
+            if e.kind != EdgeKind::Calls {
+                return None;
+            }
+            if !e.from.contains(caller) {
+                return None;
+            }
+            if e.properties.get("callee_name").map(String::as_str) != Some(callee) {
+                return None;
+            }
+            e.properties.get(key).map(String::as_str)
+        })
+    }
+
+    #[test]
+    fn grouped_use_stamps_callee_import_on_free_call() {
+        let source = r#"
+            use rgtpv2c_session::{prepare_create_session, prepare_modify_bearer};
+            fn begin_create_session() {
+                prepare_create_session();
+                prepare_modify_bearer();
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("gtp_session.rs"), &tree);
+        assert_eq!(
+            call_prop(
+                &result,
+                "begin_create_session",
+                "prepare_create_session",
+                "callee_import"
+            ),
+            Some("rgtpv2c_session::prepare_create_session"),
+            "grouped use must bind the free-call name to its crate path"
+        );
+        assert_eq!(
+            call_prop(
+                &result,
+                "begin_create_session",
+                "prepare_modify_bearer",
+                "callee_import"
+            ),
+            Some("rgtpv2c_session::prepare_modify_bearer"),
+        );
+    }
+
+    #[test]
+    fn use_as_stamps_callee_import_with_original_path() {
+        let source = r#"
+            use other_crate::real_name as local_name;
+            fn caller() {
+                local_name();
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("alias.rs"), &tree);
+        assert_eq!(
+            call_prop(&result, "caller", "local_name", "callee_import"),
+            Some("other_crate::real_name"),
+            "use as must bind the local alias, not the original leaf, to the origin path"
+        );
+    }
+
+    #[test]
+    fn method_call_does_not_inherit_use_binding() {
+        let source = r#"
+            use libcrate::prepare_create_session;
+            fn caller(obj: T) {
+                prepare_create_session();
+                obj.prepare_create_session();
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("mixed.rs"), &tree);
+        assert_eq!(
+            call_prop(&result, "caller", "prepare_create_session", "callee_import"),
+            Some("libcrate::prepare_create_session"),
+        );
+        let method = result.edges.iter().find(|e| {
+            e.kind == EdgeKind::Calls
+                && e.properties.get("callee_name").map(String::as_str)
+                    == Some("prepare_create_session")
+                && e.properties.get("callee_kind").map(String::as_str) == Some("method")
+        });
+        assert!(method.is_some(), "field call must be callee_kind=method");
+        assert!(
+            !method.unwrap().properties.contains_key("callee_import"),
+            "method calls must not inherit the free-function use binding"
+        );
+    }
+
+    #[test]
+    fn glob_use_stamps_crate_glob_origin() {
+        let source = r#"
+            use helper_crate::*;
+            fn caller() {
+                remote_helper();
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("glob.rs"), &tree);
+        assert_eq!(
+            call_prop(&result, "caller", "remote_helper", "callee_import"),
+            Some("helper_crate::*"),
+        );
+    }
+
+    #[test]
+    fn crate_path_use_stamps_callee_import() {
+        let source = r#"
+            use crate::util::helper;
+            fn run() {
+                helper();
+            }
+        "#;
+        let tree = parse_rust(source);
+        let result = extract(source, Path::new("app.rs"), &tree);
+        assert_eq!(
+            call_prop(&result, "run", "helper", "callee_import"),
+            Some("crate::util::helper"),
         );
     }
 }

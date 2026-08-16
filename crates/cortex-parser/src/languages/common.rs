@@ -41,7 +41,9 @@ fn call_qualifier(call_node: Node<'_>, src: &[u8]) -> Option<String> {
         };
         let pk = parent.kind();
         // self.foo / receiver.foo — only treat `self` as a special qualifier marker
-        if pk == "field_expression" && let Some(value) = parent.child_by_field_name("value") {
+        if pk == "field_expression"
+            && let Some(value) = parent.child_by_field_name("value")
+        {
             let t = node_text(value, src).trim();
             if t == "self" || t == "Self" {
                 return Some("self".to_string());
@@ -378,8 +380,7 @@ pub fn extract_all(
                         || nk == "field_declaration"
                         || nk == "declaration"
                     {
-                        node.properties
-                            .insert("is_prototype".into(), "true".into());
+                        node.properties.insert("is_prototype".into(), "true".into());
                     }
                 }
                 if seen_node_ids.insert(node.id.clone()) {
@@ -411,9 +412,7 @@ pub fn extract_all(
             // Prefer unique is_definition among candidates
             let defs: Vec<_> = cands
                 .iter()
-                .filter(|n| {
-                    n.properties.get("is_definition").map(String::as_str) == Some("true")
-                })
+                .filter(|n| n.properties.get("is_definition").map(String::as_str) == Some("true"))
                 .collect();
             if defs.len() == 1 {
                 return Some((name, defs[0].id.clone()));
@@ -421,9 +420,7 @@ pub fn extract_all(
             // Prefer unique non-prototype
             let non_proto: Vec<_> = cands
                 .iter()
-                .filter(|n| {
-                    n.properties.get("is_prototype").map(String::as_str) != Some("true")
-                })
+                .filter(|n| n.properties.get("is_prototype").map(String::as_str) != Some("true"))
                 .collect();
             if non_proto.len() == 1 {
                 return Some((name, non_proto[0].id.clone()));
@@ -462,22 +459,29 @@ pub fn extract_all(
             // Resolve same-file calls only when the name is unique in this file.
             // Ambiguous names and cross-file calls use call_target: placeholders
             // (resolved later by the indexer post-processing pass).
-            let to_id = local_fn_ids
-                .get(&callee)
-                .cloned()
-                .unwrap_or_else(|| {
-                    if let Some(ref q) = qualifier {
-                        format!("call_target:{q}::{callee}")
-                    } else {
-                        format!("call_target:{callee}")
-                    }
-                });
+            let to_id = local_fn_ids.get(&callee).cloned().unwrap_or_else(|| {
+                if let Some(ref q) = qualifier {
+                    format!("call_target:{q}::{callee}")
+                } else {
+                    format!("call_target:{callee}")
+                }
+            });
             let mut props = HashMap::new();
             props.insert("callee_name".into(), callee.clone());
             props.insert("line_number".into(), line.to_string());
+            let is_method_call = call_node.kind() == "field_identifier"
+                || call_node
+                    .parent()
+                    .is_some_and(|p| p.kind() == "field_expression");
             if let Some(q) = qualifier {
                 props.insert("callee_qualifier".into(), q);
-                props.insert("callee_kind".into(), "qualified".into());
+                if is_method_call {
+                    props.insert("callee_kind".into(), "method".into());
+                } else {
+                    props.insert("callee_kind".into(), "qualified".into());
+                }
+            } else if is_method_call {
+                props.insert("callee_kind".into(), "method".into());
             } else {
                 props.insert("callee_kind".into(), "free".into());
             }
@@ -1139,5 +1143,4 @@ mod tests {
             .expect("method identifier");
         assert!(is_call_expression_callee(field_node));
     }
-
 }
