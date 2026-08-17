@@ -95,11 +95,12 @@ use cortex_analyzer::{
     compare_architecture_drift, crates_from_changed_paths, layer_constraint_query,
     layer_hits_from_rows, snapshots_from_modules,
 };
-use cortex_core::{CortexConfig, FileChangeType, FileDiff, GitOperations, SearchKind};
+use cortex_core::{CortexConfig, FileChangeType, FileDiff, GitOperations, ParseCompleteness, SearchKind};
 use cortex_graph::{
     BundleStore, CrossProjectQueryBuilder, GraphClient, get_branch_indexes, is_branch_index_current,
 };
 use cortex_indexer::{IndexChangePlan, Indexer};
+use cortex_mcp::intelligence::load_scoped_parse_completeness;
 use cortex_mcp::{
     AgentPackInstallOptions, EditorConfigureMode, EditorConfigureOptions, configure_editors,
     classify_pack_source, embedded_pack_status, extract_pack_force, install_agent_pack,
@@ -3374,6 +3375,7 @@ async fn run_analyze_architecture(
         .map_err(|e| anyhow::anyhow!(e))?;
         let snapshots = snapshots_from_modules(&report.modules);
         let freshness = architecture_freshness(config, scope).await;
+        let completeness = architecture_parse_completeness(config, scope, &include_paths).await;
         let mut layer_hits = Vec::new();
         if freshness == "fresh" {
             if let Ok(graph) = GraphClient::connect(config).await {
@@ -3400,6 +3402,7 @@ async fn run_analyze_architecture(
             &layer_hits,
             &freshness,
             changed.as_deref(),
+            &completeness,
         );
         output
             .as_object_mut()
@@ -3417,6 +3420,20 @@ async fn run_analyze_architecture(
     }
     print_formatted(format, &output)?;
     Ok(())
+}
+
+async fn architecture_parse_completeness(
+    config: &CortexConfig,
+    scope: &ProjectScope,
+    include_paths: &[String],
+) -> ParseCompleteness {
+    let Ok((repo, _)) = crate::scope::navigation_scope(scope) else {
+        return ParseCompleteness::Unknown;
+    };
+    let Ok(graph) = GraphClient::connect(config).await else {
+        return ParseCompleteness::Unknown;
+    };
+    load_scoped_parse_completeness(&graph, &repo, include_paths).await
 }
 
 async fn architecture_freshness(config: &CortexConfig, scope: &ProjectScope) -> String {

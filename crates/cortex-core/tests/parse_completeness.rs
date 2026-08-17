@@ -2,9 +2,11 @@
 //! Unknown is an explicit state, never 1.0, when the denominator is empty.
 
 use cortex_core::{
-    apply_parse_update, compute_parse_completeness, include_paths_are_repository_scope,
-    outcome_for_file_language, FileParseRecord, ParseCompleteness, ParseFileOutcome,
-    UNKNOWN_PARSE_LANGUAGE,
+    FileParseRecord, PARSE_COMPLETENESS_HARD_THRESHOLD, PARSE_COMPLETENESS_SOFT_THRESHOLD,
+    ParseCompleteness, ParseCompletenessTrust, ParseFileOutcome, REASON_PARSE_COMPLETENESS,
+    REASON_PARSE_COMPLETENESS_UNKNOWN, UNKNOWN_PARSE_LANGUAGE, apply_parse_update,
+    classify_parse_completeness, compute_parse_completeness, include_paths_are_repository_scope,
+    outcome_for_file_language, parse_completeness_reason,
 };
 use std::collections::BTreeMap;
 
@@ -206,9 +208,11 @@ fn incremental_update_keeps_completeness_over_the_whole_index() {
             ..
         } => {
             assert_eq!(files_in_scope, 4);
-            assert!(by_language
-                .iter()
-                .any(|row| row.language == "python" && row.files_with_error == 1));
+            assert!(
+                by_language
+                    .iter()
+                    .any(|row| row.language == "python" && row.files_with_error == 1)
+            );
         }
         ParseCompleteness::Unknown => panic!("whole-index completeness must stay known"),
     }
@@ -263,4 +267,73 @@ fn empty_or_repo_root_include_paths_are_repository_scope() {
         "/repo",
         &["crates/wmg-cp".to_string()]
     ));
+}
+
+fn known_parse(
+    files_ok: usize,
+    files_in_scope: usize,
+    files_with_error: usize,
+) -> ParseCompleteness {
+    ParseCompleteness::Known {
+        ratio: files_ok as f64 / files_in_scope as f64,
+        files_ok,
+        files_in_scope,
+        files_with_error,
+        files_unreached: 0,
+        by_language: Vec::new(),
+    }
+}
+
+#[test]
+fn twag_concept_scope_is_limited_not_allowed() {
+    // Live TWAG File rows under concept/: 613/812 ≈ 0.7549, between 0.70 and 0.85.
+    let ratio = 613.0 / 812.0;
+    assert!(ratio < PARSE_COMPLETENESS_SOFT_THRESHOLD);
+    assert!(ratio >= PARSE_COMPLETENESS_HARD_THRESHOLD);
+    let completeness = known_parse(613, 812, 199);
+    assert_eq!(
+        classify_parse_completeness(&completeness),
+        ParseCompletenessTrust::Limited
+    );
+    assert_eq!(
+        parse_completeness_reason(&completeness),
+        Some(REASON_PARSE_COMPLETENESS)
+    );
+}
+
+#[test]
+fn twag_crates_scope_stays_allowed() {
+    let completeness = known_parse(1, 1, 0);
+    assert_eq!(
+        classify_parse_completeness(&completeness),
+        ParseCompletenessTrust::Allowed
+    );
+    assert_eq!(parse_completeness_reason(&completeness), None);
+}
+
+#[test]
+fn unknown_parse_completeness_is_limited_not_allowed() {
+    assert_eq!(
+        classify_parse_completeness(&ParseCompleteness::Unknown),
+        ParseCompletenessTrust::Limited
+    );
+    assert_eq!(
+        parse_completeness_reason(&ParseCompleteness::Unknown),
+        Some(REASON_PARSE_COMPLETENESS_UNKNOWN)
+    );
+}
+
+#[test]
+fn ratio_below_hard_threshold_is_refused() {
+    // Live TWAG C++ catalog 23/37 ≈ 0.6216.
+    assert!(23.0 / 37.0 < PARSE_COMPLETENESS_HARD_THRESHOLD);
+    let completeness = known_parse(23, 37, 14);
+    assert_eq!(
+        classify_parse_completeness(&completeness),
+        ParseCompletenessTrust::Refused
+    );
+    assert_eq!(
+        parse_completeness_reason(&completeness),
+        Some(REASON_PARSE_COMPLETENESS)
+    );
 }

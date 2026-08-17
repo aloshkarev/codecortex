@@ -9,6 +9,67 @@ use std::collections::BTreeMap;
 /// Language bucket for files whose language could not be determined.
 pub const UNKNOWN_PARSE_LANGUAGE: &str = "unknown";
 
+/// Soft threshold: below this, scoped parse completeness limits high-confidence claims.
+///
+/// Calibrated on TWAG `tt-trust-campaign` (T20). 0.85 keeps whole-TWAG and fully
+/// parsed Rust crates Allowed; C and `concept/` become Limited.
+pub const PARSE_COMPLETENESS_SOFT_THRESHOLD: f64 = 0.85;
+
+/// Hard threshold: below this, scoped parse completeness refuses high-confidence claims.
+pub const PARSE_COMPLETENESS_HARD_THRESHOLD: f64 = 0.70;
+
+/// Machine-readable reason: scoped parse completeness is below a threshold.
+pub const REASON_PARSE_COMPLETENESS: &str = "parse_completeness";
+/// Machine-readable reason: scoped parse completeness could not be computed.
+pub const REASON_PARSE_COMPLETENESS_UNKNOWN: &str = "parse_completeness_unknown";
+
+/// Trust classification of parse completeness. Completeness never raises trust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseCompletenessTrust {
+    Allowed,
+    Limited,
+    Refused,
+}
+
+impl ParseCompletenessTrust {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Limited => "limited",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+/// Classify completeness for high-confidence gates. Unknown is Limited, never Allowed.
+pub fn classify_parse_completeness(completeness: &ParseCompleteness) -> ParseCompletenessTrust {
+    match completeness {
+        ParseCompleteness::Unknown => ParseCompletenessTrust::Limited,
+        ParseCompleteness::Known { ratio, .. } => {
+            if *ratio < PARSE_COMPLETENESS_HARD_THRESHOLD {
+                ParseCompletenessTrust::Refused
+            } else if *ratio < PARSE_COMPLETENESS_SOFT_THRESHOLD {
+                ParseCompletenessTrust::Limited
+            } else {
+                ParseCompletenessTrust::Allowed
+            }
+        }
+    }
+}
+
+/// Distinguishable reason token, or `None` when completeness does not limit claims.
+pub fn parse_completeness_reason(completeness: &ParseCompleteness) -> Option<&'static str> {
+    match completeness {
+        ParseCompleteness::Unknown => Some(REASON_PARSE_COMPLETENESS_UNKNOWN),
+        ParseCompleteness::Known { .. } => match classify_parse_completeness(completeness) {
+            ParseCompletenessTrust::Allowed => None,
+            ParseCompletenessTrust::Limited | ParseCompletenessTrust::Refused => {
+                Some(REASON_PARSE_COMPLETENESS)
+            }
+        },
+    }
+}
+
 /// Outcome of one in-scope file for completeness accounting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

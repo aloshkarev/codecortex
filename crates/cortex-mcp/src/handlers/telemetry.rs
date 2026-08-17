@@ -244,7 +244,8 @@ pub(crate) async fn check_architecture_drift(
             &[],
             &[],
             &freshness_label,
-            None
+            None,
+            &completeness,
         ));
         let guard = apply_telemetry_freshness(
             "check_architecture_drift",
@@ -309,6 +310,7 @@ pub(crate) async fn check_architecture_drift(
         &layer_hits,
         "fresh",
         changed.as_deref(),
+        &completeness,
     );
     let mut payload = json!(drift);
     let guard = apply_telemetry_freshness(

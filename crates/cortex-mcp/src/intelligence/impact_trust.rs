@@ -1,26 +1,15 @@
 //! Uniform refuse/warn policy for high-confidence impact tools when index freshness degrades.
 
 use cortex_core::{
-    FileParseRecord, ParseCompleteness, compute_parse_completeness,
-    include_paths_are_repository_scope,
+    FileParseRecord, ParseCompleteness, ParseCompletenessTrust, classify_parse_completeness,
+    compute_parse_completeness, include_paths_are_repository_scope, parse_completeness_reason,
 };
 use serde_json::{Value, json};
 
-/// Soft threshold: below this, scoped parse completeness limits high-confidence claims.
-///
-/// Calibrated on TWAG `tt-trust-campaign` (1800/2005 ≈ 0.8978 whole index, C 537/724 ≈ 0.7417,
-/// C++ 23/37 ≈ 0.6216, Rust 694/694). 0.85 keeps whole-TWAG and fully parsed Rust crates
-/// Allowed; C and `concept/` become Limited.
-///
-/// Live File-row read: 199 of 205 parse errors are under `concept/`; outside it, 3 C and
-/// 3 shell. Product `crates/` is fully parsed. Whole-repo `1799/2004 ≈ 0.8977` vs 0.85
-/// leaves a margin of 0.048.
-pub const PARSE_COMPLETENESS_SOFT_THRESHOLD: f64 = 0.85;
-
-/// Hard threshold: below this, scoped parse completeness refuses high-confidence claims.
-///
-/// 0.70 refuses C++ (≈ 0.62) and does not refuse C (≈ 0.74). Hard ≥ 0.75 would refuse all C.
-pub const PARSE_COMPLETENESS_HARD_THRESHOLD: f64 = 0.70;
+pub use cortex_core::{
+    PARSE_COMPLETENESS_HARD_THRESHOLD, PARSE_COMPLETENESS_SOFT_THRESHOLD,
+    REASON_PARSE_COMPLETENESS, REASON_PARSE_COMPLETENESS_UNKNOWN,
+};
 
 /// Snapshot these numbers were read from. Revisit if the indexed language mix changes.
 pub const PARSE_COMPLETENESS_CALIBRATION_NOTE: &str = "T20 thresholds calibrated on TWAG tt-trust-campaign snapshot 1800/2005 (File-row 1799/2004 ≈ 0.8977, margin 0.048 to soft 0.85; 199/205 parse errors in concept/); revisit if the language mix changes";
@@ -33,11 +22,6 @@ pub const REASON_FRESHNESS_PARTIAL: &str = "freshness_partial";
 pub const REASON_FRESHNESS_UNKNOWN: &str = "freshness_unknown";
 /// Machine-readable reason: freshness is warming.
 pub const REASON_FRESHNESS_WARMING: &str = "freshness_warming";
-/// Machine-readable reason: scoped parse completeness is below a threshold.
-pub const REASON_PARSE_COMPLETENESS: &str = "parse_completeness";
-/// Machine-readable reason: scoped parse completeness could not be computed.
-pub const REASON_PARSE_COMPLETENESS_UNKNOWN: &str = "parse_completeness_unknown";
-
 /// Whether the response may carry authoritative blast-radius / completeness claims.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HighConfidenceClaims {
@@ -169,63 +153,33 @@ fn freshness_side(freshness_label: &str, tool_name: &str) -> GuardSide {
 }
 
 fn completeness_side(completeness: &ParseCompleteness, tool_name: &str) -> GuardSide {
-    match completeness {
-        ParseCompleteness::Unknown => GuardSide {
-            claims: HighConfidenceClaims::Limited,
-            partial: true,
-            warning: Some(format!(
-                "parse completeness is unknown — high-confidence impact claims limited for {tool_name}; empty scope or failed file-row load is not completeness 1.0"
-            )),
-            reason: Some(REASON_PARSE_COMPLETENESS_UNKNOWN),
-        },
+    let trust = classify_parse_completeness(completeness);
+    let claims = match trust {
+        ParseCompletenessTrust::Allowed => HighConfidenceClaims::Allowed,
+        ParseCompletenessTrust::Limited => HighConfidenceClaims::Limited,
+        ParseCompletenessTrust::Refused => HighConfidenceClaims::Refused,
+    };
+    let warning = match completeness {
+        ParseCompleteness::Unknown => Some(format!(
+            "parse completeness is unknown — high-confidence impact claims limited for {tool_name}; empty scope or failed file-row load is not completeness 1.0"
+        )),
         ParseCompleteness::Known {
             ratio,
             files_ok,
             files_in_scope,
             files_with_error,
             ..
-        } => completeness_from_ratio(
-            *ratio,
-            *files_ok,
-            *files_in_scope,
-            *files_with_error,
-            tool_name,
-        ),
-    }
-}
-
-fn completeness_from_ratio(
-    ratio: f64,
-    files_ok: usize,
-    files_in_scope: usize,
-    files_with_error: usize,
-    tool_name: &str,
-) -> GuardSide {
-    let (claims, reason) = if ratio < PARSE_COMPLETENESS_HARD_THRESHOLD {
-        (
-            HighConfidenceClaims::Refused,
-            Some(REASON_PARSE_COMPLETENESS),
-        )
-    } else if ratio < PARSE_COMPLETENESS_SOFT_THRESHOLD {
-        (
-            HighConfidenceClaims::Limited,
-            Some(REASON_PARSE_COMPLETENESS),
-        )
-    } else {
-        (HighConfidenceClaims::Allowed, None)
-    };
-    let warning = match claims {
-        HighConfidenceClaims::Allowed => None,
-        HighConfidenceClaims::Limited | HighConfidenceClaims::Refused => Some(format!(
+        } if claims != HighConfidenceClaims::Allowed => Some(format!(
             "parse completeness {ratio:.4} ({files_ok}/{files_in_scope} files ok, {files_with_error} with errors) — high-confidence impact claims {} for {tool_name}; unparsed files hide edges",
             claims.label()
         )),
+        ParseCompleteness::Known { .. } => None,
     };
     GuardSide {
         claims,
         partial: claims != HighConfidenceClaims::Allowed,
         warning,
-        reason,
+        reason: parse_completeness_reason(completeness),
     }
 }
 
