@@ -88,3 +88,20 @@ pub fn merge_index_parse_completeness(
     apply_parse_update(&mut snapshot, unreached, std::iter::empty::<&str>());
     compute_parse_completeness(snapshot.into_values())
 }
+
+/// Whole-index completeness after loading existing File rows.
+///
+/// A failed load is [`ParseCompleteness::Unknown`]: this run must not stand in
+/// for the rest of the index. An empty `Ok` snapshot is a first index, not a
+/// load failure, and still overlays `this_run`.
+pub fn merge_index_parse_completeness_from_graph_load<E>(
+    graph_load: Result<Vec<FileParseRecord>, E>,
+    this_run: impl IntoIterator<Item = FileParseRecord>,
+    unreached: impl IntoIterator<Item = FileParseRecord>,
+    deleted: impl IntoIterator<Item = impl AsRef<str>>,
+) -> ParseCompleteness {
+    match graph_load {
+        Ok(records) => merge_index_parse_completeness(records, this_run, unreached, deleted),
+        Err(_) => ParseCompleteness::Unknown,
+    }
+}

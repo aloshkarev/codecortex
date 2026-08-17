@@ -5,7 +5,7 @@ use cortex_core::{
 };
 use cortex_indexer::{
     cache_hit_parse_record, file_parse_record, merge_index_parse_completeness,
-    unreached_parse_record,
+    merge_index_parse_completeness_from_graph_load, unreached_parse_record,
 };
 use cortex_parser::ParserRegistry;
 use std::fs;
@@ -179,6 +179,57 @@ fn cache_hit_missing_from_graph_stays_in_the_denominator() {
             panic!("cache hit with empty graph must not silently leave the denominator")
         }
     }
+}
+
+#[test]
+fn graph_row_load_error_is_unknown_not_this_run_ratio() {
+    let this_run = vec![
+        rec("a.rs", "rust", ParseFileOutcome::Ok),
+        rec("b.rs", "rust", ParseFileOutcome::Ok),
+        rec("c.rs", "rust", ParseFileOutcome::Ok),
+        rec("d.rs", "rust", ParseFileOutcome::Ok),
+        rec("e.rs", "rust", ParseFileOutcome::Ok),
+    ];
+    let completeness = merge_index_parse_completeness_from_graph_load(
+        Err("failed to load file parse records"),
+        this_run,
+        Vec::new(),
+        Vec::<String>::new(),
+    );
+    assert!(
+        completeness.is_unknown(),
+        "load failure must not publish this-run 5/5 as whole-index completeness, got {completeness:?}"
+    );
+}
+
+#[test]
+fn graph_row_load_ok_empty_still_overlays_this_run() {
+    let this_run = vec![rec("a.rs", "rust", ParseFileOutcome::Ok)];
+    let completeness = merge_index_parse_completeness_from_graph_load(
+        Ok::<Vec<FileParseRecord>, &str>(Vec::new()),
+        this_run,
+        Vec::new(),
+        Vec::<String>::new(),
+    );
+    assert_eq!(completeness.ratio(), Some(1.0));
+}
+
+#[test]
+fn indexer_load_failure_does_not_feed_empty_graph_into_merge() {
+    let src = include_str!("../src/indexer.rs");
+    assert!(
+        src.contains("merge_index_parse_completeness_from_graph_load"),
+        "indexer must use merge_index_parse_completeness_from_graph_load so a load error cannot become Vec::new() + this-run 1.0"
+    );
+    let after = src
+        .split("failed to load file parse records for completeness")
+        .nth(1)
+        .expect("indexer must log load failure for completeness");
+    let window: String = after.chars().take(500).collect();
+    assert!(
+        !window.contains("Vec::new()"),
+        "load-error arm must not substitute an empty graph snapshot: {window}"
+    );
 }
 
 #[test]

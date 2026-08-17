@@ -342,6 +342,7 @@ fn resolve_baseline_path(repo: &str, baseline: &str) -> PathBuf {
 mod tests {
     use super::*;
     use crate::intelligence::HighConfidenceClaims;
+    use cortex_analyzer::{CrateSnapshot, DriftRules};
     use cortex_core::ParseCompleteness;
 
     fn fully_parsed() -> ParseCompleteness {
@@ -400,6 +401,63 @@ mod tests {
         assert_eq!(guard.claims, HighConfidenceClaims::Limited);
         assert_eq!(payload["high_confidence_claims"], "limited");
         assert!(guard.warnings.iter().any(|w| w.contains("unknown")));
+    }
+
+    #[test]
+    fn mcp_stamp_does_not_raise_no_crates_scored_refused() {
+        let baseline = ArchitectureBaseline {
+            rules: DriftRules::default(),
+            crates: Vec::new(),
+            layer_constraints: Vec::new(),
+        };
+        let current = CrateSnapshot {
+            crate_name: "wmg-cp".into(),
+            ca: 12,
+            ce: 8,
+            instability: 0.40,
+            abstractness: 0.18,
+            distance: 0.38,
+            mi: Some(73.0),
+            cc_max: Some(13),
+            cog_max: Some(20),
+        };
+        let drift = compare_architecture_drift(
+            &baseline,
+            &[current],
+            &[],
+            "fresh",
+            None,
+            &ParseCompleteness::Unknown,
+        );
+        assert_eq!(drift.high_confidence_claims, "refused");
+        assert!(
+            drift
+                .high_confidence_reason
+                .iter()
+                .any(|r| r == "no_crates_scored"),
+            "{:?}",
+            drift.high_confidence_reason
+        );
+
+        let mut payload = json!(drift);
+        apply_telemetry_freshness(
+            "check_architecture_drift",
+            "fresh",
+            &mut payload,
+            &ParseCompleteness::Unknown,
+        );
+        assert_eq!(
+            payload["high_confidence_claims"], "refused",
+            "MCP stamp must not raise refused to limited; payload={payload}"
+        );
+        let reasons = payload["high_confidence_reason"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            reasons.iter().any(|r| r == "no_crates_scored"),
+            "no_crates_scored must survive the MCP stamp; reasons={reasons:?}"
+        );
     }
 
     #[test]

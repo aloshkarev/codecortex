@@ -9,8 +9,8 @@ use crate::GraphClient;
 use chrono::{DateTime, Utc};
 use cortex_core::Result;
 use cortex_core::{
-    AnalyzePathFilters, FileParseRecord, IndexFreshness, ParseCompleteness,
-    include_paths_are_repository_scope, outcome_for_file_language,
+    AnalyzePathFilters, FileParseRecord, IndexFreshness, ParseCompleteness, ParseFileOutcome,
+    include_paths_are_repository_scope,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -541,23 +541,67 @@ fn completeness_field(row: &serde_json::Value) -> ParseCompleteness {
     }
 }
 
-fn parse_error_flag(value: Option<&serde_json::Value>) -> bool {
+/// Parse the stored `parse_has_error` flag.
+///
+/// `None` means the property is absent, null, or unparseable — not a successful
+/// parse. Explicit `false` is success; explicit `true` is an error.
+fn parse_error_flag(value: Option<&serde_json::Value>) -> Option<bool> {
     match value {
-        Some(v) if v.is_boolean() => v.as_bool().unwrap_or(false),
-        Some(v) if v.is_string() => matches!(
-            v.as_str(),
-            Some("true") | Some("1") | Some("True") | Some("TRUE")
-        ),
-        Some(v) if v.is_number() => v.as_i64().is_some_and(|n| n != 0),
-        _ => false,
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) if v.is_boolean() => v.as_bool(),
+        Some(v) if v.is_string() => match v.as_str() {
+            Some("true") | Some("1") | Some("True") | Some("TRUE") => Some(true),
+            Some("false") | Some("0") | Some("False") | Some("FALSE") => Some(false),
+            Some(s) if s.trim().is_empty() => None,
+            _ => None,
+        },
+        Some(v) if v.is_number() => Some(v.as_i64().is_some_and(|n| n != 0)),
+        _ => None,
     }
+}
+
+fn outcome_from_file_row(lang: &str, parse_has_error: Option<bool>) -> ParseFileOutcome {
+    if lang.trim().is_empty() {
+        return ParseFileOutcome::Error;
+    }
+    match parse_has_error {
+        Some(true) => ParseFileOutcome::Error,
+        Some(false) => ParseFileOutcome::Ok,
+        None => ParseFileOutcome::Unreached,
+    }
+}
+
+/// Map one File-row JSON object onto a completeness record.
+///
+/// Missing `path` is skipped. Missing or null `parse_has_error` is not `Ok`.
+fn file_parse_record_from_row(row: &serde_json::Value) -> Option<FileParseRecord> {
+    let path = row
+        .get("path")
+        .or_else(|| row.get("n.path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if path.is_empty() {
+        return None;
+    }
+    let lang = row
+        .get("lang")
+        .or_else(|| row.get("n.lang"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let has_error = parse_error_flag(
+        row.get("parse_has_error")
+            .or_else(|| row.get("n.parse_has_error")),
+    );
+    let outcome = outcome_from_file_row(lang, has_error);
+    Some(FileParseRecord::new(path, lang, outcome))
 }
 
 /// File-node parse outcomes for whole-index completeness.
 ///
 /// A `File` node is a parse target. Empty `lang` uses
-/// [`outcome_for_file_language`]: `Error` in the `unknown` bucket, never omitted.
-/// Missing `parse_has_error` is not an error when a language is known.
+/// [`outcome_from_file_row`]: `Error` in the `unknown` bucket, never omitted.
+/// Missing or null `parse_has_error` is [`ParseFileOutcome::Unreached`], never `Ok`.
 pub async fn load_file_parse_records(
     client: &GraphClient,
     repository_path: &str,
@@ -576,26 +620,9 @@ pub async fn load_file_parse_records(
     let rows = client.query_with_params(cypher, params).await?;
     let mut records = Vec::with_capacity(rows.len());
     for row in rows {
-        let path = row
-            .get("path")
-            .or_else(|| row.get("n.path"))
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        if path.is_empty() {
-            continue;
+        if let Some(record) = file_parse_record_from_row(&row) {
+            records.push(record);
         }
-        let lang = row
-            .get("lang")
-            .or_else(|| row.get("n.lang"))
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        let has_error = parse_error_flag(
-            row.get("parse_has_error")
-                .or_else(|| row.get("n.parse_has_error")),
-        );
-        let outcome = outcome_for_file_language(lang, has_error);
-        records.push(FileParseRecord::new(path, lang, outcome));
     }
     Ok(records)
 }
@@ -876,6 +903,10 @@ pub async fn mark_branch_vector_fresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cortex_core::{
+        ParseCompletenessTrust, ParseFileOutcome, classify_parse_completeness,
+        compute_parse_completeness, outcome_for_file_language,
+    };
 
     #[test]
     fn schema_statements_not_empty() {
@@ -1217,6 +1248,53 @@ mod tests {
 
     fn rec(path: &str, lang: &str, err: bool) -> FileParseRecord {
         FileParseRecord::new(path, lang, outcome_for_file_language(lang, err))
+    }
+
+    #[test]
+    fn missing_parse_has_error_is_not_successful_parse() {
+        let row = serde_json::json!({
+            "path": "crates/wmg-cp/src/lib.rs",
+            "lang": "rust",
+        });
+        let record = file_parse_record_from_row(&row).expect("path is present");
+        assert_ne!(
+            record.outcome,
+            ParseFileOutcome::Ok,
+            "absent parse_has_error must not count as a successful parse: {record:?}"
+        );
+        let completeness = compute_parse_completeness(vec![record]);
+        assert_ne!(
+            completeness.ratio(),
+            Some(1.0),
+            "a File row without parse_has_error must not publish completeness 1.0: {completeness:?}"
+        );
+        assert_ne!(
+            classify_parse_completeness(&completeness),
+            ParseCompletenessTrust::Allowed,
+            "missing parse_has_error must not yield Allowed: {completeness:?}"
+        );
+    }
+
+    #[test]
+    fn explicit_false_parse_has_error_is_ok_when_language_is_known() {
+        let row = serde_json::json!({
+            "path": "crates/wmg-cp/src/lib.rs",
+            "lang": "rust",
+            "parse_has_error": false,
+        });
+        let record = file_parse_record_from_row(&row).expect("path is present");
+        assert_eq!(record.outcome, ParseFileOutcome::Ok);
+    }
+
+    #[test]
+    fn null_parse_has_error_is_not_successful_parse() {
+        let row = serde_json::json!({
+            "path": "old.rs",
+            "lang": "rust",
+            "parse_has_error": null,
+        });
+        let record = file_parse_record_from_row(&row).expect("path is present");
+        assert_ne!(record.outcome, ParseFileOutcome::Ok);
     }
 
     #[test]

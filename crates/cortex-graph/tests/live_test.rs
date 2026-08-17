@@ -20,8 +20,6 @@ use cortex_indexer::Indexer;
 use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 
-mod live_wipe_guard;
-
 /// Must be `1` before `fresh_client()` may run `MATCH (n) DETACH DELETE n`.
 const LIVE_WIPE_GRAPH_ENV: &str = "CORTEX_LIVE_WIPE_GRAPH";
 
@@ -559,22 +557,4 @@ async fn live_raw_query_returns_json_objects() {
         assert!(node.is_object(), "expected JSON object, got: {node}");
         assert!(node.get("name").is_some(), "Function node must have 'name'");
     }
-}
-
-/// Contract: wiping tests must not pretend to be safe, and must be gated.
-/// Does not connect to FalkorDB. Parsing lives in `live_wipe_guard` so this
-/// file's own literals cannot satisfy the assertions.
-#[test]
-fn wiping_live_tests_are_gated_and_do_not_claim_to_be_safe() {
-    let src = include_str!("live_test.rs");
-    let unguarded = live_wipe_guard::tests_calling_fresh_client_without_ignore(src);
-    assert!(
-        unguarded.is_empty(),
-        "every test that calls fresh_client() must have #[ignore] on that test, missing: {unguarded:?}"
-    );
-    let old_safety_claim = ["without polluting", "production data"].join(" ");
-    assert!(
-        !src.contains(&old_safety_claim),
-        "header must not claim wipe tests are harmless on a shared instance"
-    );
 }

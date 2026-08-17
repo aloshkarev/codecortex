@@ -27,8 +27,8 @@ use tracing::{Level, debug, info, instrument, span, warn};
 
 use crate::edge_spill::{DeferredIndexedSpill, EdgeSpill};
 use crate::parse_completeness::{
-    cache_hit_parse_record, error_parse_record, file_parse_record, merge_index_parse_completeness,
-    unreached_parse_record,
+    cache_hit_parse_record, error_parse_record, file_parse_record,
+    merge_index_parse_completeness_from_graph_load, unreached_parse_record,
 };
 
 /// Process-global sled hash-cache handles keyed by canonical path.
@@ -1052,18 +1052,12 @@ impl Indexer {
             let sg = Instant::now();
             if is_branch_index_current(&self.client, &repository_path, br, ch).await? {
                 phase_skip_guard_secs = sg.elapsed().as_secs_f64();
-                let parse_completeness =
-                    load_file_parse_records(&self.client, &repository_path, Some(br))
-                        .await
-                        .map(|records| {
-                            merge_index_parse_completeness(
-                                records,
-                                Vec::new(),
-                                Vec::new(),
-                                Vec::<String>::new(),
-                            )
-                        })
-                        .unwrap_or(ParseCompleteness::Unknown);
+                let parse_completeness = merge_index_parse_completeness_from_graph_load(
+                    load_file_parse_records(&self.client, &repository_path, Some(br)).await,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::<String>::new(),
+                );
                 return Ok(IndexReport {
                     scanned_files: 0,
                     indexed_files: 0,
@@ -2108,21 +2102,13 @@ impl Indexer {
             .iter()
             .map(|path| path.display().to_string())
             .collect();
-        let graph_records = match load_file_parse_records(
-            &self.client,
-            &repository_path,
-            branch.as_deref(),
-        )
-        .await
-        {
-            Ok(records) => records,
-            Err(e) => {
-                warn!(error = %e, "failed to load file parse records for completeness");
-                Vec::new()
-            }
-        };
-        let parse_completeness = merge_index_parse_completeness(
-            graph_records,
+        let graph_load =
+            load_file_parse_records(&self.client, &repository_path, branch.as_deref()).await;
+        if let Err(e) = &graph_load {
+            warn!(error = %e, "failed to load file parse records for completeness");
+        }
+        let parse_completeness = merge_index_parse_completeness_from_graph_load(
+            graph_load,
             run_parse_records,
             leftover_unreached,
             deleted_paths,

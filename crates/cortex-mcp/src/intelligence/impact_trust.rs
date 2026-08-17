@@ -231,6 +231,45 @@ pub fn apply_high_confidence_freshness_guard(
     }
 }
 
+fn claims_from_label(label: &str) -> Option<HighConfidenceClaims> {
+    match label {
+        "refused" => Some(HighConfidenceClaims::Refused),
+        "limited" => Some(HighConfidenceClaims::Limited),
+        "allowed" => Some(HighConfidenceClaims::Allowed),
+        _ => None,
+    }
+}
+
+fn existing_claims(obj: &serde_json::Map<String, Value>) -> HighConfidenceClaims {
+    obj.get("high_confidence_claims")
+        .and_then(Value::as_str)
+        .and_then(claims_from_label)
+        .unwrap_or(HighConfidenceClaims::Allowed)
+}
+
+fn existing_reasons(obj: &serde_json::Map<String, Value>) -> Vec<String> {
+    match obj.get("high_confidence_reason") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn merge_reason_lists(existing: Vec<String>, incoming: &[String]) -> Vec<String> {
+    let mut reasons = existing;
+    for reason in incoming {
+        if !reasons.iter().any(|r| r == reason) {
+            reasons.push(reason.clone());
+        }
+    }
+    reasons
+}
+
+/// Stamp can only lower an existing claim. Worse of payload vs guard wins;
+/// already-named reasons are kept.
 fn stamp_trust_fields(obj: &mut serde_json::Map<String, Value>, guard: &HighConfidenceImpactGuard) {
     obj.insert(
         "parse_completeness".to_string(),
@@ -240,14 +279,13 @@ fn stamp_trust_fields(obj: &mut serde_json::Map<String, Value>, guard: &HighConf
         "parse_completeness_scope".to_string(),
         json!(guard.parse_completeness_scope.as_str()),
     );
-    if guard.claims == HighConfidenceClaims::Allowed {
+    let claims = worse_claims(existing_claims(obj), guard.claims);
+    let reasons = merge_reason_lists(existing_reasons(obj), &guard.reasons);
+    if claims == HighConfidenceClaims::Allowed {
         return;
     }
-    obj.insert(
-        "high_confidence_claims".to_string(),
-        json!(guard.claims.label()),
-    );
-    obj.insert("high_confidence_reason".to_string(), json!(guard.reasons));
+    obj.insert("high_confidence_claims".to_string(), json!(claims.label()));
+    obj.insert("high_confidence_reason".to_string(), json!(reasons));
 }
 
 /// Withhold blast-radius narrative when claims are refused; always stamp disclosure field.
@@ -493,5 +531,26 @@ mod tests {
         assert!(parse_completeness_from_load(None).is_unknown());
         let empty = parse_completeness_from_load(Some(Vec::new()));
         assert!(empty.is_unknown());
+    }
+
+    #[test]
+    fn stamp_cannot_raise_existing_refused_or_drop_reasons() {
+        let guard = guard("fresh", &ParseCompleteness::Unknown);
+        assert_eq!(guard.claims, HighConfidenceClaims::Limited);
+        let mut payload = json!({
+            "high_confidence_claims": "refused",
+            "high_confidence_reason": ["no_crates_scored"],
+            "verdict": "warn",
+        });
+        annotate_relationship_payload(&mut payload, &guard);
+        assert_eq!(payload["high_confidence_claims"], "refused");
+        let reasons = payload["high_confidence_reason"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            reasons.iter().any(|r| r == "no_crates_scored"),
+            "{reasons:?}"
+        );
     }
 }

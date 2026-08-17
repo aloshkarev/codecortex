@@ -145,7 +145,7 @@ pub use indexer::{
 pub use parallel::{AdaptiveBatcher, ParallelConfig, ParallelStats};
 pub use parse_completeness::{
     cache_hit_parse_record, error_parse_record, file_parse_record, merge_index_parse_completeness,
-    unreached_parse_record,
+    merge_index_parse_completeness_from_graph_load, unreached_parse_record,
 };
 pub use reach::{
     REACH_D1_COUNT, REACH_D3_IDS, REACH_TRUNCATED, ReachAccumulator, ReachEntry, ReachIndex,

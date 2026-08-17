@@ -2,8 +2,9 @@
 //! `include_str!("live_test.rs")` cannot satisfy the watchdog with its own
 //! needle literals.
 
-/// Names of `#[tokio::test]` functions that call `fresh_client()` but have no
-/// `#[ignore]` in the attributes immediately above the function.
+/// Names of `#[tokio::test]` functions that wipe the graph (`fresh_client()` or
+/// `live_session(true)`) but have no `#[ignore]` in the attributes immediately
+/// above the function.
 pub fn tests_calling_fresh_client_without_ignore(src: &str) -> Vec<String> {
     let lines: Vec<&str> = src.lines().collect();
     let mut missing = Vec::new();
@@ -19,11 +20,11 @@ pub fn tests_calling_fresh_client_without_ignore(src: &str) -> Vec<String> {
             continue;
         }
         let body = function_body_until_next_test(&lines, i);
-        let calls_fresh_client = body
-            .iter()
-            .any(|body_line| body_line.contains("fresh_client()"));
+        let calls_wipe = body.iter().any(|body_line| {
+            body_line.contains("fresh_client()") || body_line.contains("live_session(true)")
+        });
         let ignored = attrs.iter().any(|attr| is_ignore_attr(attr));
-        if calls_fresh_client && !ignored {
+        if calls_wipe && !ignored {
             missing.push(name);
         }
     }
@@ -111,4 +112,42 @@ async fn ping() {\n\
     let session = connect().await;\n\
 }\n";
     assert!(tests_calling_fresh_client_without_ignore(src).is_empty());
+}
+
+#[test]
+fn wiping_live_tests_guard_detects_live_session_true() {
+    let src = "\
+#[tokio::test]\n\
+async fn wiped() {\n\
+    let session = live_session(true).await;\n\
+}\n";
+    assert_eq!(
+        tests_calling_fresh_client_without_ignore(src),
+        vec!["wiped".to_string()]
+    );
+}
+
+#[test]
+fn wiping_live_tests_guard_ignores_live_session_false() {
+    let src = "\
+#[tokio::test]\n\
+async fn ping() {\n\
+    let session = live_session(false).await;\n\
+}\n";
+    assert!(tests_calling_fresh_client_without_ignore(src).is_empty());
+}
+
+#[test]
+fn live_test_rs_wiping_tests_are_ignored() {
+    let src = include_str!("live_test.rs");
+    let unguarded = tests_calling_fresh_client_without_ignore(src);
+    assert!(
+        unguarded.is_empty(),
+        "every test that wipes FalkorDB must have #[ignore] on that test, missing: {unguarded:?}"
+    );
+    let old_safety_claim = ["without polluting", "production data"].join(" ");
+    assert!(
+        !src.contains(&old_safety_claim),
+        "header must not claim wipe tests are harmless on a shared instance"
+    );
 }
