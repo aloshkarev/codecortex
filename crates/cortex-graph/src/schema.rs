@@ -7,8 +7,11 @@
 
 use crate::GraphClient;
 use chrono::{DateTime, Utc};
-use cortex_core::IndexFreshness;
 use cortex_core::Result;
+use cortex_core::{
+    AnalyzePathFilters, FileParseRecord, IndexFreshness, ParseCompleteness, ParseFileOutcome,
+    include_paths_are_repository_scope,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,6 +150,10 @@ pub struct BranchIndexRecord {
     /// Last failed update reason, if any.
     #[serde(default)]
     pub last_failed_update_reason: Option<String>,
+    /// Parse completeness of the whole branch index (not just the last run).
+    /// Missing on pre-T19 records; deserializes as unknown, never 0% or 100%.
+    #[serde(default)]
+    pub parse_completeness: ParseCompleteness,
 }
 
 impl BranchIndexRecord {
@@ -175,6 +182,7 @@ impl BranchIndexRecord {
             vector_freshness: IndexFreshness::Unknown,
             last_successful_update_at: Some(Utc::now()),
             last_failed_update_reason: None,
+            parse_completeness: ParseCompleteness::Unknown,
         }
     }
 }
@@ -348,7 +356,8 @@ pub async fn create_branch_index(client: &GraphClient, record: &BranchIndexRecor
             bi.graph_freshness = $graph_freshness,
             bi.vector_freshness = $vector_freshness,
             bi.last_successful_update_at = $last_successful_update_at,
-            bi.last_failed_update_reason = $last_failed_update_reason
+            bi.last_failed_update_reason = $last_failed_update_reason,
+            bi.parse_completeness = $parse_completeness
         "#;
 
     let params = vec![
@@ -388,6 +397,11 @@ pub async fn create_branch_index(client: &GraphClient, record: &BranchIndexRecor
             "last_failed_update_reason",
             record.last_failed_update_reason.clone().unwrap_or_default(),
         ),
+        (
+            "parse_completeness",
+            serde_json::to_string(&record.parse_completeness)
+                .unwrap_or_else(|_| "{\"status\":\"unknown\"}".to_string()),
+        ),
     ];
 
     client.query_with_params(cypher, params).await?;
@@ -415,7 +429,8 @@ pub async fn get_branch_indexes(
                bi.graph_freshness AS graph_freshness,
                bi.vector_freshness AS vector_freshness,
                bi.last_successful_update_at AS last_successful_update_at,
-               bi.last_failed_update_reason AS last_failed_update_reason
+               bi.last_failed_update_reason AS last_failed_update_reason,
+               bi.parse_completeness AS parse_completeness
         ORDER BY bi.indexed_at DESC
         "#;
 
@@ -510,7 +525,150 @@ fn decode_branch_index_row(row: &serde_json::Value) -> BranchIndexRecord {
             "last_failed_update_reason",
             "bi.last_failed_update_reason",
         )),
+        parse_completeness: completeness_field(row),
     }
+}
+
+fn completeness_field(row: &serde_json::Value) -> ParseCompleteness {
+    let value = row
+        .get("parse_completeness")
+        .or_else(|| row.get("bi.parse_completeness"));
+    match value {
+        None | Some(serde_json::Value::Null) => ParseCompleteness::Unknown,
+        Some(serde_json::Value::String(raw)) if raw.is_empty() => ParseCompleteness::Unknown,
+        Some(serde_json::Value::String(raw)) => serde_json::from_str(raw).unwrap_or_default(),
+        Some(other) => serde_json::from_value(other.clone()).unwrap_or_default(),
+    }
+}
+
+/// Parse the stored `parse_has_error` flag.
+///
+/// `None` means the property is absent, null, or unparseable — not a successful
+/// parse. Explicit `false` is success; explicit `true` is an error.
+fn parse_error_flag(value: Option<&serde_json::Value>) -> Option<bool> {
+    match value {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) if v.is_boolean() => v.as_bool(),
+        Some(v) if v.is_string() => match v.as_str() {
+            Some("true") | Some("1") | Some("True") | Some("TRUE") => Some(true),
+            Some("false") | Some("0") | Some("False") | Some("FALSE") => Some(false),
+            Some(s) if s.trim().is_empty() => None,
+            _ => None,
+        },
+        Some(v) if v.is_number() => Some(v.as_i64().is_some_and(|n| n != 0)),
+        _ => None,
+    }
+}
+
+fn outcome_from_file_row(lang: &str, parse_has_error: Option<bool>) -> ParseFileOutcome {
+    if lang.trim().is_empty() {
+        return ParseFileOutcome::Error;
+    }
+    match parse_has_error {
+        Some(true) => ParseFileOutcome::Error,
+        Some(false) => ParseFileOutcome::Ok,
+        None => ParseFileOutcome::Unreached,
+    }
+}
+
+/// Map one File-row JSON object onto a completeness record.
+///
+/// Missing `path` is skipped. Missing or null `parse_has_error` is not `Ok`.
+fn file_parse_record_from_row(row: &serde_json::Value) -> Option<FileParseRecord> {
+    let path = row
+        .get("path")
+        .or_else(|| row.get("n.path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if path.is_empty() {
+        return None;
+    }
+    let lang = row
+        .get("lang")
+        .or_else(|| row.get("n.lang"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let has_error = parse_error_flag(
+        row.get("parse_has_error")
+            .or_else(|| row.get("n.parse_has_error")),
+    );
+    let outcome = outcome_from_file_row(lang, has_error);
+    Some(FileParseRecord::new(path, lang, outcome))
+}
+
+/// File-node parse outcomes for whole-index completeness.
+///
+/// A `File` node is a parse target. Empty `lang` uses
+/// [`outcome_from_file_row`]: `Error` in the `unknown` bucket, never omitted.
+/// Missing or null `parse_has_error` is [`ParseFileOutcome::Unreached`], never `Ok`.
+pub async fn load_file_parse_records(
+    client: &GraphClient,
+    repository_path: &str,
+    branch: Option<&str>,
+) -> Result<Vec<FileParseRecord>> {
+    let cypher = r#"
+        MATCH (n:File)
+        WHERE n.repository_path = $repository_path
+          AND ($branch = '' OR n.branch = $branch)
+        RETURN n.path AS path, n.lang AS lang, n.parse_has_error AS parse_has_error
+        "#;
+    let params = vec![
+        ("repository_path", repository_path.to_string()),
+        ("branch", branch.unwrap_or_default().to_string()),
+    ];
+    let rows = client.query_with_params(cypher, params).await?;
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        if let Some(record) = file_parse_record_from_row(&row) {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
+/// Restrict loaded File parse rows to `include_paths`.
+///
+/// Empty `include_paths`, or include_paths that is only the repository root, keeps
+/// every row (whole-repository denominator). Uses the same [`FileParseRecord`]
+/// rows as [`load_file_parse_records`] — `parse_has_error` is not reinterpreted.
+pub fn filter_file_parse_records(
+    records: Vec<FileParseRecord>,
+    repository_path: &str,
+    include_paths: &[String],
+) -> Vec<FileParseRecord> {
+    if include_paths_are_repository_scope(repository_path, include_paths) {
+        return records;
+    }
+    let filters = AnalyzePathFilters {
+        include_paths: include_paths.to_vec(),
+        ..AnalyzePathFilters::default()
+    };
+    records
+        .into_iter()
+        .filter(|record| filters.matches_path(&record.path))
+        .collect()
+}
+
+/// Like [`load_file_parse_records`], then [`filter_file_parse_records`].
+///
+/// Intentionally loads the whole-repository File set and filters in memory so
+/// path matching stays in [`AnalyzePathFilters`] only. On TWAG
+/// (`tt-trust-campaign`) that is 2004 rows / ~199 KB and ~55 ms round-trip per
+/// call, even when `include_paths` keeps 92 files. Do not add a Cypher prefix
+/// filter unless a test proves both selectors return the same paths.
+pub async fn load_file_parse_records_scoped(
+    client: &GraphClient,
+    repository_path: &str,
+    branch: Option<&str>,
+    include_paths: &[String],
+) -> Result<Vec<FileParseRecord>> {
+    let records = load_file_parse_records(client, repository_path, branch).await?;
+    Ok(filter_file_parse_records(
+        records,
+        repository_path,
+        include_paths,
+    ))
 }
 
 fn non_empty(value: String) -> Option<String> {
@@ -745,6 +903,10 @@ pub async fn mark_branch_vector_fresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cortex_core::{
+        ParseCompletenessTrust, ParseFileOutcome, classify_parse_completeness,
+        compute_parse_completeness, outcome_for_file_language,
+    };
 
     #[test]
     fn schema_statements_not_empty() {
@@ -877,6 +1039,7 @@ mod tests {
         assert!(!record.is_stale);
         assert_eq!(record.graph_freshness, IndexFreshness::Fresh);
         assert_eq!(record.vector_freshness, IndexFreshness::Unknown);
+        assert!(record.parse_completeness.is_unknown());
         assert!(record.last_successful_update_at.is_some());
     }
 
@@ -948,6 +1111,62 @@ mod tests {
             record.last_failed_update_reason.as_deref(),
             Some("delete tombstone pending")
         );
+        assert!(record.parse_completeness.is_unknown());
+    }
+
+    #[test]
+    fn branch_index_record_without_completeness_fields_deserializes_unknown() {
+        let json = r#"{
+            "id": "branch:/repo@main",
+            "repository_path": "/repo",
+            "branch": "main",
+            "commit_hash": "abc123",
+            "indexed_at": "2024-01-02T03:04:05Z",
+            "file_count": 12,
+            "symbol_count": 34,
+            "is_stale": false,
+            "index_duration_ms": 56
+        }"#;
+        let record: BranchIndexRecord = serde_json::from_str(json).unwrap();
+        assert!(
+            record.parse_completeness.is_unknown(),
+            "pre-T19 records must not look 0% or 100% complete"
+        );
+    }
+
+    #[test]
+    fn decode_branch_index_row_without_completeness_is_unknown() {
+        let row = serde_json::json!({
+            "id": "branch:/repo@main",
+            "repository_path": "/repo",
+            "branch": "main",
+            "commit_hash": "abc123",
+            "indexed_at": "2024-01-02T03:04:05Z",
+            "file_count": 1,
+            "symbol_count": 2,
+            "is_stale": false,
+            "index_duration_ms": 3
+        });
+        let record = decode_branch_index_row(&row);
+        assert!(record.parse_completeness.is_unknown());
+    }
+
+    #[test]
+    fn decode_branch_index_row_reads_stored_completeness_json() {
+        let row = serde_json::json!({
+            "id": "branch:/repo@main",
+            "repository_path": "/repo",
+            "branch": "main",
+            "commit_hash": "abc123",
+            "indexed_at": "2024-01-02T03:04:05Z",
+            "file_count": 2,
+            "symbol_count": 2,
+            "is_stale": false,
+            "index_duration_ms": 3,
+            "parse_completeness": "{\"status\":\"known\",\"ratio\":0.5,\"files_ok\":1,\"files_in_scope\":2,\"files_with_error\":1,\"files_unreached\":0,\"by_language\":[{\"language\":\"rust\",\"ratio\":0.5,\"files_ok\":1,\"files_in_scope\":2,\"files_with_error\":1,\"files_unreached\":0}]}"
+        });
+        let record = decode_branch_index_row(&row);
+        assert_eq!(record.parse_completeness.ratio(), Some(0.5));
     }
 
     #[test]
@@ -1019,9 +1238,101 @@ mod tests {
             super::index_row_has_label_property(&row, "CodeNode", "id"),
             "must detect id inside properties list string"
         );
-        assert!(super::index_row_has_label_property(&row, "CodeNode", "path"));
+        assert!(super::index_row_has_label_property(
+            &row, "CodeNode", "path"
+        ));
         assert!(!super::index_row_has_label_property(
             &row, "CodeNode", "missing"
         ));
+    }
+
+    fn rec(path: &str, lang: &str, err: bool) -> FileParseRecord {
+        FileParseRecord::new(path, lang, outcome_for_file_language(lang, err))
+    }
+
+    #[test]
+    fn missing_parse_has_error_is_not_successful_parse() {
+        let row = serde_json::json!({
+            "path": "crates/wmg-cp/src/lib.rs",
+            "lang": "rust",
+        });
+        let record = file_parse_record_from_row(&row).expect("path is present");
+        assert_ne!(
+            record.outcome,
+            ParseFileOutcome::Ok,
+            "absent parse_has_error must not count as a successful parse: {record:?}"
+        );
+        let completeness = compute_parse_completeness(vec![record]);
+        assert_ne!(
+            completeness.ratio(),
+            Some(1.0),
+            "a File row without parse_has_error must not publish completeness 1.0: {completeness:?}"
+        );
+        assert_ne!(
+            classify_parse_completeness(&completeness),
+            ParseCompletenessTrust::Allowed,
+            "missing parse_has_error must not yield Allowed: {completeness:?}"
+        );
+    }
+
+    #[test]
+    fn explicit_false_parse_has_error_is_ok_when_language_is_known() {
+        let row = serde_json::json!({
+            "path": "crates/wmg-cp/src/lib.rs",
+            "lang": "rust",
+            "parse_has_error": false,
+        });
+        let record = file_parse_record_from_row(&row).expect("path is present");
+        assert_eq!(record.outcome, ParseFileOutcome::Ok);
+    }
+
+    #[test]
+    fn null_parse_has_error_is_not_successful_parse() {
+        let row = serde_json::json!({
+            "path": "old.rs",
+            "lang": "rust",
+            "parse_has_error": null,
+        });
+        let record = file_parse_record_from_row(&row).expect("path is present");
+        assert_ne!(record.outcome, ParseFileOutcome::Ok);
+    }
+
+    #[test]
+    fn empty_include_paths_keep_all_parse_records() {
+        let records = vec![
+            rec("/repo/crates/wmg-cp/src/lib.rs", "rust", false),
+            rec("/repo/concept/extra/foo.c", "c", true),
+        ];
+        let scoped = filter_file_parse_records(records.clone(), "/repo", &[]);
+        assert_eq!(scoped.len(), 2);
+    }
+
+    #[test]
+    fn scoped_include_does_not_match_sibling_prefix() {
+        let records = vec![
+            rec("/repo/crates/wmg-cp/src/lib.rs", "rust", false),
+            rec("/repo/crates/wmg-cp-bin/src/main.rs", "rust", false),
+            rec("/repo/concept/extra/foo.c", "c", true),
+        ];
+        let scoped = filter_file_parse_records(records, "/repo", &["crates/wmg-cp".to_string()]);
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].path, "/repo/crates/wmg-cp/src/lib.rs");
+    }
+
+    #[test]
+    fn repo_root_include_is_whole_repository() {
+        let records = vec![
+            rec("/repo/crates/wmg-cp/src/lib.rs", "rust", false),
+            rec("/repo/concept/extra/foo.c", "c", true),
+        ];
+        let scoped = filter_file_parse_records(records, "/repo", &["/repo".to_string()]);
+        assert_eq!(scoped.len(), 2);
+    }
+
+    #[test]
+    fn empty_scope_after_filter_is_empty_not_synthetic_ok() {
+        let records = vec![rec("/repo/crates/wmg-cp/src/lib.rs", "rust", false)];
+        let scoped = filter_file_parse_records(records, "/repo", &["concept/extra".to_string()]);
+        assert!(scoped.is_empty());
     }
 }

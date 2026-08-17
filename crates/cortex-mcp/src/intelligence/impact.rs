@@ -2,7 +2,7 @@
 
 use super::pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
 use super::{
-    annotate_impact_payload, apply_high_confidence_freshness_guard,
+    annotate_impact_payload, freshness::high_confidence_guard_for_scope,
     freshness::repo_envelope_freshness, tool_router,
 };
 use cortex_a2a::payload::RiskLevel;
@@ -319,7 +319,14 @@ pub async fn build_impact_pack(
             .await
             .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
     warnings.append(&mut envelope_warnings);
-    let guard = apply_high_confidence_freshness_guard(&freshness_label, "get_impact_graph");
+    let guard = high_confidence_guard_for_scope(
+        client,
+        repo_path,
+        include_paths,
+        &freshness_label,
+        "get_impact_graph",
+    )
+    .await;
     annotate_impact_payload(&mut payload, &guard);
     warnings.extend(guard.warnings);
     partial |= guard.partial;

@@ -1,10 +1,77 @@
 //! Path-scoped index freshness from branch metadata and per-file hash watermarks.
 
+use super::impact_trust::{
+    HighConfidenceImpactGuard, apply_high_confidence_freshness_guard, parse_completeness_from_load,
+    parse_completeness_scope_kind,
+};
 use super::index_jobs::apply_warming_graph_label;
-use cortex_core::IndexFreshness;
-use cortex_graph::{GraphClient, get_branch_indexes, schema::BranchIndexRecord};
+use cortex_core::{IndexFreshness, ParseCompleteness};
+use cortex_graph::{
+    GraphClient, get_branch_indexes, load_file_parse_records_scoped, schema::BranchIndexRecord,
+};
 use cortex_indexer::{ScopedPathFreshness, check_scoped_path_freshness, open_hash_cache};
 use std::path::PathBuf;
+
+/// Published parse completeness: unknown when no branch record exists.
+/// Freshness labels are unchanged; scoped completeness is applied by the high-confidence guard.
+pub fn published_parse_completeness(record: Option<&BranchIndexRecord>) -> ParseCompleteness {
+    record
+        .map(|record| record.parse_completeness.clone())
+        .unwrap_or_default()
+}
+
+/// Completeness of File nodes in the request scope. Load errors are unknown, never 1.0.
+///
+/// # Cost (TWAG `tt-trust-campaign`, measured)
+///
+/// Every guarded call loads **all File rows** for the repository (`path`, `lang`,
+/// `parse_has_error`) and filters in process — including a crate query of 92 files.
+/// On the live TWAG index that is **2004 rows / 198666 bytes** of useful payload.
+/// FalkorDB internal time is ~1.1 ms; the orchestrator round-trip is **~55 ms**
+/// (three samples: 55, 54, 60 ms).
+///
+/// The filter stays in Rust so [`cortex_core::AnalyzePathFilters`] remains the only
+/// path matcher. A Cypher prefix clause would be a second source of truth unless
+/// both paths are proven to return the same set. Revisit when tens of thousands of
+/// File nodes, or a hot path that cannot absorb ~50 ms and ~0.1 KB/file, make this
+/// load the dominant cost of the tool.
+///
+/// # TWAG mix (live read, 2004 File nodes)
+///
+/// 199 of 205 parse-error files sit under `concept/`; outside it: 3 C and 3 shell.
+/// Product `crates/` at the repo root is fully parsed. Whole-repo ratio `1799/2004
+/// ≈ 0.8977` vs soft threshold 0.85 leaves a margin of **0.048** — a handful of
+/// newly unreadable C files would flip unscoped queries to `limited`.
+pub async fn load_scoped_parse_completeness(
+    client: &GraphClient,
+    repository_path: &str,
+    include_paths: &[String],
+) -> ParseCompleteness {
+    let branch = match get_branch_indexes(client, repository_path).await {
+        Ok(records) => records.into_iter().next().map(|record| record.branch),
+        Err(_) => return parse_completeness_from_load(None),
+    };
+    match load_file_parse_records_scoped(client, repository_path, branch.as_deref(), include_paths)
+        .await
+    {
+        Ok(records) => parse_completeness_from_load(Some(records)),
+        Err(_) => parse_completeness_from_load(None),
+    }
+}
+
+/// Existing freshness guard with scoped parse completeness folded in.
+pub async fn high_confidence_guard_for_scope(
+    client: &GraphClient,
+    repository_path: &str,
+    include_paths: &[String],
+    freshness_label: &str,
+    tool_name: &str,
+) -> HighConfidenceImpactGuard {
+    let completeness = load_scoped_parse_completeness(client, repository_path, include_paths).await;
+    apply_high_confidence_freshness_guard(freshness_label, tool_name, &completeness).with_scope(
+        parse_completeness_scope_kind(repository_path, include_paths),
+    )
+}
 
 /// Freshness label for scoped paths: `fresh`, `stale`, `partial`, or `unknown`.
 pub async fn path_freshness(
@@ -549,5 +616,19 @@ mod tests {
     fn empty_include_paths_uses_repo_wide_graph_freshness() {
         let record = sample_record(IndexFreshness::Stale, IndexFreshness::Fresh);
         assert_eq!(record.graph_freshness.as_str(), "stale");
+    }
+
+    #[test]
+    fn missing_branch_record_publishes_unknown_completeness() {
+        assert!(published_parse_completeness(None).is_unknown());
+    }
+
+    #[test]
+    fn completeness_does_not_change_freshness_labels() {
+        let record = sample_record(IndexFreshness::Fresh, IndexFreshness::Unknown);
+        assert_eq!(record.graph_freshness, IndexFreshness::Fresh);
+        assert!(published_parse_completeness(Some(&record)).is_unknown());
+        let (label, _) = envelope_freshness_from_record(&record, "/repo");
+        assert_eq!(label, "partial");
     }
 }

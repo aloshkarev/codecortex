@@ -117,6 +117,7 @@ mod indexer;
 pub mod member_of_resolve;
 pub mod mod_resolve;
 pub mod parallel;
+pub mod parse_completeness;
 pub mod prototype_link;
 pub mod reach;
 pub mod report_analysis;
@@ -142,6 +143,10 @@ pub use indexer::{
     default_indexer_parse_threads, hash_cache_held_in_process,
 };
 pub use parallel::{AdaptiveBatcher, ParallelConfig, ParallelStats};
+pub use parse_completeness::{
+    cache_hit_parse_record, error_parse_record, file_parse_record, merge_index_parse_completeness,
+    merge_index_parse_completeness_from_graph_load, unreached_parse_record,
+};
 pub use reach::{
     REACH_D1_COUNT, REACH_D3_IDS, REACH_TRUNCATED, ReachAccumulator, ReachEntry, ReachIndex,
     apply_reach_properties, compute_reach_index, write_reach_to_graph,

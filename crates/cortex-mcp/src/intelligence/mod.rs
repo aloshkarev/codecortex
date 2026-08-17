@@ -17,16 +17,21 @@ pub use filters::{ScopeFilters, path_matches_scope};
 pub use freshness::{
     FreshnessModality, INDEX_JOBS_WARMING_WARNING, ModalityFreshnessSnapshot,
     ModalityRepairCommands, combine_graph_vector_labels, envelope_freshness_from_record,
-    flattened_repair_commands, freshness_meaning, modality_freshness_snapshot,
+    flattened_repair_commands, freshness_meaning, high_confidence_guard_for_scope,
+    load_scoped_parse_completeness, modality_freshness_snapshot,
     modality_freshness_snapshot_with_jobs, overall_meaning, path_freshness,
-    repair_commands_for_modalities, repo_envelope_freshness,
+    published_parse_completeness, repair_commands_for_modalities, repo_envelope_freshness,
 };
 pub use impact::{
     ImpactGraphParams, build_impact_pack, compute_impact_graph, impact_summary_for_a2a,
 };
 pub use impact_trust::{
-    HighConfidenceClaims, HighConfidenceImpactGuard, annotate_impact_payload,
-    annotate_relationship_payload, apply_high_confidence_freshness_guard,
+    HighConfidenceClaims, HighConfidenceImpactGuard, PARSE_COMPLETENESS_CALIBRATION_NOTE,
+    PARSE_COMPLETENESS_HARD_THRESHOLD, PARSE_COMPLETENESS_SOFT_THRESHOLD, ParseCompletenessScope,
+    REASON_FRESHNESS_PARTIAL, REASON_FRESHNESS_UNKNOWN, REASON_FRESHNESS_WARMING,
+    REASON_PARSE_COMPLETENESS, REASON_PARSE_COMPLETENESS_UNKNOWN, REASON_STALE_INDEX,
+    annotate_impact_payload, annotate_relationship_payload, apply_high_confidence_freshness_guard,
+    parse_completeness_from_load, parse_completeness_scope_kind,
 };
 pub use index_jobs::{
     IndexJobSummary, active_daemon_jobs_for_repo, apply_warming_graph_label, index_jobs_payload,

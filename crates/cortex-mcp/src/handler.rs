@@ -1521,10 +1521,14 @@ impl CortexHandler {
             crate::intelligence::repo_envelope_freshness(&client, &repo_scope, &scope_paths)
                 .await
                 .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
-        let guard = crate::intelligence::apply_high_confidence_freshness_guard(
+        let guard = crate::intelligence::high_confidence_guard_for_scope(
+            &client,
+            &repo_scope,
+            &include_paths,
             &freshness_label,
             "analyze_architecture",
-        );
+        )
+        .await;
         warnings.extend(guard.warnings.iter().cloned());
         let allow_high_confidence_claims = matches!(
             guard.claims,
@@ -1588,7 +1592,7 @@ impl CortexHandler {
         }
         warnings.extend(report.warnings.iter().cloned());
 
-        let payload = json!({
+        let mut payload = json!({
             "repo_path": repo_scope,
             "allow_high_confidence_claims": allow_high_confidence_claims,
             "claims": guard.claims.label(),
@@ -1605,6 +1609,7 @@ impl CortexHandler {
             "top_n": top_n,
             "budget_tokens": budget,
         });
+        crate::intelligence::annotate_relationship_payload(&mut payload, &guard);
 
         Ok(EnvelopeBuilder::new(started)
             .audit_tool("analyze_architecture")
@@ -2931,6 +2936,7 @@ impl CortexHandler {
                     "vector": snapshot.vector,
                     "overall": snapshot.overall,
                 },
+                "parse_completeness": crate::intelligence::published_parse_completeness(latest),
                 "meaning": {
                     "graph": crate::intelligence::freshness_meaning(
                         &graph_label,
@@ -3261,6 +3267,7 @@ impl CortexHandler {
             .success(json!({
                 "health": if health { "ok" } else { "degraded" },
                 "repo_path": path,
+                "parse_completeness": crate::intelligence::published_parse_completeness(latest),
                 "freshness": {
                     "overall": snapshot.overall,
                     "graph": snapshot.graph,
@@ -4321,9 +4328,10 @@ Impact: get_impact_graph on {tops}.
                 })));
         }
         if action == "update" {
-            let targets = req.targets.clone().unwrap_or_else(|| {
-                vec!["cursor".to_string(), "hermes".to_string()]
-            });
+            let targets = req
+                .targets
+                .clone()
+                .unwrap_or_else(|| vec!["cursor".to_string(), "hermes".to_string()]);
             let cfg = crate::editor_config::configure_editors(
                 crate::editor_config::EditorConfigureOptions {
                     repo_path: repo_path.clone(),
@@ -7261,17 +7269,15 @@ fn alias_to_relationship(query_type: &str, req: RelationshipAliasReq) -> Relatio
     }
 }
 
-fn walk_source_files(
-    root: &Path,
-    max_files: usize,
-    filters: &AnalyzePathFilters,
-) -> Vec<PathBuf> {
+fn walk_source_files(root: &Path, max_files: usize, filters: &AnalyzePathFilters) -> Vec<PathBuf> {
     const EXTS: &[&str] = &[
         "rs", "py", "go", "ts", "tsx", "js", "jsx", "java", "kt", "kts", "c", "h", "cpp", "cc",
         "hpp", "rb", "php", "swift", "cs",
     ];
     let mut out = Vec::new();
-    let walker = walkdir::WalkDir::new(root).into_iter().filter_map(|e| e.ok());
+    let walker = walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_map(|e| e.ok());
     for entry in walker {
         if out.len() >= max_files {
             break;

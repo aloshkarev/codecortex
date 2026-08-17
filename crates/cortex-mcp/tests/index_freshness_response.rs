@@ -2,7 +2,8 @@
 
 use cortex_mcp::intelligence::{
     FreshnessModality, flattened_repair_commands, freshness_meaning, modality_freshness_snapshot,
-    modality_freshness_snapshot_with_jobs, overall_meaning, repair_commands_for_modalities,
+    modality_freshness_snapshot_with_jobs, overall_meaning, published_parse_completeness,
+    repair_commands_for_modalities,
 };
 
 #[test]
@@ -108,4 +109,13 @@ fn repair_commands_split_graph_and_vector_modalities() {
 
     let flat = flattened_repair_commands(&repairs);
     assert_eq!(flat.len(), repairs.vector.len());
+}
+
+#[test]
+fn index_status_helpers_publish_unknown_completeness_without_a_record() {
+    let completeness = published_parse_completeness(None);
+    assert!(completeness.is_unknown());
+    let json = serde_json::to_value(&completeness).unwrap();
+    assert_eq!(json["status"], "unknown");
+    assert!(json.get("ratio").is_none());
 }

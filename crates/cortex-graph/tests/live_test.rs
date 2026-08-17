@@ -3,17 +3,29 @@
 /// These tests do NOT use testcontainers — they require FalkorDB to already be
 /// running (e.g. via `docker run -p 6379:6379 falkordb/falkordb`).
 ///
-/// Run with:
-///   cargo test -p cortex-graph --test live_test -- --nocapture
+/// DESTRUCTIVE: tests that call `fresh_client()` run `MATCH (n) DETACH DELETE n`
+/// and erase the **entire** graph, including shared campaign indexes (TWAG,
+/// CodeCortex, …). They are `#[ignore]` by default and also require
+/// `CORTEX_LIVE_WIPE_GRAPH=1`. Without that variable they panic instead of
+/// wiping. Do not run them against a graph you care about.
 ///
-/// Tests use a unique test-repo prefix so they are safe to run against a shared
-/// dev instance without polluting production data.
+/// Non-wiping smoke (`live_connect_and_ping`) only pings the instance.
+///
+/// Run wiping tests only on a disposable graph:
+///   CORTEX_LIVE_WIPE_GRAPH=1 cargo test -p cortex-graph --test live_test -- --ignored --nocapture
 use cortex_analyzer::Analyzer;
 use cortex_core::{CortexConfig, SearchKind};
 use cortex_graph::GraphClient;
 use cortex_indexer::Indexer;
 use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
+
+/// Must be `1` before `fresh_client()` may run `MATCH (n) DETACH DELETE n`.
+const LIVE_WIPE_GRAPH_ENV: &str = "CORTEX_LIVE_WIPE_GRAPH";
+
+fn live_graph_wipe_permitted() -> bool {
+    std::env::var(LIVE_WIPE_GRAPH_ENV).ok().as_deref() == Some("1")
+}
 
 /// Live tests share one FalkorDB instance; serialize graph/hash-cache access.
 static LIVE_TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> =
@@ -38,6 +50,15 @@ fn live_indexer_hash_db() -> PathBuf {
 }
 
 async fn live_session(wipe: bool) -> LiveSession {
+    if wipe && !live_graph_wipe_permitted() {
+        panic!(
+            "refusing to wipe shared FalkorDB at {}. \
+             These tests run MATCH (n) DETACH DELETE n and destroy every indexed \
+             repository including TWAG. Set {LIVE_WIPE_GRAPH_ENV}=1 only on a \
+             disposable graph, then re-run with --ignored.",
+            live_uri()
+        );
+    }
     let guard = LIVE_TEST_LOCK.lock().await;
     eprintln!("DEBUG: Starting connect()...");
     eprintln!("DEBUG: indexer hash cache {:?}", live_indexer_hash_db());
@@ -124,6 +145,7 @@ async fn live_connect_and_ping() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_index_rust_fixture() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -145,6 +167,7 @@ async fn live_index_rust_fixture() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_index_produces_function_nodes() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -171,6 +194,7 @@ async fn live_index_produces_function_nodes() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_index_produces_file_nodes() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -189,6 +213,7 @@ async fn live_index_produces_file_nodes() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_index_produces_repository_and_directory_nodes() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -213,6 +238,7 @@ async fn live_index_produces_repository_and_directory_nodes() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_analyzer_callers_of_fib() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -229,6 +255,7 @@ async fn live_analyzer_callers_of_fib() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_analyzer_callees_of_main() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -257,6 +284,7 @@ async fn live_analyzer_callees_of_main() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_analyzer_dead_code() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -282,6 +310,7 @@ async fn live_analyzer_dead_code() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_analyzer_complexity() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -297,6 +326,7 @@ async fn live_analyzer_complexity() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_analyzer_repository_stats() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -318,6 +348,7 @@ async fn live_analyzer_repository_stats() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_find_code_by_name() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -339,6 +370,7 @@ async fn live_find_code_by_name() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_find_code_by_pattern() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -360,6 +392,7 @@ async fn live_find_code_by_pattern() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_call_chain() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -382,6 +415,7 @@ async fn live_call_chain() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_execute_cypher_count_nodes() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -403,6 +437,7 @@ async fn live_execute_cypher_count_nodes() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_resolve_call_targets_chunked() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -434,6 +469,7 @@ async fn live_resolve_call_targets_chunked() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_resolve_call_targets() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -458,6 +494,7 @@ async fn live_resolve_call_targets() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_delete_repository() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);
@@ -500,6 +537,7 @@ async fn live_delete_repository() {
 }
 
 #[tokio::test]
+#[ignore = "DESTROYS shared FalkorDB: MATCH (n) DETACH DELETE n. Set CORTEX_LIVE_WIPE_GRAPH=1 and pass --ignored."]
 async fn live_raw_query_returns_json_objects() {
     let session = fresh_client().await;
     let indexer = live_indexer(&session);

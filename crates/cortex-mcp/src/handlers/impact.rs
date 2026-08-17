@@ -7,7 +7,8 @@ use crate::handler::{resolve_repo_scope, tool_params_hash};
 use crate::host_guard::{expensive_row_limit, relationship_query_needs_scope};
 use crate::intelligence::{
     self, ImpactGraphParams, annotate_relationship_payload, apply_high_confidence_freshness_guard,
-    parse_freshness_label, repo_envelope_freshness,
+    high_confidence_guard_for_scope, parse_completeness_scope_kind, parse_freshness_label,
+    repo_envelope_freshness,
 };
 use crate::requests::ImpactGraphReq;
 use cortex_analyzer::Analyzer;
@@ -49,7 +50,14 @@ pub(crate) async fn get_impact_graph(
                 repo_envelope_freshness(&client, &repo_scope, &include_paths)
                     .await
                     .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
-            let guard = apply_high_confidence_freshness_guard(&freshness_label, "get_impact_graph");
+            let guard = high_confidence_guard_for_scope(
+                &client,
+                &repo_scope,
+                &include_paths,
+                &freshness_label,
+                "get_impact_graph",
+            )
+            .await;
             intelligence::annotate_impact_payload(&mut cached, &guard);
             warnings.extend(guard.warnings.iter().cloned());
             let builder = EnvelopeBuilder::new(started)
@@ -181,8 +189,24 @@ pub(crate) async fn analyze_code_relationships(
         Err(_) => ("unknown".to_string(), Vec::new()),
     };
     warnings.append(&mut envelope_warnings);
-    let guard =
-        apply_high_confidence_freshness_guard(&freshness_label, "analyze_code_relationships");
+    let guard = match h.graph_client().await {
+        Ok(client) => {
+            high_confidence_guard_for_scope(
+                &client,
+                &repo_scope,
+                &scope_paths,
+                &freshness_label,
+                "analyze_code_relationships",
+            )
+            .await
+        }
+        Err(_) => apply_high_confidence_freshness_guard(
+            &freshness_label,
+            "analyze_code_relationships",
+            &cortex_core::ParseCompleteness::Unknown,
+        )
+        .with_scope(parse_completeness_scope_kind(&repo_scope, &scope_paths)),
+    };
     warnings.extend(guard.warnings.clone());
     let partial = truncated || guard.partial;
 
