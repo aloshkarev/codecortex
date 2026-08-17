@@ -14,6 +14,13 @@ use std::path::Path;
 
 use crate::architecture::ModuleArchitectureMetrics;
 
+/// Machine-readable reason: no baseline crate was scored against the snapshot.
+///
+/// Distinct from `parse_completeness` and `stale_index`. Covers an empty
+/// baseline and a non-empty baseline with zero intersection after filters.
+/// Zero deltas after a scored crate is not this reason.
+pub const REASON_NO_CRATES_SCORED: &str = "no_crates_scored";
+
 /// Gate verdict. `warn` is used when freshness is not trustworthy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -155,7 +162,8 @@ pub struct ArchitectureDriftReport {
     #[serde(default)]
     pub high_confidence_claims: String,
     /// Machine-readable reasons when claims are not `allowed` (`stale_index`,
-    /// `parse_completeness`, `parse_completeness_unknown`). Empty when allowed.
+    /// `parse_completeness`, `parse_completeness_unknown`, `no_crates_scored`).
+    /// Empty when allowed.
     #[serde(default)]
     pub high_confidence_reason: Vec<String>,
     /// Completeness of the drift analysis scope. Always published; unknown is
@@ -200,8 +208,10 @@ impl ArchitectureBaseline {
 ///
 /// When `freshness` is not `"fresh"`, the verdict is `warn` and
 /// `high_confidence_claims` is `refused` — deltas are not treated as a pass/fail.
-/// Scoped parse completeness is folded in after scoring: it cannot raise trust,
-/// cannot hide a `fail`, and does not erase scored violations or deltas.
+/// Scoped parse completeness and an empty score set are folded in after
+/// scoring: they cannot raise trust, cannot hide a `fail`, and do not erase
+/// scored violations or deltas. Zero scored crates is `no_crates_scored`,
+/// not a pass.
 pub fn compare_architecture_drift(
     baseline: &ArchitectureBaseline,
     current: &[CrateSnapshot],
@@ -239,6 +249,7 @@ pub fn compare_architecture_drift(
 
     let mut violations = Vec::new();
     let mut deltas = Vec::new();
+    let mut crates_scored = 0usize;
     let rules = &baseline.rules;
 
     for row in &baseline.crates {
@@ -250,6 +261,7 @@ pub fn compare_architecture_drift(
         let Some(now) = current_by.get(row.crate_name.as_str()) else {
             continue;
         };
+        crates_scored += 1;
         push_delta(
             &mut deltas,
             &row.crate_name,
@@ -360,7 +372,30 @@ pub fn compare_architecture_drift(
         missing_baseline_crates,
     };
     apply_parse_completeness_to_drift(&mut report, parse_completeness);
+    apply_no_crates_scored(&mut report, crates_scored);
     report
+}
+
+/// Fold an empty score set into a drift report.
+///
+/// Findings stay. Scoring nothing cannot raise trust. A `fail` stays `fail`.
+/// Zero scored crates (empty baseline or zero intersection) downgrades `pass`
+/// to `warn` and refuses high-confidence claims. Zero deltas after a crate
+/// was scored is not this condition.
+fn apply_no_crates_scored(report: &mut ArchitectureDriftReport, crates_scored: usize) {
+    if crates_scored > 0 {
+        return;
+    }
+    report
+        .high_confidence_reason
+        .push(REASON_NO_CRATES_SCORED.to_string());
+    report.high_confidence_claims = "refused".to_string();
+    if report.verdict == DriftVerdict::Pass {
+        report.verdict = DriftVerdict::Warn;
+    }
+    report.warnings.push(
+        "no baseline crate was scored against the current snapshot — high-confidence architecture verdict refused; empty baseline or zero intersection is not a pass".to_string(),
+    );
 }
 
 /// Fold scoped parse completeness into a scored drift report.
@@ -1019,7 +1054,12 @@ mod tests {
     fn removed_crate_missing_from_current_is_warned_not_failed() {
         let report =
             compare_architecture_drift(&baseline(), &[], &[], "fresh", None, &fully_parsed());
-        assert_eq!(report.verdict, DriftVerdict::Pass);
+        assert_eq!(report.verdict, DriftVerdict::Warn);
+        assert_eq!(report.high_confidence_claims, "refused");
+        assert_eq!(
+            report.high_confidence_reason,
+            vec!["no_crates_scored".to_string()]
+        );
         assert_eq!(report.missing_baseline_crates, vec!["wmg-cp".to_string()]);
         assert!(
             report
@@ -1031,6 +1071,147 @@ mod tests {
         );
         assert!(report.deltas.is_empty());
         assert!(report.violations.is_empty());
+    }
+
+    fn empty_baseline() -> ArchitectureBaseline {
+        ArchitectureBaseline {
+            rules: DriftRules::default(),
+            crates: Vec::new(),
+            layer_constraints: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn empty_baseline_is_not_pass_allowed() {
+        let report = compare_architecture_drift(
+            &empty_baseline(),
+            &[current_ok()],
+            &[],
+            "fresh",
+            None,
+            &crates_scope(),
+        );
+        assert_eq!(report.verdict, DriftVerdict::Warn);
+        assert_eq!(report.high_confidence_claims, "refused");
+        assert_eq!(
+            report.high_confidence_reason,
+            vec!["no_crates_scored".to_string()]
+        );
+        assert_eq!(report.unbaselined_crates, vec!["wmg-cp".to_string()]);
+        assert!(report.deltas.is_empty());
+        assert!(report.violations.is_empty());
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("no crate") || w.contains("not scored")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn zero_baseline_intersection_is_not_pass_allowed() {
+        let other = CrateSnapshot {
+            crate_name: "wmg-up".into(),
+            ca: 1,
+            ce: 1,
+            instability: 0.5,
+            abstractness: 0.5,
+            distance: 0.0,
+            mi: Some(80.0),
+            cc_max: Some(5),
+            cog_max: Some(5),
+        };
+        let report =
+            compare_architecture_drift(&baseline(), &[other], &[], "fresh", None, &crates_scope());
+        assert_eq!(report.verdict, DriftVerdict::Warn);
+        assert_eq!(report.high_confidence_claims, "refused");
+        assert_eq!(
+            report.high_confidence_reason,
+            vec!["no_crates_scored".to_string()]
+        );
+        assert!(report.deltas.is_empty());
+        assert_eq!(report.unbaselined_crates, vec!["wmg-up".to_string()]);
+        assert_eq!(report.missing_baseline_crates, vec!["wmg-cp".to_string()]);
+    }
+
+    #[test]
+    fn empty_deltas_after_scoring_is_not_no_crates_scored() {
+        // A scored crate always emits D/I today; this locks the criterion to
+        // "zero intersection", not "zero deltas".
+        let report = compare_architecture_drift(
+            &baseline(),
+            &[current_ok()],
+            &[],
+            "fresh",
+            None,
+            &fully_parsed(),
+        );
+        assert!(!report.deltas.is_empty());
+        assert!(
+            !report
+                .high_confidence_reason
+                .iter()
+                .any(|r| r == "no_crates_scored")
+        );
+        assert_eq!(report.verdict, DriftVerdict::Pass);
+        assert_eq!(report.high_confidence_claims, "allowed");
+    }
+
+    #[test]
+    fn fail_is_not_demoted_when_no_crates_scored() {
+        let hit = LayerViolationHit {
+            from_crate: "wmg-twif".into(),
+            from_path: "crates/wmg-twif/src/lib.rs".into(),
+            rel_type: "IMPORTS".into(),
+            to_path: "crates/wmg-cp/src/orchestrator.rs".into(),
+        };
+        let report = compare_architecture_drift(
+            &empty_baseline(),
+            &[current_ok()],
+            &[hit],
+            "fresh",
+            None,
+            &crates_scope(),
+        );
+        assert_eq!(report.verdict, DriftVerdict::Fail);
+        assert!(report.violations.iter().any(|v| v.code == "LAYER_EDGE"));
+        assert_eq!(
+            report.high_confidence_reason,
+            vec!["no_crates_scored".to_string()]
+        );
+        assert_eq!(report.high_confidence_claims, "refused");
+    }
+
+    #[test]
+    fn no_crates_scored_does_not_raise_completeness_limited() {
+        let report = compare_architecture_drift(
+            &empty_baseline(),
+            &[current_ok()],
+            &[],
+            "fresh",
+            None,
+            &concept_scope(),
+        );
+        assert_eq!(report.verdict, DriftVerdict::Warn);
+        assert_eq!(report.high_confidence_claims, "refused");
+        assert!(
+            report
+                .high_confidence_reason
+                .iter()
+                .any(|r| r == "no_crates_scored"),
+            "{:?}",
+            report.high_confidence_reason
+        );
+        assert!(
+            report
+                .high_confidence_reason
+                .iter()
+                .any(|r| r == cortex_core::REASON_PARSE_COMPLETENESS),
+            "{:?}",
+            report.high_confidence_reason
+        );
     }
 
     #[test]
