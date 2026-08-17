@@ -21,6 +21,27 @@ pub fn published_parse_completeness(record: Option<&BranchIndexRecord>) -> Parse
 }
 
 /// Completeness of File nodes in the request scope. Load errors are unknown, never 1.0.
+///
+/// # Cost (TWAG `tt-trust-campaign`, measured)
+///
+/// Every guarded call loads **all File rows** for the repository (`path`, `lang`,
+/// `parse_has_error`) and filters in process — including a crate query of 92 files.
+/// On the live TWAG index that is **2004 rows / 198666 bytes** of useful payload.
+/// FalkorDB internal time is ~1.1 ms; the orchestrator round-trip is **~55 ms**
+/// (three samples: 55, 54, 60 ms).
+///
+/// The filter stays in Rust so [`cortex_core::AnalyzePathFilters`] remains the only
+/// path matcher. A Cypher prefix clause would be a second source of truth unless
+/// both paths are proven to return the same set. Revisit when tens of thousands of
+/// File nodes, or a hot path that cannot absorb ~50 ms and ~0.1 KB/file, make this
+/// load the dominant cost of the tool.
+///
+/// # TWAG mix (live read, 2004 File nodes)
+///
+/// 199 of 205 parse-error files sit under `concept/`; outside it: 3 C and 3 shell.
+/// Product `crates/` at the repo root is fully parsed. Whole-repo ratio `1799/2004
+/// ≈ 0.8977` vs soft threshold 0.85 leaves a margin of **0.048** — a handful of
+/// newly unreadable C files would flip unscoped queries to `limited`.
 pub async fn load_scoped_parse_completeness(
     client: &GraphClient,
     repository_path: &str,

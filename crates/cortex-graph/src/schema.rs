@@ -624,6 +624,12 @@ pub fn filter_file_parse_records(
 }
 
 /// Like [`load_file_parse_records`], then [`filter_file_parse_records`].
+///
+/// Intentionally loads the whole-repository File set and filters in memory so
+/// path matching stays in [`AnalyzePathFilters`] only. On TWAG
+/// (`tt-trust-campaign`) that is 2004 rows / ~199 KB and ~55 ms round-trip per
+/// call, even when `include_paths` keeps 92 files. Do not add a Cypher prefix
+/// filter unless a test proves both selectors return the same paths.
 pub async fn load_file_parse_records_scoped(
     client: &GraphClient,
     repository_path: &str,

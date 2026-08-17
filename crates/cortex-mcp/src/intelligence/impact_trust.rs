@@ -1,16 +1,20 @@
 //! Uniform refuse/warn policy for high-confidence impact tools when index freshness degrades.
 
 use cortex_core::{
-    compute_parse_completeness, include_paths_are_repository_scope, FileParseRecord,
-    ParseCompleteness,
+    FileParseRecord, ParseCompleteness, compute_parse_completeness,
+    include_paths_are_repository_scope,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Soft threshold: below this, scoped parse completeness limits high-confidence claims.
 ///
 /// Calibrated on TWAG `tt-trust-campaign` (1800/2005 ≈ 0.8978 whole index, C 537/724 ≈ 0.7417,
 /// C++ 23/37 ≈ 0.6216, Rust 694/694). 0.85 keeps whole-TWAG and fully parsed Rust crates
 /// Allowed; C and `concept/` become Limited.
+///
+/// Live File-row read: 199 of 205 parse errors are under `concept/`; outside it, 3 C and
+/// 3 shell. Product `crates/` is fully parsed. Whole-repo `1799/2004 ≈ 0.8977` vs 0.85
+/// leaves a margin of 0.048.
 pub const PARSE_COMPLETENESS_SOFT_THRESHOLD: f64 = 0.85;
 
 /// Hard threshold: below this, scoped parse completeness refuses high-confidence claims.
@@ -19,7 +23,7 @@ pub const PARSE_COMPLETENESS_SOFT_THRESHOLD: f64 = 0.85;
 pub const PARSE_COMPLETENESS_HARD_THRESHOLD: f64 = 0.70;
 
 /// Snapshot these numbers were read from. Revisit if the indexed language mix changes.
-pub const PARSE_COMPLETENESS_CALIBRATION_NOTE: &str = "T20 thresholds calibrated on TWAG tt-trust-campaign snapshot 1800/2005; revisit if the language mix changes";
+pub const PARSE_COMPLETENESS_CALIBRATION_NOTE: &str = "T20 thresholds calibrated on TWAG tt-trust-campaign snapshot 1800/2005 (File-row 1799/2004 ≈ 0.8977, margin 0.048 to soft 0.85; 199/205 parse errors in concept/); revisit if the language mix changes";
 
 /// Machine-readable reason: index freshness is stale.
 pub const REASON_STALE_INDEX: &str = "stale_index";
