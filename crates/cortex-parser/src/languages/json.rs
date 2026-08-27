@@ -12,6 +12,42 @@ fn key_node_id(path: &Path, key_path: &str, line: u32) -> String {
     format!("JsonKey:{}:{}:{}", path.display(), key_path, line)
 }
 
+const IMPORT_KEYS: &[&str] = &[
+    "$ref", "ref", "$schema", "extends", "include", "import", "imports",
+];
+
+fn json_unquote(raw: &str) -> String {
+    raw.trim().trim_matches('"').trim_matches('\'').to_string()
+}
+
+fn json_string_value(source_bytes: &[u8], node: tree_sitter::Node) -> Option<String> {
+    match node.kind() {
+        "string_content" => std::str::from_utf8(&source_bytes[node.byte_range()])
+            .ok()
+            .map(|s| s.to_string()),
+        "string" => std::str::from_utf8(&source_bytes[node.byte_range()])
+            .ok()
+            .map(json_unquote)
+            .filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
+fn collect_json_string_values(source_bytes: &[u8], node: tree_sitter::Node) -> Vec<String> {
+    if let Some(s) = json_string_value(source_bytes, node) {
+        return vec![s];
+    }
+    if node.kind() != "array" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        out.extend(collect_json_string_values(source_bytes, child));
+    }
+    out
+}
+
 pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResult {
     let lang: tree_sitter::Language = tree_sitter_json::LANGUAGE.into();
     let source_bytes = source.as_bytes();
@@ -117,12 +153,28 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
             properties: HashMap::new(),
         });
 
-        // Heuristic import-like edge for common JSON dependency fields.
-        if matches!(
-            key_text.as_str(),
-            "$ref" | "ref" | "extends" | "include" | "import" | "imports"
-        ) {
-            imports.push(key_text);
+        // Graph IMPORTS from the *value* of $ref/import-like keys, not the key name.
+        if IMPORT_KEYS.contains(&key_text.as_str()) {
+            if let Some(value_node) = value_node {
+                for target in collect_json_string_values(source_bytes, value_node) {
+                    if target.is_empty() {
+                        continue;
+                    }
+                    imports.push(target.clone());
+                    edges.push(CodeEdge {
+                        from: file_node_id.clone(),
+                        to: format!("module:{target}"),
+                        kind: EdgeKind::Imports,
+                        properties: [
+                            ("module".to_string(), target),
+                            ("line_number".to_string(), line.to_string()),
+                            ("json_key".to_string(), key_text.clone()),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    });
+                }
+            }
         }
     }
 
@@ -161,6 +213,43 @@ mod tests {
         assert!(result.nodes.iter().any(|n| n.name == "name"));
         assert!(result.nodes.iter().any(|n| n.name == "scripts"));
         assert!(result.nodes.iter().any(|n| n.name == "$ref"));
-        assert!(!result.edges.is_empty());
+        assert!(
+            result.edges.iter().any(|e| {
+                e.kind == cortex_core::EdgeKind::Imports && e.to == "module:./schema.json"
+            }),
+            "JSON $ref must emit File-IMPORTS to the value, not the key; edges={:?}",
+            result.edges
+        );
+        assert!(
+            result.imports.iter().any(|i| i == "./schema.json"),
+            "imports vec should hold the $ref target path; got {:?}",
+            result.imports
+        );
+        assert!(
+            !result.imports.iter().any(|i| i == "$ref"),
+            "key name $ref must not be treated as an import module"
+        );
+    }
+
+    #[test]
+    fn extracts_imports_array_values() {
+        let source = r#"
+            { "imports": ["./a.json", "./b.json"] }
+        "#;
+        let mut parser = Parser::new();
+        let language: tree_sitter::Language = tree_sitter_json::LANGUAGE.into();
+        parser.set_language(&language).expect("set json grammar");
+        let tree = parser.parse(source, None).expect("parse json");
+        let result = extract(source, Path::new("bundle.json"), &tree);
+        assert!(result.imports.iter().any(|i| i == "./a.json"));
+        assert!(result.imports.iter().any(|i| i == "./b.json"));
+        assert_eq!(
+            result
+                .edges
+                .iter()
+                .filter(|e| e.kind == cortex_core::EdgeKind::Imports)
+                .count(),
+            2
+        );
     }
 }

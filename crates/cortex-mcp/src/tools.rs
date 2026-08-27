@@ -209,7 +209,7 @@ const TOOL_METADATA: &[ToolMetadata] = &[
     ),
     bg("vector_index_file", IndexTier::None, PrivacyRisk::Medium),
     bounded_source("vector_search", IndexTier::Vector),
-    bounded_source("vector_search_hybrid", IndexTier::GraphAndVector),
+    bounded_source("vector_search_hybrid", IndexTier::Vector),
     bounded_source("search_across_projects", IndexTier::Vector),
     cheap("vector_index_status", IndexTier::None, false),
     bg(
@@ -479,10 +479,12 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
             avoid_when: vec![
                 "Avoid for pure navigation questions; use quick_info or go_to_definition instead.".to_string(),
                 "Avoid unscoped use on monorepos unless budget and include_paths are set.".to_string(),
+                "Do not treat a stale pack as an edit plan; high_confidence_claims=refused withholds targets.".to_string(),
             ],
             preconditions: vec![
                 "Run check_health and index_status first.".to_string(),
                 "Pass include_paths for the module when known.".to_string(),
+                "Stale index refuses high-confidence edit rows; partial/unknown only disclose.".to_string(),
             ],
             follow_ups: vec!["get_api_contract".to_string(), "get_test_context".to_string(), "get_skeleton".to_string()],
             example: serde_json::json!({"task": "add token refresh to auth client", "include_paths": ["src/auth"], "budget_tokens": 6000, "mode": "feature"}),
@@ -651,13 +653,20 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
         },
         "vector_search" | "vector_search_hybrid" | "search_across_projects" => ToolGuidance {
             name: name.to_string(),
-            summary: "Semantic retrieval for natural-language code discovery.".to_string(),
+            summary: if name == "vector_search_hybrid" {
+                "Vector + lexical/intent RRF hybrid retrieval; optional CALLS neighborhood when FalkorDB is up.".to_string()
+            } else {
+                "Semantic retrieval for natural-language code discovery.".to_string()
+            },
             use_cases: vec![
                 "Find conceptually related code when names are unknown.".to_string(),
                 "Search across projects for similar implementations.".to_string(),
             ],
-            avoid_when: vec!["Avoid if vector_index_status is unhealthy; use find_code or graph tools as fallback.".to_string()],
-            preconditions: vec!["Vector index must exist unless fallback behavior is acceptable.".to_string()],
+            avoid_when: vec![
+                "Avoid if vector_index_status is unhealthy; use find_code or graph tools as fallback.".to_string(),
+                "Do not treat vector_search_hybrid as a graph join; graph_context is enrichment only.".to_string(),
+            ],
+            preconditions: vec!["Vector index must exist. Graph index is optional for hybrid neighborhood counts.".to_string()],
             follow_ups: vec!["get_context_capsule".to_string(), "get_api_contract".to_string()],
             example: serde_json::json!({"query": "token refresh retry logic", "k": 10, "search_type": "hybrid"}),
         },
@@ -684,12 +693,17 @@ pub fn tool_guidance_for(name: &str) -> ToolGuidance {
         },
         "find_dead_code" | "find_clones" => ToolGuidance {
             name: name.to_string(),
-            summary: "Quality analysis for dead code and near-duplicates.".to_string(),
+            summary: if name == "find_dead_code" {
+                "Heuristic unused-code scan (no inbound CALLS). Public items are unreferenced_export, not dead.".to_string()
+            } else {
+                "Quality analysis for dead code and near-duplicates.".to_string()
+            },
             use_cases: vec![
                 "Find unused code candidates for removal.".to_string(),
                 "Hunt duplicated logic via index-time MinHash+LSH.".to_string(),
             ],
             avoid_when: vec![
+                "Do not delete public APIs labeled unreferenced_export; they may be used outside the graph.".to_string(),
                 "find_clones requires clone_detection_enabled at index (otherwise warning + empty).".to_string(),
                 "Broad scans on large repos without filters.".to_string(),
             ],

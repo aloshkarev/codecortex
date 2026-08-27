@@ -48,10 +48,7 @@ def messy_function(a, b, c, d, e, f, g):
     let parse_res = harness
         .parse_code(&file_path, python_code)
         .expect("Parser should parse python");
-    assert!(
-        !parse_res.nodes.is_empty(),
-        "Parser must extract nodes"
-    );
+    assert!(!parse_res.nodes.is_empty(), "Parser must extract nodes");
 
     // 3. Analyzer stage (Code Smell & Maintainability Index)
     let mi = harness.compute_maintainability_index(python_code, Language::Python);
@@ -115,10 +112,7 @@ pub fn calculate_metrics(values: &[f64]) -> f64 {
         .parser_for_path(&file_path)
         .expect("Rust parser required");
     let parse_res = parser.parse(rust_source, &file_path);
-    assert!(
-        parse_res.is_ok(),
-        "Parser must extract function entities"
-    );
+    assert!(parse_res.is_ok(), "Parser must extract function entities");
 
     // 3. ACTION: Record file in incremental indexer
     incremental_indexer.record_file(file_rel, rust_source);

@@ -136,63 +136,114 @@ def field_text(item: dict[str, Any], field: str) -> str:
     return str(cur)
 
 
-def mcp_session_call(method: str, params: dict[str, Any], timeout: float = 120.0) -> dict[str, Any]:
-    init = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "mcp-semantic-audit", "version": "1.0.0"},
-        },
-    }
-    req = {"jsonrpc": "2.0", "id": 2, "method": method, "params": params}
-    proc = subprocess.Popen(
-        [CORTEX_BIN, "mcp", "start"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        env=mcp_env(),
-    )
-    assert proc.stdin and proc.stdout
-    proc.stdin.write(json.dumps(init) + "\n")
-    proc.stdin.flush()
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        remaining = deadline - time.time()
-        if remaining <= 0:
-            break
-        ready, _, _ = select.select([proc.stdout], [], [], min(remaining, 1.0))
-        if not ready:
-            continue
-        line = proc.stdout.readline()
-        if not line:
-            break
+class McpStdioSession:
+    """One long-lived `cortex mcp start` so project scope and response buffers persist."""
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen[str] | None = None
+        self.next_id = 1
+
+    def close(self) -> None:
+        proc = self.proc
+        self.proc = None
+        if proc is None:
+            return
         try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if msg.get("id") == 1:
-            proc.stdin.write(
-                json.dumps(
-                    {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}
-                )
-                + "\n"
-            )
-            proc.stdin.write(json.dumps(req) + "\n")
-            proc.stdin.flush()
-        elif msg.get("id") == 2:
             proc.kill()
             proc.wait(timeout=5)
-            return msg
-    proc.kill()
-    proc.wait(timeout=5)
-    raise TimeoutError(f"MCP call timed out after {timeout:.0f}s: {method}")
+        except Exception:
+            pass
+
+    def _ensure(self) -> subprocess.Popen[str]:
+        if self.proc is not None and self.proc.poll() is None:
+            return self.proc
+        self.close()
+        proc = subprocess.Popen(
+            [CORTEX_BIN, "mcp", "start"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env=mcp_env(),
+        )
+        assert proc.stdin and proc.stdout
+        init_id = self.next_id
+        self.next_id += 1
+        init = {
+            "jsonrpc": "2.0",
+            "id": init_id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "mcp-semantic-audit", "version": "1.0.0"},
+            },
+        }
+        proc.stdin.write(json.dumps(init) + "\n")
+        proc.stdin.flush()
+        msg = self._read_id(proc, init_id, timeout=30.0)
+        if msg.get("error"):
+            self.close()
+            raise RuntimeError(f"MCP initialize failed: {msg['error']}")
+        proc.stdin.write(
+            json.dumps(
+                {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}
+            )
+            + "\n"
+        )
+        proc.stdin.flush()
+        self.proc = proc
+        return proc
+
+    def _read_id(
+        self, proc: subprocess.Popen[str], req_id: int, timeout: float
+    ) -> dict[str, Any]:
+        assert proc.stdout
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            ready, _, _ = select.select([proc.stdout], [], [], min(remaining, 1.0))
+            if not ready:
+                continue
+            line = proc.stdout.readline()
+            if not line:
+                break
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("id") == req_id:
+                return msg
+        raise TimeoutError(f"MCP call timed out after {timeout:.0f}s (id={req_id})")
+
+    def call(
+        self, method: str, params: dict[str, Any], timeout: float = 120.0
+    ) -> dict[str, Any]:
+        proc = self._ensure()
+        assert proc.stdin
+        req_id = self.next_id
+        self.next_id += 1
+        proc.stdin.write(
+            json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            + "\n"
+        )
+        proc.stdin.flush()
+        return self._read_id(proc, req_id, timeout)
 
 
-def parse_tool_body(msg: dict[str, Any]) -> dict[str, Any] | None:
+_SESSION: McpStdioSession | None = None
+
+
+def mcp_session_call(method: str, params: dict[str, Any], timeout: float = 120.0) -> dict[str, Any]:
+    global _SESSION
+    if _SESSION is None:
+        _SESSION = McpStdioSession()
+    return _SESSION.call(method, params, timeout)
+
+
+def parse_tool_body(msg: dict[str, Any], unwrap_buffered: bool = True) -> dict[str, Any] | None:
     if msg.get("error"):
         return {"_rpc_error": msg["error"]}
     result = msg.get("result")
@@ -208,9 +259,52 @@ def parse_tool_body(msg: dict[str, Any]) -> dict[str, Any] | None:
         return {}
     try:
         parsed = json.loads(text)
-        return parsed if isinstance(parsed, dict) else {"_value": parsed}
+        body = parsed if isinstance(parsed, dict) else {"_value": parsed}
     except json.JSONDecodeError:
         return {"raw": text[:500]}
+    if unwrap_buffered and get_at(body, "data/buffered") is True:
+        rid = get_at(body, "data/response_id")
+        nbytes = get_at(body, "data/original_bytes") or 0
+        try:
+            nbytes_i = int(nbytes)
+        except (TypeError, ValueError):
+            nbytes_i = 0
+        if nbytes_i <= 0:
+            return body
+        peek_args: dict[str, Any] = {"lines": 100000}
+        if rid:
+            peek_args["response_id"] = rid
+        peek_msg = mcp_session_call(
+            "tools/call",
+            {"name": "ctx_peek", "arguments": peek_args},
+            timeout=60.0,
+        )
+        inner = parse_tool_body(peek_msg, unwrap_buffered=False) or {}
+        raw = get_at(inner, "data/preview")
+        if not (isinstance(raw, str) and raw.strip()) and nbytes_i > 0:
+            slice_msg = mcp_session_call(
+                "tools/call",
+                {
+                    "name": "ctx_slice",
+                    "arguments": {
+                        "from": 0,
+                        "to": nbytes_i,
+                        **({"response_id": rid} if rid else {}),
+                    },
+                },
+                timeout=60.0,
+            )
+            inner = parse_tool_body(slice_msg, unwrap_buffered=False) or {}
+            raw = get_at(inner, "data/slice")
+        if isinstance(raw, str) and raw.strip():
+            try:
+                restored = json.loads(raw)
+            except json.JSONDecodeError:
+                return body
+            if isinstance(restored, dict):
+                return restored
+            return {"_value": restored}
+    return body
 
 
 def eval_assertion(body: dict[str, Any], assertion: dict[str, Any]) -> str | None:
@@ -230,6 +324,17 @@ def eval_assertion(body: dict[str, Any], assertion: dict[str, Any]) -> str | Non
         val = get_at(body, assertion["path"])
         if val is None:
             return f"missing path {assertion['path']}"
+        return None
+    if kind == "absent":
+        val = get_at(body, assertion["path"])
+        if val is True or (val is not None and val is not False):
+            return f"path {assertion['path']} should be absent (not a 1KiB buffer pointer), got {val!r}"
+        return None
+    if kind == "one_of":
+        val = get_at(body, assertion["path"])
+        allowed = assertion.get("values", [])
+        if val not in allowed:
+            return f"path {assertion['path']}: {val!r} not in {allowed}"
         return None
     if kind == "min_length":
         val = get_at(body, assertion["path"])
@@ -691,6 +796,8 @@ def main() -> int:
         + "\n"
     )
     print(f"\nWrote {LEDGER_PATH} ({broken} BROKEN)", file=sys.stderr)
+    if _SESSION is not None:
+        _SESSION.close()
     return 1 if broken else 0
 
 

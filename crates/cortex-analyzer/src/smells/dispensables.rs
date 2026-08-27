@@ -18,7 +18,9 @@ use super::language::{
 use crate::context::ProjectAnalysisContext;
 use crate::{CodeSmell, Severity, SmellConfig, SmellType};
 use crate::{DuplicationConfig, DuplicationDetector};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Detect excessive comments - code that needs comments to be understood
 pub fn detect_comments(source: &str, file_path: &str, config: &SmellConfig) -> Vec<CodeSmell> {
@@ -192,7 +194,41 @@ pub fn detect_duplicate_code(
     smells
 }
 
+thread_local! {
+    static PROJECT_DUP_CACHE: RefCell<Option<(usize, Arc<Vec<crate::DuplicateBlock>>)>> =
+        const { RefCell::new(None) };
+}
+
+fn cached_project_duplicates(
+    context: &ProjectAnalysisContext,
+    config: &SmellConfig,
+) -> Arc<Vec<crate::DuplicateBlock>> {
+    let key = context.symbols() as *const _ as usize;
+    PROJECT_DUP_CACHE.with(|slot| {
+        let hit = slot
+            .borrow()
+            .as_ref()
+            .and_then(|(cached_key, blocks)| (*cached_key == key).then(|| Arc::clone(blocks)));
+        if let Some(blocks) = hit {
+            return blocks;
+        }
+        let detector = DuplicationDetector::with_config(DuplicationConfig {
+            min_lines: config.min_duplicate_lines.max(2),
+            min_tokens: config.min_duplicate_tokens.max(10),
+            similarity_threshold: config.min_duplicate_similarity,
+            ignore_whitespace: true,
+            normalize_identifiers: true,
+        });
+        let blocks = Arc::new(detector.detect_project_wide(context));
+        *slot.borrow_mut() = Some((key, Arc::clone(&blocks)));
+        blocks
+    })
+}
+
 /// Detect duplicate code with project-wide context.
+///
+/// Project-wide LSH/scan is cached per `ProjectSymbolIndex` so a directory scan
+/// that calls this once per file does not re-read the whole repo for each file.
 pub fn detect_duplicate_code_with_context(
     source: &str,
     file_path: &str,
@@ -201,17 +237,9 @@ pub fn detect_duplicate_code_with_context(
 ) -> Vec<CodeSmell> {
     let mut smells = detect_duplicate_code(source, file_path, config);
 
-    let detector = DuplicationDetector::with_config(DuplicationConfig {
-        min_lines: config.min_duplicate_lines.max(2),
-        min_tokens: config.min_duplicate_tokens.max(10),
-        similarity_threshold: config.min_duplicate_similarity,
-        ignore_whitespace: true,
-        normalize_identifiers: true,
-    });
-
-    let duplicates = detector.detect_project_wide(context);
+    let duplicates = cached_project_duplicates(context, config);
     let mut seen = HashSet::new();
-    for dup in duplicates {
+    for dup in duplicates.iter() {
         let (line_number, other_file) = if dup.location1.file_path == file_path {
             (
                 dup.location1.start_line as u32,
@@ -1302,5 +1330,88 @@ def never_used():
                 && s.symbol_name == "never_used"
                 && s.message.contains("no callers in the project")
         }));
+    }
+
+    #[test]
+    fn project_wide_duplicate_scan_is_cached_across_files() {
+        use crate::context::SymbolLocation;
+
+        let base = std::env::temp_dir().join(format!(
+            "dup-cache-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).expect("create temp dir");
+        let file_a = base.join("a.rs");
+        let file_b = base.join("b.rs");
+        let shared = r#"
+fn same_logic(x: i32) -> i32 {
+    let y = x + 1;
+    let z = y * 2;
+    z - 3
+}
+"#;
+        std::fs::write(&file_a, shared).expect("write a");
+        std::fs::write(&file_b, shared).expect("write b");
+
+        let mut definitions: HashMap<String, Vec<SymbolLocation>> = HashMap::new();
+        definitions.insert(
+            "same_logic_a".into(),
+            vec![SymbolLocation {
+                file_path: file_a.display().to_string(),
+                line_number: 1,
+                kind: "FUNCTION".into(),
+            }],
+        );
+        definitions.insert(
+            "same_logic_b".into(),
+            vec![SymbolLocation {
+                file_path: file_b.display().to_string(),
+                line_number: 1,
+                kind: "FUNCTION".into(),
+            }],
+        );
+        let context = crate::ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            definitions,
+            ..Default::default()
+        });
+        let config = SmellConfig {
+            min_duplicate_lines: 2,
+            min_duplicate_tokens: 4,
+            min_duplicate_similarity: 0.8,
+            ..SmellConfig::default()
+        };
+
+        let first = detect_duplicate_code_with_context(
+            shared,
+            &file_a.display().to_string(),
+            &config,
+            &context,
+        );
+        assert!(
+            first
+                .iter()
+                .any(|s| s.smell_type == SmellType::DuplicateCode),
+            "expected project-wide duplicate on first scan, got {first:?}"
+        );
+
+        // If the cache works, a second call still reports after sources are gone.
+        let _ = std::fs::remove_file(&file_a);
+        let _ = std::fs::remove_file(&file_b);
+        let second = detect_duplicate_code_with_context(
+            shared,
+            &file_b.display().to_string(),
+            &config,
+            &context,
+        );
+        let _ = std::fs::remove_dir(&base);
+        assert!(
+            second
+                .iter()
+                .any(|s| s.smell_type == SmellType::DuplicateCode),
+            "second scan must reuse cached project-wide duplicates; got {second:?}"
+        );
     }
 }

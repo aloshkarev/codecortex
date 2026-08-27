@@ -228,11 +228,7 @@ impl ArchitectureAnalyzer {
         let coupling = if opts.granularity != ModuleGranularity::Directory
             || !self.context.symbols().call_path_edges.is_empty()
         {
-            build_coupling_for_granularity(
-                &self.context,
-                opts.granularity,
-                &crate_roots,
-            )
+            build_coupling_for_granularity(&self.context, opts.granularity, &crate_roots)
         } else {
             CouplingAnalyzer::from_context(&self.context)
         };
@@ -264,9 +260,8 @@ impl ArchitectureAnalyzer {
         };
         let files_per_module = if unlimited { 16 } else { 8 };
 
-        let key_for = |path: &str| {
-            module_key_with_granularity(path, &repo, opts.granularity, &crate_roots)
-        };
+        let key_for =
+            |path: &str| module_key_with_granularity(path, &repo, opts.granularity, &crate_roots);
 
         let all_modules: HashSet<String> = {
             let mut set = coupling.known_modules();
@@ -311,12 +306,10 @@ impl ArchitectureAnalyzer {
         for module in &all_modules {
             let coupling_m = coupling.analyze_coupling(module);
             let (type_count, abstract_type_count) = coupling.type_counts_for(module);
-            let zone =
-                ArchitectureZone::classify(coupling_m.abstractness, coupling_m.instability);
+            let zone = ArchitectureZone::classify(coupling_m.abstractness, coupling_m.instability);
             let (ca_internal, ce_internal) = coupling.internal_coupling(module, &all_modules);
 
-            let (methods, fields) =
-                methods_and_fields_for_module(&self.context, module, &key_for);
+            let (methods, fields) = methods_and_fields_for_module(&self.context, module, &key_for);
             let (cohesion_score, lcom, cohesion_basis) =
                 compute_module_cohesion(&self.context, module, &methods, &fields, &coupling);
 
@@ -476,9 +469,7 @@ impl ArchitectureAnalyzer {
         let circular_dependencies: Vec<Vec<String>> = coupling
             .find_circular_dependencies()
             .into_iter()
-            .filter(|cycle| {
-                !cycle.is_empty() && cycle.iter().all(|m| all_modules.contains(m))
-            })
+            .filter(|cycle| !cycle.is_empty() && cycle.iter().all(|m| all_modules.contains(m)))
             .take(cycle_cap)
             .collect();
 
@@ -489,7 +480,11 @@ impl ArchitectureAnalyzer {
             .filter(|m| all_modules.contains(m))
             .collect();
 
-        let summary = build_summary(&modules, circular_dependencies.len(), unstable_modules.len());
+        let summary = build_summary(
+            &modules,
+            circular_dependencies.len(),
+            unstable_modules.len(),
+        );
         let system_coupling_score = if modules.is_empty() {
             0.0
         } else {
@@ -602,18 +597,18 @@ fn normalize_path_filters(raw: &[String], repository_path: &str) -> Vec<String> 
     use crate::coupling::repo_relative_path;
     raw.iter()
         .map(|p| {
-            let t = p.replace('\\', "/").trim().trim_end_matches('/').to_string();
+            let t = p
+                .replace('\\', "/")
+                .trim()
+                .trim_end_matches('/')
+                .to_string();
             if t.is_empty() || t == "." {
                 return String::new();
             }
             // Absolute → repo-relative when possible.
             if t.starts_with('/') || (t.len() > 2 && t.as_bytes()[1] == b':') {
                 let rel = repo_relative_path(&t, repository_path);
-                if rel.starts_with("external:") {
-                    t
-                } else {
-                    rel
-                }
+                if rel.starts_with("external:") { t } else { rel }
             } else {
                 t.trim_start_matches("./").to_string()
             }
@@ -908,8 +903,34 @@ mod tests {
             ..Default::default()
         });
         let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 3, 0);
-        assert_eq!(report.modules.len(), 3, "top_n=3 must cap even if budget_tokens=0");
+        assert_eq!(
+            report.modules.len(),
+            3,
+            "top_n=3 must cap even if budget_tokens=0"
+        );
         assert!(report.metric_guide.is_some());
+    }
+
+    #[test]
+    fn top_n_zero_with_nonzero_budget_still_caps() {
+        let mut module_dependencies: HashMap<String, HashSet<String>> = HashMap::new();
+        for i in 0..10 {
+            module_dependencies.insert(
+                format!("m{i}"),
+                HashSet::from([format!("m{}", (i + 1) % 10)]),
+            );
+        }
+        let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            module_dependencies,
+            ..Default::default()
+        });
+        // budget_tokens=200 → cap 200/50 = 4 even when top_n is 0.
+        let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 0, 200);
+        assert_eq!(
+            report.modules.len(),
+            4,
+            "top_n=0 with budget_tokens=200 must cap, not treat OR-zero as unlimited"
+        );
     }
 
     #[test]
@@ -1129,10 +1150,7 @@ mod tests {
             },
         ];
         let mut module_dependencies: HashMap<String, HashSet<String>> = HashMap::new();
-        module_dependencies.insert(
-            "src/leaf".into(),
-            HashSet::from([String::from("src/core")]),
-        );
+        module_dependencies.insert("src/leaf".into(), HashSet::from([String::from("src/core")]));
 
         let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
             module_dependencies,
@@ -1207,8 +1225,14 @@ mod tests {
             .iter()
             .find(|m| m.module == "crates/b/src")
             .expect("module b");
-        assert!(a.ce > 0, "expected efferent coupling from call-derived deps");
-        assert!(b.ca > 0, "expected afferent coupling from call-derived deps");
+        assert!(
+            a.ce > 0,
+            "expected efferent coupling from call-derived deps"
+        );
+        assert!(
+            b.ca > 0,
+            "expected afferent coupling from call-derived deps"
+        );
     }
 
     #[test]
@@ -1285,11 +1309,7 @@ mod tests {
         let context = ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
             field_accesses,
             definitions,
-            all_functions: HashSet::from([
-                "get_name".into(),
-                "set_name".into(),
-                "get_age".into(),
-            ]),
+            all_functions: HashSet::from(["get_name".into(), "set_name".into(), "get_age".into()]),
             ..Default::default()
         });
         let report = ArchitectureAnalyzer::from_context(context).analyze(&[], 20, 4000);

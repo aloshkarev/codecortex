@@ -352,3 +352,195 @@ fn imported_cross_crate_call_resolves_real_edge() {
     );
     assert_eq!(decision, ResolveDecision::Resolved(helper.id.clone()));
 }
+
+/// Same-file unique bare names rewire; two impl `new` / `analyze` stay CallTarget
+/// (must not collapse to a random unique Function).
+#[test]
+fn overloads_stay_call_target_unique_helper_rewires() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let src = root.join("src");
+    fs::create_dir_all(&src).unwrap();
+    let source = r#"
+        pub struct Foo;
+        pub struct Bar;
+        impl Foo {
+            pub fn new() -> Self { Foo }
+            pub fn analyze(&self) {}
+        }
+        impl Bar {
+            pub fn new() -> Self { Bar }
+            pub fn analyze(&self) {}
+        }
+        pub fn helper() {}
+        fn run() {
+            helper();
+            Foo::new();
+            Bar::new();
+            Foo {}.analyze();
+        }
+    "#;
+    fs::write(src.join("lib.rs"), source).unwrap();
+
+    let registry = ParserRegistry::new();
+    let file = parse_rs(&registry, &src.join("lib.rs"), source);
+
+    let helper = file
+        .nodes
+        .iter()
+        .find(|n| n.name == "helper" && n.kind == EntityKind::Function)
+        .expect("helper");
+    let helper_calls: Vec<_> = file
+        .edges
+        .iter()
+        .filter(|e| {
+            e.kind == EdgeKind::Calls
+                && e.properties.get("callee_name").map(String::as_str) == Some("helper")
+        })
+        .collect();
+    assert!(
+        helper_calls.iter().any(|e| e.to == helper.id),
+        "same-file unique helper() must rewire to Function, calls={helper_calls:?}"
+    );
+
+    let new_calls: Vec<_> = file
+        .edges
+        .iter()
+        .filter(|e| {
+            e.kind == EdgeKind::Calls
+                && e.properties.get("callee_name").map(String::as_str) == Some("new")
+        })
+        .collect();
+    assert!(
+        new_calls.len() >= 2,
+        "expected Foo::new and Bar::new calls, got {new_calls:?}"
+    );
+    for e in &new_calls {
+        assert!(
+            e.to.starts_with("call_target:"),
+            "overloaded new must stay CallTarget, got to={} edge={e:?}",
+            e.to
+        );
+        assert_ne!(e.to, helper.id);
+    }
+
+    let analyze_calls: Vec<_> = file
+        .edges
+        .iter()
+        .filter(|e| {
+            e.kind == EdgeKind::Calls
+                && e.properties.get("callee_name").map(String::as_str) == Some("analyze")
+        })
+        .collect();
+    assert!(
+        !analyze_calls.is_empty(),
+        "expected analyze() call sites, edges={:?}",
+        file.edges
+            .iter()
+            .filter(|e| e.kind == EdgeKind::Calls)
+            .collect::<Vec<_>>()
+    );
+    for e in &analyze_calls {
+        assert!(
+            e.to.starts_with("call_target:"),
+            "overloaded analyze must stay CallTarget, got to={}",
+            e.to
+        );
+    }
+}
+
+#[test]
+fn unique_function_new_does_not_absorb_method_overloads() {
+    use cortex_graph::call_resolve::{
+        CallSite, CalleeCandidate, ResolveDecision, decide_call_target, unique_id,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    let impls = r#"
+        pub struct A;
+        pub struct B;
+        impl A { pub fn new() -> Self { A } }
+        impl B { pub fn new() -> Self { B } }
+        pub fn new() {}
+    "#;
+    fs::write(root.join("src/lib.rs"), impls).unwrap();
+
+    let registry = ParserRegistry::new();
+    let file = parse_rs(&registry, &root.join("src/lib.rs"), impls);
+    let methods: Vec<_> = file
+        .nodes
+        .iter()
+        .filter(|n| n.name == "new" && n.kind == EntityKind::Method)
+        .collect();
+    let func = file
+        .nodes
+        .iter()
+        .find(|n| n.name == "new" && n.kind == EntityKind::Function)
+        .expect("unique Function new");
+    assert!(methods.len() >= 2, "need two impl new, got {methods:?}");
+
+    let mut cands: Vec<CalleeCandidate> = methods
+        .iter()
+        .map(|n| CalleeCandidate {
+            id: n.id.clone(),
+            path: n.path.clone().unwrap_or_default(),
+            parent_type: n.properties.get("parent_type").cloned().unwrap_or_default(),
+        })
+        .collect();
+    cands.push(CalleeCandidate {
+        id: func.id.clone(),
+        path: func.path.clone().unwrap_or_default(),
+        parent_type: String::new(),
+    });
+
+    let decision = decide_call_target(
+        &CallSite {
+            caller_path: file.path.as_str(),
+            callee_name: "new",
+            callee_qualifier: "",
+            callee_import: "",
+            callee_kind: "method",
+        },
+        &cands,
+        |_| false,
+        unique_id,
+    );
+    assert_ne!(
+        decision,
+        ResolveDecision::Resolved(func.id.clone()),
+        "method new must not resolve to the unique Function new"
+    );
+    assert!(
+        matches!(
+            decision,
+            ResolveDecision::Ambiguous | ResolveDecision::Unresolved
+        ),
+        "overloads stay CallTarget, got {decision:?}"
+    );
+
+    let qualified = decide_call_target(
+        &CallSite {
+            caller_path: file.path.as_str(),
+            callee_name: "new",
+            callee_qualifier: "A",
+            callee_import: "",
+            callee_kind: "qualified",
+        },
+        &cands,
+        |_| false,
+        unique_id,
+    );
+    let a_id = methods
+        .iter()
+        .find(|n| n.properties.get("parent_type").map(String::as_str) == Some("A"))
+        .map(|n| n.id.as_str());
+    if let Some(id) = a_id {
+        assert_eq!(
+            qualified,
+            ResolveDecision::Resolved(id.to_string()),
+            "A::new should qualify via parent_type"
+        );
+    }
+}

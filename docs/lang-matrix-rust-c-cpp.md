@@ -43,7 +43,8 @@ Bare `impl Type` is **not** a Module entity (re-index old graphs).
 
 | API | Function \| Method |
 | --- | --- |
-| dead_code, complexity, entry_points | ✓ |
+| dead_code, complexity | ✓ |
+| entry_points / unused_imports | library-only heuristics (no CLI/MCP) |
 | find_tests / find_tests_for | ✓ (+ is_test, GTest prefixes, `*_test.cc`) |
 | overrides, call_chain | ✓ |
 | find_in_module, find_similar, analyze_module | ✓ |

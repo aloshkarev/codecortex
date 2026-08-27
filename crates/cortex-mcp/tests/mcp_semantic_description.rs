@@ -126,6 +126,48 @@ fn tool_description_matches_oracle_claims() {
 }
 
 #[test]
+fn index_status_oracle_rejects_buffered_freshness() {
+    let text = std::fs::read_to_string(oracles_path()).expect("read oracles");
+    let doc: serde_json::Value = serde_json::from_str(&text).expect("parse");
+    let oracles = doc
+        .get("oracles")
+        .and_then(|v| v.as_array())
+        .expect("oracles array");
+    let idx = oracles
+        .iter()
+        .find(|o| o.get("tool").and_then(|t| t.as_str()) == Some("index_status"))
+        .expect("index_status oracle");
+    let assertions = idx
+        .get("assertions")
+        .and_then(|v| v.as_array())
+        .expect("assertions");
+    let kinds_paths: Vec<(String, String)> = assertions
+        .iter()
+        .filter_map(|a| {
+            Some((
+                a.get("type")?.as_str()?.to_string(),
+                a.get("path")
+                    .and_then(|p| p.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            ))
+        })
+        .collect();
+    assert!(
+        kinds_paths
+            .iter()
+            .any(|(k, p)| k == "absent" && p == "data/buffered"),
+        "index_status must forbid data/buffered (1KiB pointer hides freshness): {kinds_paths:?}"
+    );
+    assert!(
+        kinds_paths
+            .iter()
+            .any(|(k, p)| k == "exists" && p == "data/freshness/graph"),
+        "index_status must require data/freshness/graph: {kinds_paths:?}"
+    );
+}
+
+#[test]
 fn oracles_cover_all_exported_tools() {
     let path = oracles_path();
     let text = std::fs::read_to_string(&path).expect("read oracles");

@@ -546,7 +546,12 @@ async fn test_tier1_fa7_a2a_role_cards_and_manifest() {
     let manifest = registry.get("analyzer");
     assert!(manifest.is_none() || registry.warnings().is_empty());
 
-    let card = role_agent_card(cortex_a2a::roles::AgentRole::Validator, &a2a_config, "http://localhost:8080", &[]);
+    let card = role_agent_card(
+        cortex_a2a::roles::AgentRole::Validator,
+        &a2a_config,
+        "http://localhost:8080",
+        &[],
+    );
     assert!(!card.name.is_empty());
 }
 

@@ -97,7 +97,11 @@ async fn similar_and_shared_deps_are_honestly_empty_with_one_repo() {
         .find_similar_across_repos(&graph, 1)
         .await
         .expect("raw find_similar_across_repos");
-    eprintln!("raw similar min_repos=1 rows={} sample={:?}", raw.len(), raw.first());
+    eprintln!(
+        "raw similar min_repos=1 rows={} sample={:?}",
+        raw.len(),
+        raw.first()
+    );
 
     let cross = CrossProjectAnalyzer::new(graph);
     let similar = cross

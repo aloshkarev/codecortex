@@ -460,9 +460,7 @@ impl CouplingAnalyzer {
             if let Some(neighbors) = deps.get(v) {
                 for w in neighbors {
                     if !indices.contains_key(w) {
-                        strongconnect(
-                            w, deps, index, stack, on_stack, indices, lowlink, sccs,
-                        );
+                        strongconnect(w, deps, index, stack, on_stack, indices, lowlink, sccs);
                         let lw = *lowlink.get(w).unwrap_or(&usize::MAX);
                         let lv = *lowlink.get(v).unwrap_or(&usize::MAX);
                         lowlink.insert(v.to_string(), lv.min(lw));
@@ -484,9 +482,7 @@ impl CouplingAnalyzer {
                         break;
                     }
                 }
-                let has_self_loop = deps
-                    .get(v)
-                    .is_some_and(|ns| ns.contains(v));
+                let has_self_loop = deps.get(v).is_some_and(|ns| ns.contains(v));
                 if comp.len() > 1 || has_self_loop {
                     sccs.push(comp);
                 }
@@ -683,9 +679,7 @@ pub fn discover_crate_roots(repository_path: &str) -> Vec<String> {
                 is_pkg = true;
             }
         }
-        if is_pkg
-            && let Ok(rel) = dir.strip_prefix(root)
-        {
+        if is_pkg && let Ok(rel) = dir.strip_prefix(root) {
             let key = rel.to_string_lossy().replace('\\', "/");
             if key.is_empty() {
                 roots.push(".".to_string());

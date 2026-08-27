@@ -456,16 +456,19 @@ pub fn extract_all(
                     .find(|n| n.id == *fn_id)
                     .and_then(|n| n.properties.get("parent_type").cloned());
             }
-            // Resolve same-file calls only when the name is unique in this file.
-            // Ambiguous names and cross-file calls use call_target: placeholders
-            // (resolved later by the indexer post-processing pass).
-            let to_id = local_fn_ids.get(&callee).cloned().unwrap_or_else(|| {
-                if let Some(ref q) = qualifier {
-                    format!("call_target:{q}::{callee}")
-                } else {
-                    format!("call_target:{callee}")
-                }
-            });
+            // Same-file unique *bare* names rewire to the local Function/Method.
+            // Qualified calls (`Type::new`, `crate::fn`) stay `call_target:` even
+            // when a unique same-file `new` exists — otherwise `Other::new()` is
+            // stolen by a random unique Function. Indexer resolves via parent_type/import.
+            let to_id = if qualifier.as_ref().is_none() {
+                local_fn_ids
+                    .get(&callee)
+                    .cloned()
+                    .unwrap_or_else(|| format!("call_target:{callee}"))
+            } else {
+                let q = qualifier.as_deref().unwrap_or("");
+                format!("call_target:{q}::{callee}")
+            };
             let mut props = HashMap::new();
             props.insert("callee_name".into(), callee.clone());
             props.insert("line_number".into(), line.to_string());
@@ -810,6 +813,17 @@ pub fn is_call_expression_callee(node: Node<'_>) -> bool {
         current = Some(parent);
     }
     false
+}
+
+/// Stamp `parent_type` on the node that matches `name` + `line`.
+pub fn stamp_parent_type(nodes: &mut [CodeNode], name: &str, line: u32, parent_type: &str) {
+    if let Some(n) = nodes
+        .iter_mut()
+        .find(|n| n.name == name && n.line_number == Some(line))
+    {
+        n.properties
+            .insert("parent_type".into(), parent_type.to_string());
+    }
 }
 
 /// Drop free-function nodes that were also extracted as methods (same name+line+path).

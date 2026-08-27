@@ -2,8 +2,10 @@
 
 use cortex_core::{CortexConfig, GitOperations};
 use cortex_graph::{GraphClient, is_branch_index_current};
-use cortex_indexer::{IndexChangePlan, Indexer};
+use cortex_indexer::{DeletedPathsHookHandle, IndexChangePlan, Indexer};
+use cortex_mcp::{VectorDeletedPathsHook, VectorService};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub fn find_git_repository_root(path: &Path) -> Option<PathBuf> {
     cortex_core::find_git_repository_root(path)
@@ -20,6 +22,23 @@ pub fn resolve_git_context(path: &Path) -> Option<(PathBuf, String, String)> {
     Some((repo_root, branch, commit))
 }
 
+/// Same vector-eviction hook MCP uses after graph FileTombstones.
+pub async fn vector_deleted_paths_hook_from_config(
+    config: &CortexConfig,
+) -> Option<DeletedPathsHookHandle> {
+    match VectorService::from_config(config).await {
+        Ok(service) => Some(Arc::new(VectorDeletedPathsHook::new(Arc::new(service)))),
+        Err(_) => None,
+    }
+}
+
+pub async fn indexer_with_vector_eviction(mut indexer: Indexer, config: &CortexConfig) -> Indexer {
+    if let Some(hook) = vector_deleted_paths_hook_from_config(config).await {
+        indexer = indexer.with_deleted_paths_hook(hook);
+    }
+    indexer
+}
+
 pub async fn index_with_git_context(
     config: &CortexConfig,
     path: &Path,
@@ -31,12 +50,16 @@ pub async fn index_with_git_context(
     graph_repository_path: Option<&str>,
 ) -> anyhow::Result<(cortex_indexer::IndexReport, Option<PathBuf>)> {
     let client = GraphClient::connect(config).await?;
-    let indexer = Indexer::from_cortex_config_with_scan_extras(
-        client,
+    let indexer = indexer_with_vector_eviction(
+        Indexer::from_cortex_config_with_scan_extras(
+            client,
+            config,
+            extra_include_files,
+            extra_exclude_patterns,
+        )?,
         config,
-        extra_include_files,
-        extra_exclude_patterns,
-    )?;
+    )
+    .await;
 
     if let Some((repo_root, branch, commit)) = resolve_git_context(path) {
         let graph_root = cortex_core::graph_repository_path_for_index(path, graph_repository_path);
@@ -229,6 +252,7 @@ pub async fn auto_index_project_current_branch_best_effort(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cortex_indexer::DeletedPathsHook;
 
     #[test]
     fn graph_repository_scope_matches_core_helper() {
@@ -248,6 +272,26 @@ mod tests {
             find_git_repository_root(&dir),
             cortex_core::find_git_repository_root(&dir)
         );
+    }
+
+    #[tokio::test]
+    async fn vector_deleted_paths_hook_opens_local_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = CortexConfig::default();
+        config.llm.provider = "test".to_string();
+        config.vector.store_path = dir.path().join("lance");
+        let hook = vector_deleted_paths_hook_from_config(&config)
+            .await
+            .expect("CLI must reuse MCP VectorDeletedPathsHook when the vector store can open");
+        let evicted = DeletedPathsHook::on_deleted_paths(
+            hook.as_ref(),
+            "/repo",
+            Some("main"),
+            &["src/gone.rs".to_string()],
+        )
+        .await
+        .expect("empty-store evict is success");
+        assert_eq!(evicted, 0);
     }
 
     #[test]

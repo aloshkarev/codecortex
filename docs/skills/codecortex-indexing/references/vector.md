@@ -5,7 +5,7 @@
 Index vectors when agents need:
 
 - Natural-language code discovery (`vector_search`)
-- Hybrid graph + semantic retrieval (`vector_search_hybrid`)
+- Hybrid vector + lexical RRF retrieval (`vector_search_hybrid`; optional CALLS neighborhood)
 - Cross-project semantic search (`search_across_projects`, `find_similar_across_projects`)
 
 Graph-only tasks (callers, dead code, structural diff) do **not** require a vector index.
@@ -25,7 +25,7 @@ Status: `vector_index_status` (MCP) or `cortex stats` (CLI).
 | Tool | Minimum tier |
 | --- | --- |
 | `vector_search` | `vector` |
-| `vector_search_hybrid` | `graph_and_vector` |
+| `vector_search_hybrid` | `vector` |
 | `find_similar_across_projects` | `graph_and_vector` |
 | `search_across_projects` | `vector` |
 

@@ -9,6 +9,26 @@ use crate::context::ProjectAnalysisContext;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+
+type ProjectDupCacheKey = (usize, usize, usize, u64, bool, bool);
+
+fn project_wide_dup_cache() -> &'static Mutex<HashMap<ProjectDupCacheKey, Arc<Vec<DuplicateBlock>>>>
+{
+    static CACHE: OnceLock<Mutex<HashMap<ProjectDupCacheKey, Arc<Vec<DuplicateBlock>>>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn duplication_config_key(config: &DuplicationConfig) -> (usize, usize, u64, bool, bool) {
+    (
+        config.min_lines,
+        config.min_tokens,
+        config.similarity_threshold.to_bits(),
+        config.ignore_whitespace,
+        config.normalize_identifiers,
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceLanguage {
@@ -436,7 +456,36 @@ impl DuplicationDetector {
     }
 
     /// Detect duplicates across all source files known by project context.
+    ///
+    /// Results are cached per `(symbol-index identity, DuplicationConfig)` so callers that
+    /// invoke this once per file (smell scan) do not re-read the whole project each time.
     pub fn detect_project_wide(&self, context: &ProjectAnalysisContext) -> Vec<DuplicateBlock> {
+        let (cfg_lines, cfg_tokens, cfg_sim, cfg_ws, cfg_norm) =
+            duplication_config_key(&self.config);
+        let cache_key = (
+            Arc::as_ptr(context.symbols_arc()) as usize,
+            cfg_lines,
+            cfg_tokens,
+            cfg_sim,
+            cfg_ws,
+            cfg_norm,
+        );
+        if let Ok(cache) = project_wide_dup_cache().lock()
+            && let Some(hit) = cache.get(&cache_key)
+        {
+            return hit.as_ref().clone();
+        }
+        let computed = Arc::new(self.detect_project_wide_uncached(context));
+        if let Ok(mut cache) = project_wide_dup_cache().lock() {
+            cache.insert(cache_key, computed.clone());
+        }
+        computed.as_ref().clone()
+    }
+
+    fn detect_project_wide_uncached(
+        &self,
+        context: &ProjectAnalysisContext,
+    ) -> Vec<DuplicateBlock> {
         let mut file_paths: HashSet<String> = HashSet::new();
         for locations in context.symbols().definitions.values() {
             for location in locations {
@@ -845,5 +894,75 @@ fn same_logic(x: i32) -> i32 {
         let _ = std::fs::remove_file(&file_a);
         let _ = std::fs::remove_file(&file_b);
         let _ = std::fs::remove_dir(&base);
+    }
+
+    #[test]
+    fn detect_project_wide_second_call_reuses_cache_without_rereading_files() {
+        let base = std::env::temp_dir().join(format!(
+            "dup-project-wide-cache-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).expect("create temp dir");
+
+        let file_a = base.join("a.rs");
+        let file_b = base.join("b.rs");
+        let shared = r#"
+fn same_logic(x: i32) -> i32 {
+    let y = x + 1;
+    let z = y * 2;
+    z - 3
+}
+"#;
+        std::fs::write(&file_a, shared).expect("write file a");
+        std::fs::write(&file_b, shared).expect("write file b");
+
+        let mut definitions: HashMap<String, Vec<SymbolLocation>> = HashMap::new();
+        definitions.insert(
+            "same_logic_a".to_string(),
+            vec![SymbolLocation {
+                file_path: file_a.display().to_string(),
+                line_number: 1,
+                kind: "FUNCTION".to_string(),
+            }],
+        );
+        definitions.insert(
+            "same_logic_b".to_string(),
+            vec![SymbolLocation {
+                file_path: file_b.display().to_string(),
+                line_number: 1,
+                kind: "FUNCTION".to_string(),
+            }],
+        );
+
+        let context = crate::ProjectAnalysisContext::from_symbols_for_tests(ProjectSymbolIndex {
+            definitions,
+            ..Default::default()
+        });
+        let detector = DuplicationDetector::with_config(DuplicationConfig {
+            min_lines: 2,
+            min_tokens: 4,
+            similarity_threshold: 0.8,
+            ignore_whitespace: true,
+            normalize_identifiers: false,
+        });
+        let first = detector.detect_project_wide(&context);
+        assert!(
+            !first.is_empty(),
+            "expected cross-file duplicates before deleting sources"
+        );
+
+        std::fs::remove_file(&file_a).expect("remove file a");
+        std::fs::remove_file(&file_b).expect("remove file b");
+        let _ = std::fs::remove_dir(&base);
+
+        let cached = detector.detect_project_wide(&context);
+        assert_eq!(
+            cached.len(),
+            first.len(),
+            "second call must reuse cache after sources are deleted"
+        );
     }
 }

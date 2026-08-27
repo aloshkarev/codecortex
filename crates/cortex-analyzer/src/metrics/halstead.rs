@@ -74,9 +74,7 @@ fn tokenize(source: &str) -> (Vec<String>, Vec<String>) {
         // Skip block comments
         if c == '/' && chars.get(idx + 1).is_some_and(|(_, n)| *n == '*') {
             idx += 2;
-            while idx + 1 < chars.len()
-                && !(chars[idx].1 == '*' && chars[idx + 1].1 == '/')
-            {
+            while idx + 1 < chars.len() && !(chars[idx].1 == '*' && chars[idx + 1].1 == '/') {
                 idx += 1;
             }
             idx = idx.saturating_add(2).min(chars.len());
@@ -100,10 +98,7 @@ fn tokenize(source: &str) -> (Vec<String>, Vec<String>) {
                 }
                 idx += 1;
             }
-            let end = chars
-                .get(idx)
-                .map(|(b, _)| *b)
-                .unwrap_or(source.len());
+            let end = chars.get(idx).map(|(b, _)| *b).unwrap_or(source.len());
             operands.push(source[start..end].to_string());
             continue;
         }
@@ -138,10 +133,7 @@ fn tokenize(source: &str) -> (Vec<String>, Vec<String>) {
                     break;
                 }
             }
-            let end = chars
-                .get(idx)
-                .map(|(b, _)| *b)
-                .unwrap_or(source.len());
+            let end = chars.get(idx).map(|(b, _)| *b).unwrap_or(source.len());
             let tok = &source[start..end];
             if is_keyword_operator(tok) {
                 operators.push(tok.to_string());

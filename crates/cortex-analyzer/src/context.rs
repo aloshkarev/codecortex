@@ -98,6 +98,10 @@ impl ProjectAnalysisContext {
         &self.symbols
     }
 
+    pub(crate) fn symbols_arc(&self) -> &Arc<ProjectSymbolIndex> {
+        &self.symbols
+    }
+
     pub fn repository_path(&self) -> &str {
         &self.repository_path
     }
@@ -146,10 +150,7 @@ impl ProjectAnalysisContext {
             let Some(name) = row.get("name").and_then(|v| v.as_str()) else {
                 continue;
             };
-            let raw_path = row
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
+            let raw_path = row.get("path").and_then(|v| v.as_str()).unwrap_or_default();
             let file_path = repo_relative_path(raw_path, repository_path);
             let line_number = row
                 .get("line")
@@ -184,10 +185,7 @@ impl ProjectAnalysisContext {
                 continue;
             }
             index.all_types.insert(name.to_string());
-            let raw_path = row
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
+            let raw_path = row.get("path").and_then(|v| v.as_str()).unwrap_or_default();
             let file_path = repo_relative_path(raw_path, repository_path);
             let line_number = row
                 .get("line")

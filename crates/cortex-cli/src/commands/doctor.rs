@@ -658,7 +658,10 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
         editor_reports.push((
             "Hermes",
             "✓",
-            vec![format!("mcp_servers.codecortex in {}", hermes_cfg.display())],
+            vec![format!(
+                "mcp_servers.codecortex in {}",
+                hermes_cfg.display()
+            )],
         ));
         readiness_flags.push("hermes-mcp".into());
     } else if hermes_cfg.exists() || home_path.join(".hermes").exists() {
@@ -684,11 +687,7 @@ pub async fn run_doctor(config: &CortexConfig) -> anyhow::Result<()> {
     // Codex (JSON mcpServers)
     let codex_mcp = home_path.join(".config/codex/mcp.json");
     if codex_mcp.exists() {
-        editor_reports.push((
-            "Codex",
-            "✓",
-            vec!["MCP config present".to_string()],
-        ));
+        editor_reports.push(("Codex", "✓", vec!["MCP config present".to_string()]));
         readiness_flags.push("codex-mcp".into());
     } else {
         editor_reports.push((

@@ -226,6 +226,10 @@ mod tests {
 
     #[test]
     fn capture_ignores_small_responses() {
+        assert_eq!(
+            MIN_CAPTURE_BYTES, 1024,
+            "1KiB capture floor; index_status must skip capture"
+        );
         let mut buf = ResponseBuffer::with_capacity(4, 1024);
         assert!(buf.capture("find_code", &"x".repeat(512)).is_none());
         assert_eq!(buf.stats().count, 0);

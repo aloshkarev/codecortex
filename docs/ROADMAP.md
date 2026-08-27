@@ -6,7 +6,7 @@ This roadmap tracks the next delivery steps after the current production baselin
 
 Available now:
 
-- 14-language parsing and indexing (Rust, Python, Go, TypeScript, JavaScript, C, C++, Java, PHP, Ruby, Kotlin, Swift, JSON, Shell)
+- 14-language parsing and indexing (Rust, Python, Go, TypeScript, JavaScript, C, C++, Java, PHP, Ruby, Kotlin, Swift, JSON, Shell). JSON/Shell are contract/unit coverage, not the 12-language OSS fixture integration matrix.
 - graph-backed code analysis
 - vector indexing/search integration
 - MCP tool surface for assistant workflows across stdio, HTTP+SSE, and WebSocket transports

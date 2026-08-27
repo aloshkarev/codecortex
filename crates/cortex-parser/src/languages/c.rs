@@ -755,9 +755,9 @@ fn stamp_c_static_linkage(
                     .properties
                     .insert("linkage".into(), "internal".into());
             } else if let Some(line) = entity_line
-                && let Some(i) = matches_idx.into_iter().find(|&i| {
-                    result.nodes[i].line_number == Some(line)
-                })
+                && let Some(i) = matches_idx
+                    .into_iter()
+                    .find(|&i| result.nodes[i].line_number == Some(line))
             {
                 result.nodes[i]
                     .properties
@@ -865,7 +865,9 @@ mod tests {
             .map(|n| n.name.as_str())
             .collect();
         assert!(
-            constants.contains(&"counter") || constants.contains(&"FLAG") || constants.contains(&"name"),
+            constants.contains(&"counter")
+                || constants.contains(&"FLAG")
+                || constants.contains(&"name"),
             "file-scope static/const should be Constant, got {:?}",
             result
                 .nodes
@@ -908,13 +910,21 @@ mod tests {
         let tree = parse_c(source);
         let result = extract(source, Path::new("types.c"), &tree);
         assert!(
+            result.nodes.iter().any(|n| n.name == "Point"
+                && matches!(n.kind, EntityKind::Struct | EntityKind::TypeAlias))
+        );
+        assert!(
             result
                 .nodes
                 .iter()
-                .any(|n| n.name == "Point" && matches!(n.kind, EntityKind::Struct | EntityKind::TypeAlias))
+                .any(|n| n.kind == EntityKind::Field && n.name == "x")
         );
-        assert!(result.nodes.iter().any(|n| n.kind == EntityKind::Field && n.name == "x"));
-        assert!(result.nodes.iter().any(|n| n.name == "U" && n.kind == EntityKind::Struct));
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "U" && n.kind == EntityKind::Struct)
+        );
         assert!(
             result
                 .edges
@@ -1034,12 +1044,9 @@ mod tests {
         "#;
         let tree = parse_c(source);
         let result = extract(source, Path::new("box.h"), &tree);
-        assert!(
-            result
-                .nodes
-                .iter()
-                .any(|n| n.name == "Box" && matches!(n.kind, EntityKind::TypeAlias | EntityKind::Struct))
-        );
+        assert!(result.nodes.iter().any(
+            |n| n.name == "Box" && matches!(n.kind, EntityKind::TypeAlias | EntityKind::Struct)
+        ));
         for field in ["buf", "p", "cb"] {
             assert!(
                 result

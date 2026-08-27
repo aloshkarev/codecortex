@@ -4,8 +4,8 @@ fn get_cli_bin() -> Option<std::path::PathBuf> {
     if let Some(bin) = std::env::var_os("CARGO_BIN_EXE_cortex-cli") {
         return Some(std::path::PathBuf::from(bin));
     }
-    let target_debug = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/cortex-cli");
+    let target_debug =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/cortex-cli");
     if target_debug.exists() {
         Some(target_debug)
     } else {
@@ -44,7 +44,11 @@ fn test_cli_invalid_subcommand_graceful_exit() {
     // Invalid subcommand should fail with non-zero status, without crashing/segfaulting
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("unrecognized") || stderr.contains("error") || stderr.contains("subcommand"));
+    assert!(
+        stderr.contains("unrecognized")
+            || stderr.contains("error")
+            || stderr.contains("subcommand")
+    );
 }
 
 #[test]
@@ -62,7 +66,9 @@ fn test_cli_doctor_output() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined = format!("{stdout}\n{stderr}");
     assert!(
-        combined.contains("Health") || combined.contains("CodeCortex") || combined.contains("System"),
+        combined.contains("Health")
+            || combined.contains("CodeCortex")
+            || combined.contains("System"),
         "Doctor command should produce health diagnostic output"
     );
 }

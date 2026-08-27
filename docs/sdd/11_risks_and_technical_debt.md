@@ -70,7 +70,7 @@ graph TD
 - **Consequences**: Hybrid search (`hybrid_search`) returns graph nodes whose semantic embeddings correspond to obsolete code states, leading autonomous agents to draw incorrect architectural inferences.
 - **Mitigation & Safeguards**:
   - `cortex-core` enforces a two-phase freshness model (`ScopedPathFreshness`). Index operations commit watermarks to Sled only after *both* FalkorDB graph nodes and LanceDB vectors complete successfully.
-  - If one modality succeeds and the other fails, the overall index freshness resolves to `partial`. High-confidence MCP tools (such as `get_patch_context`) explicitly reject execution when freshness is `partial` or `stale`.
+  - If one modality succeeds and the other fails, the overall index freshness resolves to `partial`. `get_impact_graph` / `get_patch_context` refuse high-confidence edit/blast-radius claims when freshness is `stale`; `partial`/`unknown` disclose `high_confidence_claims=limited` and still return rows.
 
 ### 2.2 R-02: FalkorDB Daemon Dependency & Redis Port Collision
 - **Context**: FalkorDB operates as a Redis module communicating over Redis Serialization Protocol (RESP) on default port `6379`. If an existing Redis instance is running on the developer's machine without the FalkorDB module loaded, port binding fails or graph queries return `ERR unknown command 'GRAPH.QUERY'`.

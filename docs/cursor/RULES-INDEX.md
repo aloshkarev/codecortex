@@ -29,7 +29,7 @@ Maps user intent → Cursor rule → skill → subagent → first MCP tool. Keep
 | Relationships | `get_impact_graph` | graph |
 | Navigation | `go_to_definition` | graph |
 | Quality | `find_dead_code` | graph |
-| Vector / hybrid | `vector_search_hybrid` | graph_and_vector |
+| Vector / hybrid | `vector_search_hybrid` | vector |
 | Context packs | `get_patch_context` | graph / graph_and_vector |
 | Project | `list_projects` | project |
 | Jobs / diagnostics | `diagnose` | none |

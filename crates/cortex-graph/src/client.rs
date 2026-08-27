@@ -929,17 +929,48 @@ impl GraphClient {
         repository_path: Option<&str>,
         branch: Option<&str>,
     ) -> Result<()> {
+        self.bulk_upsert_placeholders(
+            targets,
+            repository_path,
+            branch,
+            PlaceholderKind::CallTarget,
+        )
+        .await
+    }
+
+    /// Bulk-upsert Module IMPORTS placeholders with the same repo/branch stamp as CallTargets.
+    ///
+    /// Missing `repository_path` made `MATCH (m:Module {repository_path:$repo})` miss import
+    /// targets on multi-project graphs.
+    pub async fn bulk_upsert_modules(
+        &self,
+        targets: &[(String, String)],
+        repository_path: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<()> {
+        self.bulk_upsert_placeholders(targets, repository_path, branch, PlaceholderKind::Module)
+            .await
+    }
+
+    async fn bulk_upsert_placeholders(
+        &self,
+        targets: &[(String, String)],
+        repository_path: Option<&str>,
+        branch: Option<&str>,
+        kind: PlaceholderKind,
+    ) -> Result<()> {
         if targets.is_empty() {
             return Ok(());
         }
         let client = falkordb_primary(self.driver.as_ref()).ok_or_else(|| {
             CortexError::Database("internal: falkordb driver without client".to_string())
         })?;
-        bulk_upsert_call_targets_unwind(
+        bulk_upsert_placeholders_unwind(
             client,
             targets,
             repository_path.unwrap_or(""),
             branch.unwrap_or(""),
+            kind,
         )
         .await
     }
@@ -1041,10 +1072,11 @@ impl GraphClient {
         Ok(out)
     }
 
-    /// Resolve call targets to concrete functions with same-file / unique-name disambiguation.
+    /// Resolve call targets to concrete functions with same-file / qualifier / import disambiguation.
     ///
-    /// Fan-out is capped: a CallTarget is only rewritten when exactly one Function matches
-    /// after preferring same-file path, otherwise the CallTarget edge is left unresolved.
+    /// Fan-out is capped: a CallTarget is only rewritten when exactly one Function/Method matches
+    /// after preferring same-file path, parent_type, or import. Unique-name fallback is free
+    /// functions only; method overloads stay CallTarget.
     pub async fn resolve_call_targets(
         &self,
         repository_path: &str,
@@ -1114,7 +1146,7 @@ impl GraphClient {
     /// Strategy (FalkorDB-friendly — no per-name cartesian join over all CALLS edges):
     /// 1. Page-load Function|Method (id, name, path, parent_type, is_prototype).
     /// 2. Prefer definitions over prototypes when collapsing name maps.
-    /// 3. Page CALLS→CallTarget; resolve same-file → qualifier → import origin → neighborhood → unique name.
+    /// 3. Page CALLS→CallTarget; resolve same-file → qualifier → import origin → neighborhood → unique free name.
     /// 4. Rewrite winners with UNWIND id-keyed MERGE batches.
     async fn resolve_call_targets_disambiguated(
         &self,
@@ -1585,8 +1617,11 @@ impl GraphClient {
                     callee_import =
                         call_resolve::infer_import_from_module_ids(&callee_name, imported);
                 }
-                let decision = if let Some(id) =
-                    unique_path_name.get(&(caller_path.clone(), callee_name.clone()))
+                // Same-file unique bare names can skip decide_call_target. Qualified
+                // calls (`Type::new`) must not be stolen by a unique same-file `new`.
+                let decision = if callee_qualifier.is_empty()
+                    && let Some(id) =
+                        unique_path_name.get(&(caller_path.clone(), callee_name.clone()))
                 {
                     call_resolve::ResolveDecision::Resolved(id.clone())
                 } else {
@@ -2005,11 +2040,44 @@ impl GraphClient {
     }
 }
 
-async fn bulk_upsert_call_targets_unwind(
+#[derive(Debug, Clone, Copy)]
+enum PlaceholderKind {
+    CallTarget,
+    Module,
+}
+
+impl PlaceholderKind {
+    fn extra_label(self) -> &'static str {
+        match self {
+            Self::CallTarget => "CallTarget",
+            Self::Module => "Module",
+        }
+    }
+
+    fn kind_prop(self) -> &'static str {
+        self.extra_label()
+    }
+}
+
+/// Parameterized MERGE for CallTarget/Module placeholders (repo/branch stamp).
+fn labeled_placeholder_upsert_cypher(kind: PlaceholderKind) -> String {
+    let label = kind.extra_label();
+    let kind_prop = kind.kind_prop();
+    format!(
+        "UNWIND $batch AS item
+             MERGE (n:CodeNode:{label} {{id: item.id}})
+             SET n.kind = '{kind_prop}', n.name = item.name,
+                 n.repository_path = CASE WHEN item.repository_path = '' THEN n.repository_path ELSE item.repository_path END,
+                 n.branch = CASE WHEN item.branch = '' THEN n.branch ELSE item.branch END"
+    )
+}
+
+async fn bulk_upsert_placeholders_unwind(
     client: &FalkorDbClient,
     targets: &[(String, String)],
     repository_path: &str,
     branch: &str,
+    kind: PlaceholderKind,
 ) -> Result<()> {
     let batch = targets
         .iter()
@@ -2028,14 +2096,7 @@ async fn bulk_upsert_call_targets_unwind(
     let mut params = HashMap::new();
     params.insert("batch".to_string(), GraphParam::List(batch));
     client
-        .execute_with_raw_params(
-            "UNWIND $batch AS item
-             MERGE (n:CodeNode:CallTarget {id: item.id})
-             SET n.kind = 'CallTarget', n.name = item.name,
-                 n.repository_path = CASE WHEN item.repository_path = '' THEN n.repository_path ELSE item.repository_path END,
-                 n.branch = CASE WHEN item.branch = '' THEN n.branch ELSE item.branch END",
-            params,
-        )
+        .execute_with_raw_params(&labeled_placeholder_upsert_cypher(kind), params)
         .await
 }
 
@@ -2365,6 +2426,30 @@ mod falkordb_batch_tests {
             full.len()
         );
         assert!(!slim.contains("xxxx"));
+    }
+
+    #[test]
+    fn module_placeholder_cypher_stamps_repo_and_branch_like_call_targets() {
+        let module = labeled_placeholder_upsert_cypher(PlaceholderKind::Module);
+        let call_target = labeled_placeholder_upsert_cypher(PlaceholderKind::CallTarget);
+        assert!(module.contains(":Module"));
+        assert!(module.contains("n.kind = 'Module'"));
+        assert!(module.contains("item.repository_path"));
+        assert!(module.contains("item.branch"));
+        assert!(
+            module.contains(
+                "n.repository_path = CASE WHEN item.repository_path = '' THEN n.repository_path ELSE item.repository_path END"
+            ),
+            "Module stamp must match CallTarget CASE: {module}"
+        );
+        assert!(call_target.contains(":CallTarget"));
+        let module_stamp = module.split("SET n.kind").nth(1).expect("SET n.kind");
+        let ct_stamp = call_target.split("SET n.kind").nth(1).expect("SET n.kind");
+        assert_eq!(
+            module_stamp.replace("Module", "CallTarget"),
+            ct_stamp,
+            "Module and CallTarget repo/branch SET clauses must match"
+        );
     }
 }
 

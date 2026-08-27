@@ -85,7 +85,7 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
                 .capture_index_for_name("method_entity")
                 .unwrap_or(u32::MAX),
             name: def_q.capture_index_for_name("name").unwrap_or(1),
-            kind: EntityKind::Function,
+            kind: EntityKind::Method,
         },
     ];
 
@@ -148,6 +148,14 @@ mod tests {
         let result = extract(source, path, &tree);
 
         assert!(!result.nodes.is_empty());
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "main" && n.kind == EntityKind::Method),
+            "PHP class methods must be Method; nodes={:?}",
+            result.nodes
+        );
     }
 
     #[test]

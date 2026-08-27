@@ -441,7 +441,8 @@ async fn test_tier2_fa5_a2a_bus_channel_saturation() {
             cortex_a2a::roles::AgentRole::Gateway,
             cortex_a2a::roles::AgentRole::Analyzer,
             cortex_a2a::payload::A2aPayload::Accept,
-        )).await;
+        ))
+        .await;
     }
 
     let first = rx.recv().await.unwrap();

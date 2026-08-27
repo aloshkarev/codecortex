@@ -9,11 +9,8 @@ members = [
     "crates/cortex-pipeline",
     "crates/cortex-a2a",
     "crates/cortex-clang",
-    # Extracted to ../crates/ (shared cross-project crates):
-    # cortex-parser   -> ../crates/code-parser/
-    # cortex-graph    -> ../crates/graph-store/
-    # cortex-vector   -> ../crates/vector-store/
-    # cortex-watcher  -> ../crates/fs-watcher/
+    # Path-dep crates still in this tree (not workspace members):
+    # crates/cortex-parser, crates/cortex-graph, crates/cortex-vector, crates/cortex-watcher
 ]
 resolver = "2"
 

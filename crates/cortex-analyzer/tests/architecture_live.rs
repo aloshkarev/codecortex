@@ -74,10 +74,7 @@ async fn require_indexed_repo(client: &GraphClient, repo: &str, branch: &str) {
     let rows = client
         .query_with_params(
             cypher,
-            vec![
-                ("repo", repo.to_string()),
-                ("branch", branch.to_string()),
-            ],
+            vec![("repo", repo.to_string()), ("branch", branch.to_string())],
         )
         .await
         .expect("count Function nodes for repo");
@@ -154,11 +151,7 @@ async fn live_codecortex_architecture_metrics_are_non_zero() {
         report.warnings
     );
 
-    let coupled = report
-        .modules
-        .iter()
-        .filter(|m| m.ca + m.ce > 0)
-        .count();
+    let coupled = report.modules.iter().filter(|m| m.ca + m.ce > 0).count();
     assert!(
         coupled >= 3,
         "expected ≥3 modules with Ca+Ce>0 from call-derived deps; coupled={coupled}, sample={:?}",
@@ -215,9 +208,10 @@ async fn live_codecortex_architecture_metrics_are_non_zero() {
     );
 
     // Empty-index diagnostics must not appear when the graph is populated.
-    let empty_diag = report.warnings.iter().any(|w| {
-        w.contains("functions=0") || w.contains("No modules discovered")
-    });
+    let empty_diag = report
+        .warnings
+        .iter()
+        .any(|w| w.contains("functions=0") || w.contains("No modules discovered"));
     assert!(
         !empty_diag,
         "unexpected empty-index diagnostic on populated graph: {:?}",
@@ -405,5 +399,63 @@ async fn live_codecortex_cli_architecture_json() {
     eprintln!(
         "CLI e2e OK: module_count={module_count} mean_distance={mean_d:.3} modules={}",
         modules.len()
+    );
+}
+
+#[tokio::test]
+async fn live_codecortex_call_path_edges_from_graph() {
+    let Some(client) = connect_or_skip().await else {
+        return;
+    };
+    let root = codecortex_repo_root();
+    let repo = graph_repository_path(&root);
+    let branch = "main";
+    require_indexed_repo(&client, &repo, branch).await;
+
+    let cypher = "MATCH (caller:CodeNode)-[:CALLS]->(callee:CodeNode)
+         WHERE caller.repository_path = $repo
+           AND callee.repository_path = $repo
+           AND caller.branch = $branch
+           AND callee.branch = $branch
+           AND (caller:Function OR caller:Method)
+           AND (callee:Function OR callee:Method)
+         RETURN caller.name AS caller_name, callee.name AS callee_name,
+                caller.path AS from_path, callee.path AS to_path";
+    let rows = client
+        .query_with_params(
+            cypher,
+            vec![("repo", repo.clone()), ("branch", branch.to_string())],
+        )
+        .await
+        .expect("query_calls");
+    eprintln!(
+        "raw CALLS rows={} sample_keys={:?} sample={:?}",
+        rows.len(),
+        rows.first()
+            .and_then(|r| r.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>())),
+        rows.first()
+    );
+
+    let ctx = build_context(client, &repo, branch).await;
+    let sym = ctx.symbols();
+    eprintln!(
+        "index functions={} types={} callers={} call_path_edges={} module_deps={}",
+        sym.all_functions.len(),
+        sym.type_definitions.len(),
+        sym.callers.len(),
+        sym.call_path_edges.len(),
+        sym.module_dependencies.len()
+    );
+    assert!(
+        rows.len() >= 10,
+        "GraphClient CALLS query returned {} rows (expected cross-module CALLS)",
+        rows.len()
+    );
+    assert!(
+        !sym.call_path_edges.is_empty() || !sym.module_dependencies.is_empty(),
+        "ProjectSymbolIndex dropped CALLS path edges: raw_rows={} call_path_edges={} module_deps={}",
+        rows.len(),
+        sym.call_path_edges.len(),
+        sym.module_dependencies.len()
     );
 }

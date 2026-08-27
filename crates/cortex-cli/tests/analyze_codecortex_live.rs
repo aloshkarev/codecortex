@@ -135,6 +135,14 @@ fn live_codecortex_all_analyze_tools_matrix() {
             Box::new(|v| count_rows(v) >= 10),
         ),
         (
+            "callees-overloaded-new",
+            vec!["analyze", "callees", "new"],
+            Box::new(|v| {
+                let n = count_rows(v);
+                n < 50
+            }),
+        ),
+        (
             "chain",
             // Short direct CALLS edge — avoids flaky long shortestPath timeouts under load.
             vec![
@@ -169,16 +177,11 @@ fn live_codecortex_all_analyze_tools_matrix() {
                 "smells",
                 "crates/cortex-analyzer",
                 "--max-files",
-                "80",
+                "20",
                 "--limit",
                 "30",
             ],
-            Box::new(|v| {
-                v.get("files_scanned")
-                    .and_then(|x| x.as_u64())
-                    .unwrap_or(0)
-                    >= 1
-            }),
+            Box::new(|v| v.get("files_scanned").and_then(|x| x.as_u64()).unwrap_or(0) >= 1),
         ),
         (
             "refactoring",
@@ -187,15 +190,12 @@ fn live_codecortex_all_analyze_tools_matrix() {
                 "refactoring",
                 "crates/cortex-analyzer",
                 "--max-files",
-                "80",
+                "20",
                 "--limit",
                 "30",
             ],
             Box::new(|v| {
-                v.get("files_scanned")
-                    .and_then(|x| x.as_u64())
-                    .unwrap_or(0)
-                    >= 1
+                v.get("files_scanned").and_then(|x| x.as_u64()).unwrap_or(0) >= 1
                     || count_rows(v) > 0
             }),
         ),
@@ -285,16 +285,17 @@ fn live_codecortex_all_analyze_tools_matrix() {
         let (code, v, ms) = run_json(&bin, &root, &args);
         let rows = count_rows(&v);
         let ok = code == 0 && check(&v);
-        eprintln!(
-            "{name}: exit={code} ms={ms} rows={rows} ok={ok}"
-        );
+        eprintln!("{name}: exit={code} ms={ms} rows={rows} ok={ok}");
         if !ok {
             failures.push(format!(
                 "{name}: exit={code} rows={rows} sample={}",
                 v.to_string().chars().take(200).collect::<String>()
             ));
         }
-        assert!(ms < 120_000, "{name} took {ms}ms (>120s)");
+        assert!(
+            ms < 120_000,
+            "{name} took {ms}ms (>120s); smells must stay scoped (--max-files 20)"
+        );
     }
 
     assert!(

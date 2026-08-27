@@ -1,6 +1,7 @@
 use super::common::{
     CallCaptures, DefCaptures, ImportCaptures, InheritCaptures, ParamCaptures, VariableCaptures,
     augment_placeholder_edges, entity_id, extract_all, file_id, push_unique_edge,
+    stamp_parent_type,
 };
 use crate::parser_impl::ParseResult;
 use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
@@ -13,7 +14,7 @@ const DEF_QUERY: &str = r#"
   name: (identifier) @name) @entity
 
 (method_definition
-  name: (property_identifier) @name) @entity
+  name: (property_identifier) @name) @method_entity
 
 (class_declaration
   name: (type_identifier) @name) @class_entity
@@ -81,8 +82,22 @@ const FIELD_ACCESS_QUERY: &str = r#"
   property: (property_identifier) @field)
 "#;
 
+fn is_tsx_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tsx"))
+}
+
+fn query_language(path: &Path) -> tree_sitter::Language {
+    if is_tsx_path(path) {
+        tree_sitter_typescript::LANGUAGE_TSX.into()
+    } else {
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
+    }
+}
+
 pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResult {
-    let lang: tree_sitter::Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+    let lang = query_language(path);
 
     let def_q = Query::new(&lang, DEF_QUERY).expect("ts def query");
     let call_q = Query::new(&lang, CALL_QUERY).expect("ts call query");
@@ -92,6 +107,13 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
     let var_q = Query::new(&lang, VARIABLE_QUERY).expect("ts var query");
 
     let def_sets = vec![
+        DefCaptures {
+            entity: def_q
+                .capture_index_for_name("method_entity")
+                .unwrap_or(u32::MAX),
+            name: def_q.capture_index_for_name("name").unwrap_or(1),
+            kind: EntityKind::Method,
+        },
         DefCaptures {
             entity: def_q.capture_index_for_name("entity").unwrap_or(0),
             name: def_q.capture_index_for_name("name").unwrap_or(1),
@@ -171,7 +193,7 @@ fn augment_navigation_edges(
     tree: &tree_sitter::Tree,
     result: &mut ParseResult,
 ) {
-    let lang: tree_sitter::Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+    let lang = query_language(path);
     let src = source.as_bytes();
     let root = tree.root_node();
     let fid = file_id(path);
@@ -206,7 +228,8 @@ fn augment_navigation_edges(
             else {
                 continue;
             };
-            let from = entity_id(&EntityKind::Function, path, &method_name, method_line);
+            stamp_parent_type(&mut result.nodes, &method_name, method_line, &class_name);
+            let from = entity_id(&EntityKind::Method, path, &method_name, method_line);
             push_unique_edge(
                 &mut result.edges,
                 CodeEdge {
@@ -244,6 +267,14 @@ mod tests {
         parser.parse(source, None).unwrap()
     }
 
+    fn parse_tsx(source: &str) -> tree_sitter::Tree {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_typescript::LANGUAGE_TSX.into())
+            .unwrap();
+        parser.parse(source, None).unwrap()
+    }
+
     #[test]
     fn test_parse_class() {
         let source = r#"
@@ -261,6 +292,14 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|n| n.name == "User" && n.kind == EntityKind::Class)
+        );
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "greet" && n.kind == EntityKind::Method),
+            "class methods must be Method; nodes={:?}",
+            result.nodes
         );
     }
 
@@ -414,5 +453,32 @@ mod tests {
                 .any(|e| e.kind == EdgeKind::TypeReference)
         );
         assert!(result.edges.iter().any(|e| e.kind == EdgeKind::FieldAccess));
+    }
+
+    #[test]
+    fn typescript_grammar_rejects_jsx_tsx_grammar_accepts() {
+        let source = r#"
+            export function Button(props: { label: string }) {
+                return <button className="btn">{props.label}</button>;
+            }
+        "#;
+        let ts_tree = parse_typescript(source);
+        let tsx_tree = parse_tsx(source);
+        assert!(
+            ts_tree.root_node().has_error(),
+            "LANGUAGE_TYPESCRIPT must treat JSX as ERROR"
+        );
+        assert!(
+            !tsx_tree.root_node().has_error(),
+            "LANGUAGE_TSX must parse JSX"
+        );
+        let result = extract(source, Path::new("Button.tsx"), &tsx_tree);
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "Button" && n.kind == EntityKind::Function),
+            "function Button should be extracted from a TSX component"
+        );
     }
 }

@@ -523,7 +523,9 @@ fn extract_field_name(line: &str) -> String {
 
     // Java: private Type field;
     let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() >= 2 && let Some(last) = parts.last() {
+    if parts.len() >= 2
+        && let Some(last) = parts.last()
+    {
         return last.trim_end_matches(';').to_string();
     }
 

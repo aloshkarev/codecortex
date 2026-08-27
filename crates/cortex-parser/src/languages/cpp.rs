@@ -864,7 +864,9 @@ fn augment_cpp_member_of(
         };
         // Prefer Method id; fall back to Function for older graphs
         let from = if result.nodes.iter().any(|n| {
-            n.kind == EntityKind::Method && n.name == method_name && n.line_number == Some(method_line)
+            n.kind == EntityKind::Method
+                && n.name == method_name
+                && n.line_number == Some(method_line)
         }) {
             entity_id(&EntityKind::Method, path, &method_name, method_line)
         } else {
@@ -981,7 +983,12 @@ fn stamp_out_of_line_parent_types(
 ) {
     let lang: tree_sitter::Language = tree_sitter_cpp::LANGUAGE.into();
     static Q: OnceLock<Query> = OnceLock::new();
-    let q = once_query(&Q, &lang, OUT_OF_LINE_PARENT_QUERY, "cpp out_of_line_parent");
+    let q = once_query(
+        &Q,
+        &lang,
+        OUT_OF_LINE_PARENT_QUERY,
+        "cpp out_of_line_parent",
+    );
     let src = source.as_bytes();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(q, tree.root_node(), src);
@@ -1056,8 +1063,18 @@ mod tests {
         "#;
         let tree = parse_cpp(source);
         let result = extract(source, Path::new("inh.cpp"), &tree);
-        assert!(result.nodes.iter().any(|n| n.name == "Base" && n.kind == EntityKind::Class));
-        assert!(result.nodes.iter().any(|n| n.name == "Derived" && n.kind == EntityKind::Class));
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "Base" && n.kind == EntityKind::Class)
+        );
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "Derived" && n.kind == EntityKind::Class)
+        );
         assert!(result.edges.iter().any(|e| e.kind == EdgeKind::Inherits));
         assert!(
             result
@@ -1218,15 +1235,8 @@ mod tests {
         // Out-of-line util::helper with no class named util should demote to Function
         let tree = parse_cpp(source);
         let result = extract(source, Path::new("util.cpp"), &tree);
-        let helpers: Vec<_> = result
-            .nodes
-            .iter()
-            .filter(|n| n.name == "helper")
-            .collect();
-        assert!(
-            !helpers.is_empty(),
-            "helper should be extracted"
-        );
+        let helpers: Vec<_> = result.nodes.iter().filter(|n| n.name == "helper").collect();
+        assert!(!helpers.is_empty(), "helper should be extracted");
         // At least one should be Function (demoted free ns function)
         assert!(
             helpers.iter().any(|n| n.kind == EntityKind::Function),

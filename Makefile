@@ -131,7 +131,9 @@ mcp-tool-audit-a2a:
 	fi
 	@CORTEX_AUDIT_REPO="$(REPO)" CORTEX_BIN="$(CORTEX_AUDIT_BIN)" python3 scripts/mcp_tool_audit.py --a2a-chain
 
-# Semantic MCP audit (oracles.json); PROFILE=pr (~21 tools) or nightly (77)
+# Semantic MCP audit (oracles.json); PROFILE=pr (~21 tools) or nightly (77).
+# PR gate is 0 BROKEN. Point CORTEX_AUDIT_BIN at a freshly built cortex-cli.
+# Missing FalkorDB / stale index → FRESHNESS_BLOCK (exit 2), never a silent pass.
 CORTEX_SEMANTIC_PROFILE ?= pr
 mcp-semantic-audit:
 	@if [ -z "$(REPO)" ]; then \

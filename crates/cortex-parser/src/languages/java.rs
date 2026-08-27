@@ -3,6 +3,7 @@
 use super::common::{
     CallCaptures, DefCaptures, ImportCaptures, InheritCaptures, ParamCaptures,
     augment_placeholder_edges, entity_id, extract_all, file_id, push_unique_edge,
+    stamp_parent_type,
 };
 use crate::parser_impl::ParseResult;
 use cortex_core::{CodeEdge, EdgeKind, EntityKind, Language};
@@ -104,14 +105,14 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
                 .capture_index_for_name("method_entity")
                 .unwrap_or(u32::MAX),
             name: def_q.capture_index_for_name("name").unwrap_or(1),
-            kind: EntityKind::Function,
+            kind: EntityKind::Method,
         },
         DefCaptures {
             entity: def_q
                 .capture_index_for_name("ctor_entity")
                 .unwrap_or(u32::MAX),
             name: def_q.capture_index_for_name("name").unwrap_or(1),
-            kind: EntityKind::Function,
+            kind: EntityKind::Method,
         },
     ];
 
@@ -192,7 +193,8 @@ fn augment_navigation_edges(
             else {
                 continue;
             };
-            let from = entity_id(&EntityKind::Function, path, &method_name, method_line);
+            stamp_parent_type(&mut result.nodes, &method_name, method_line, &class_name);
+            let from = entity_id(&EntityKind::Method, path, &method_name, method_line);
             push_unique_edge(
                 &mut result.edges,
                 CodeEdge {
@@ -247,6 +249,14 @@ mod tests {
 
         assert!(!result.nodes.is_empty());
         assert!(result.nodes.iter().any(|n| n.name == "HelloWorld"));
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "main" && n.kind == EntityKind::Method),
+            "in-class methods must be Method; nodes={:?}",
+            result.nodes
+        );
     }
 
     #[test]

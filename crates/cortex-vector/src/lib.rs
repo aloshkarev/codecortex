@@ -67,7 +67,7 @@ pub mod static_embedder;
 pub use embedder::{
     Embedder, EmbeddingError, EmbeddingProvider, HashEmbedder, OllamaEmbedder, OpenAIEmbedder,
 };
-pub use hybrid::{HybridResult, HybridSearch, SearchType};
+pub use hybrid::{GraphContext, HybridResult, HybridSearch, SearchType};
 pub use json_store::JsonStore;
 #[cfg(feature = "lancedb")]
 pub use lancedb_store::LanceStore;

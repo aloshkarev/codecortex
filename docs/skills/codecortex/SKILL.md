@@ -58,7 +58,7 @@ Before graph or vector tools, confirm `index_status` satisfies the tool's minimu
 | `project` | Project registry / branch metadata |
 | `graph` | Graph index for repository |
 | `vector` | Vector index |
-| `graph_and_vector` | Both (e.g. `vector_search_hybrid`) |
+| `graph_and_vector` | Both (e.g. `get_context_capsule`) |
 
 If tier is unmet, run indexing per [codecortex-indexing](../codecortex-indexing/SKILL.md) before retrying.
 
@@ -104,7 +104,7 @@ Compact category map: [references/mcp-tool-matrix.md](references/mcp-tool-matrix
 | symbol definition | `go_to_definition` | `get_signature` | graph index required |
 | all usages | `find_all_usages` | `analyze_code_relationships` | graph index required |
 | hover-style summary | `quick_info` | `get_signature` | cheap navigation |
-| natural-language discovery | `vector_search_hybrid` | `get_context_capsule` | needs graph + vector |
+| natural-language discovery | `vector_search_hybrid` | `get_context_capsule` | needs vector; graph neighborhood is optional |
 | semantic search (vector only) | `vector_search` | `find_code` | vector index required |
 | context for AI reasoning | `get_context_capsule` | `get_signature`, `get_skeleton` | bounded tokens |
 | pre-edit patch planning | `get_patch_context` | `get_api_contract`, `get_test_context` | before broad file reads |
@@ -191,7 +191,7 @@ cortex analyze refactoring . --min-severity warning --include-path src
 
 ## Language-aware notes
 
-Treat smell and refactor output as extension-aware. Coverage: `rs`, `py`, `rb`, `js`, `jsx`, `ts`, `tsx`, `go`, `java`, `c`, `cc`, `cpp`, `h`, `hpp`, `cs`, `php`, `swift`, `kt`, `kts`, `m`, `mm`, `scala`.
+Treat smell and refactor output as extension-aware. Coverage matches shipped parsers: `rs`, `py`, `rb`, `js`, `jsx`, `ts`, `tsx`, `go`, `java`, `c`, `cc`, `cpp`, `h`, `hpp`, `php`, `swift`, `kt`, `kts`, `json`, `sh`/`bash`/`zsh`. There are no C# / Objective-C / Scala parsers.
 
 ## Output contract
 

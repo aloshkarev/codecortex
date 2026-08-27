@@ -72,7 +72,7 @@ Use **user-codecortex** only. Call `recommend_tools` when the best tool is uncle
    - Dead code / complexity: `find_dead_code`, `calculate_cyclomatic_complexity` (scoped)
    - Patterns: `find_patterns`
    - Navigation: `go_to_definition`, `find_all_usages`, `quick_info`
-   - NL search: `vector_search_hybrid` (requires graph + vector tier)
+   - NL search: `vector_search_hybrid` (requires vector index; graph neighborhood optional)
 4. Use `include_paths` / `exclude_paths` / globs on every expensive call.
 5. Read `freshness`, `warnings`, `suggested_next_tools` on responses.
 6. Optional: one complementary tool to validate high-impact claims.

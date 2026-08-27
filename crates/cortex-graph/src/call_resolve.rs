@@ -196,8 +196,10 @@ fn is_free(kind: &str) -> bool {
 
 /// Resolve a CallTarget using same-file, qualifier, import origin, neighborhood, then unique name.
 ///
-/// Cross-crate unique-name matches for Rust free functions are refused unless an
-/// import (or a crate-qualified path) names that crate.
+/// Unique-name fallback applies to **free** functions only (same-crate Rust, repo-unique C).
+/// Method/qualified calls require `parent_type` or import — a unique `new`/`analyze`
+/// Function must not absorb overloads. Cross-crate unique-name matches for Rust free
+/// functions are refused unless an import (or a crate-qualified path) names that crate.
 pub fn decide_call_target(
     site: &CallSite<'_>,
     candidates: &[CalleeCandidate],
@@ -205,14 +207,21 @@ pub fn decide_call_target(
     pick_preferred: impl Fn(&[String]) -> Option<String>,
 ) -> ResolveDecision {
     let _ = site.callee_name;
-    // 1. same-file
+    // 1. same-file — qualified calls must match parent_type so a unique local
+    // `new` does not steal `Other::new()`.
     let same_file: Vec<CalleeCandidate> = candidates
         .iter()
         .filter(|c| path_match(site.caller_path, &c.path))
+        .filter(|c| site.callee_qualifier.is_empty() || c.parent_type == site.callee_qualifier)
         .cloned()
         .collect();
-    if let ResolveDecision::Resolved(id) = pick_from(&same_file, &pick_preferred) {
-        return ResolveDecision::Resolved(id);
+    match pick_from(&same_file, &pick_preferred) {
+        ResolveDecision::Resolved(id) => return ResolveDecision::Resolved(id),
+        ResolveDecision::Ambiguous if site.callee_qualifier.is_empty() => {
+            // Two same-file overloads of a bare name stay CallTarget.
+            return ResolveDecision::Ambiguous;
+        }
+        _ => {}
     }
 
     // 2. type qualifier (UFCS / parent_type)
@@ -275,21 +284,33 @@ pub fn decide_call_target(
         .filter(|c| in_neighborhood(c))
         .cloned()
         .collect();
-    if let ResolveDecision::Resolved(id) = pick_from(&local, &pick_preferred) {
-        return ResolveDecision::Resolved(id);
+    match pick_from(&local, &pick_preferred) {
+        ResolveDecision::Resolved(id) => return ResolveDecision::Resolved(id),
+        ResolveDecision::Ambiguous => return ResolveDecision::Ambiguous,
+        ResolveDecision::Unresolved => {}
     }
 
-    // 6. unique-name: Rust free calls stay inside the caller crate; methods/C keep repo-unique
-    if rust_caller(site.caller_path) && is_free(site.callee_kind) {
-        let same: Vec<CalleeCandidate> = candidates
-            .iter()
-            .filter(|c| same_crate(site.caller_path, &c.path))
-            .cloned()
-            .collect();
-        return pick_from(&same, &pick_preferred);
+    // 6. unique-name for *free* functions (same-crate Rust, repo-unique C).
+    // Methods: strict unique id only — `pick_preferred` must not collapse two
+    // `impl new` overloads onto a unique Function/impl-file.
+    if is_free(site.callee_kind) {
+        if rust_caller(site.caller_path) {
+            let same: Vec<CalleeCandidate> = candidates
+                .iter()
+                .filter(|c| same_crate(site.caller_path, &c.path))
+                .cloned()
+                .collect();
+            return pick_from(&same, &pick_preferred);
+        }
+        return pick_from(candidates, &pick_preferred);
     }
 
-    pick_from(candidates, &pick_preferred)
+    let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
+    match unique_id(&ids) {
+        Some(id) => ResolveDecision::Resolved(id),
+        None if ids.len() > 1 => ResolveDecision::Ambiguous,
+        None => ResolveDecision::Unresolved,
+    }
 }
 
 /// Unique-id picker used by tests and as the default when ids are already unique.
@@ -505,6 +526,91 @@ mod tests {
             unique_id,
         );
         assert_eq!(d, ResolveDecision::Resolved("local".into()));
+    }
+
+    #[test]
+    fn two_impl_new_stay_ambiguous_not_unique_function() {
+        let caller = "/repo/crates/app/src/lib.rs";
+        let cands = vec![
+            cand("a_new", "/repo/crates/app/src/a.rs", "A"),
+            cand("b_new", "/repo/crates/app/src/b.rs", "B"),
+            cand("fn_new", "/repo/crates/app/src/factory.rs", ""),
+        ];
+        let d = decide_call_target(
+            &site(caller, "new", "", "", "method"),
+            &cands,
+            never_neighborhood,
+            unique_id,
+        );
+        assert_ne!(
+            d,
+            ResolveDecision::Resolved("fn_new".into()),
+            "overloaded new must not collapse to a unique Function"
+        );
+        assert!(
+            matches!(d, ResolveDecision::Ambiguous | ResolveDecision::Unresolved),
+            "expected CallTarget residual, got {d:?}"
+        );
+    }
+
+    #[test]
+    fn unique_method_name_may_resolve() {
+        let caller = "/repo/crates/app/src/lib.rs";
+        let cands = vec![cand("only", "/repo/crates/app/src/ty.rs", "T")];
+        let d = decide_call_target(
+            &site(caller, "draw", "", "", "method"),
+            &cands,
+            never_neighborhood,
+            unique_id,
+        );
+        assert_eq!(
+            d,
+            ResolveDecision::Resolved("only".into()),
+            "a truly unique method name may rewire, got {d:?}"
+        );
+    }
+
+    #[test]
+    fn qualified_new_does_not_steal_same_file_other_type() {
+        let caller = "/repo/crates/app/src/lib.rs";
+        let cands = vec![cand("a_new", caller, "A")];
+        let d = decide_call_target(
+            &site(caller, "new", "B", "", "qualified"),
+            &cands,
+            never_neighborhood,
+            unique_id,
+        );
+        assert_eq!(
+            d,
+            ResolveDecision::Unresolved,
+            "B::new must not resolve to same-file unique A::new, got {d:?}"
+        );
+    }
+
+    #[test]
+    fn same_file_unique_bare_name_still_rewires() {
+        let caller = "/repo/crates/app/src/lib.rs";
+        let cands = vec![cand("h", caller, "")];
+        let d = decide_call_target(
+            &site(caller, "helper", "", "", "free"),
+            &cands,
+            never_neighborhood,
+            unique_id,
+        );
+        assert_eq!(d, ResolveDecision::Resolved("h".into()));
+    }
+
+    #[test]
+    fn two_same_file_analyze_overloads_stay_ambiguous() {
+        let caller = "/repo/crates/app/src/lib.rs";
+        let cands = vec![cand("a", caller, "A"), cand("b", caller, "B")];
+        let d = decide_call_target(
+            &site(caller, "analyze", "", "", "method"),
+            &cands,
+            never_neighborhood,
+            unique_id,
+        );
+        assert_eq!(d, ResolveDecision::Ambiguous);
     }
 
     #[test]

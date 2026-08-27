@@ -233,7 +233,12 @@ type Alias = User
                 .iter()
                 .any(|n| n.name == "models" && n.kind == EntityKind::Module)
         );
-        assert!(result.nodes.iter().any(|n| n.name == "Max" && n.kind == EntityKind::Constant));
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "Max" && n.kind == EntityKind::Constant)
+        );
     }
 
     #[test]

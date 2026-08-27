@@ -11,7 +11,7 @@ Authoritative per-tool metadata lives in `codecortex://tools/catalog`, `get_tool
 | Relationships / impact | `get_impact_graph`, `analyze_code_relationships` | `graph` | Expensive; scope first |
 | Navigation | `go_to_definition`, `find_all_usages`, `quick_info` | `graph` | Cheap to bounded |
 | Quality / refactor | `find_dead_code`, `calculate_cyclomatic_complexity`, `analyze_refactoring` | `graph` | Filter by path |
-| Vector / hybrid | `vector_search_hybrid` | `graph_and_vector` | NL discovery; needs both indexes |
+| Vector / hybrid | `vector_search_hybrid` | `vector` | NL discovery; graph_context is optional CALLS enrichment |
 | Agent context | `get_patch_context`, `get_delta_context`, `get_context_capsule` | `graph` or `graph_and_vector` | Token budgets; see codecortex-workflows |
 | Project / multi-repo | `list_projects`, `set_current_project`, cross-project tools | `project` / `graph` | Set project before single-repo assumptions |
 | Jobs / diagnostics | `list_jobs`, `diagnose`, `explain_index_freshness` | `none` | After background index/sync |

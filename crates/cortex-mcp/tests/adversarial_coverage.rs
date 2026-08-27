@@ -1,9 +1,7 @@
-use cortex_mcp::agent_pack::{install_agent_pack, AgentPackInstallOptions};
+use cortex_mcp::agent_pack::{AgentPackInstallOptions, install_agent_pack};
+use cortex_mcp::editor_config::{merge_hermes_mcp_servers, merge_mcp_servers_json};
 use cortex_mcp::embedded_pack::extract_embedded_pack;
-use cortex_mcp::editor_config::{
-    merge_hermes_mcp_servers, merge_mcp_servers_json,
-};
-use serde_json::{json, Map};
+use serde_json::{Map, json};
 use std::fs;
 use tempfile::TempDir;
 
@@ -58,7 +56,11 @@ fn test_editor_config_merge_adversarial() {
 
     let merge_res = merge_mcp_servers_json(&mcp_path, servers, false).expect("merge JSON");
     assert!(!merge_res.unchanged);
-    assert!(merge_res.server_names_merged.contains(&"codecortex".to_string()));
+    assert!(
+        merge_res
+            .server_names_merged
+            .contains(&"codecortex".to_string())
+    );
 
     // Hermes YAML merge with empty/invalid inputs
     let (yaml, changed_yaml) =

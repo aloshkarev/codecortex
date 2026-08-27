@@ -1,6 +1,4 @@
-use cortex_analyzer::clones::{
-    find_clone_pairs, minhash_signature, tokenize_body, FunctionBody,
-};
+use cortex_analyzer::clones::{FunctionBody, find_clone_pairs, minhash_signature, tokenize_body};
 use cortex_analyzer::code_smells::{SmellConfig, SmellDetector};
 use cortex_analyzer::smells::{
     detect_alternative_classes, detect_comments, detect_data_classes, detect_data_clumps,
@@ -154,4 +152,3 @@ fn test_smell_detector_wrapper_stress() {
         let _ = smells.len();
     }
 }
-

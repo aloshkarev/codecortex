@@ -28,16 +28,18 @@ use crate::{FeatureFlags, ToolCard, tool_metadata_for};
 use cortex_analyzer::{
     AnalyzePathFilters, Analyzer, CrossProjectAnalyzer, NavigationEngine, ResolveOutcome,
     ResolveSymbolInput, ReviewAnalyzer, ReviewFileInput, ReviewInput, ReviewLineRange, Severity,
-    SmellDetector, SymbolResolver, callable_kinds_cypher_list, normalize_repo_relative_file,
-    normalize_repo_scope,
+    SmellDetector, SymbolResolver, UsageKind, callable_kinds_cypher_list,
+    normalize_repo_relative_file, normalize_repo_scope,
 };
 use cortex_core::{
     CortexConfig, GitOperations, IndexFreshness, ProjectProfile, ProjectStatus, SearchKind,
 };
-use cortex_graph::{BundleStore, GraphClient, get_branch_indexes, mark_branch_vector_fresh};
+use cortex_graph::{
+    BundleStore, GraphClient, GraphParam, get_branch_indexes, mark_branch_vector_fresh,
+};
 use cortex_indexer::Indexer;
 use cortex_parser::SignatureExtractor;
-use cortex_vector::{HybridSearch, LanceStore, SearchType};
+use cortex_vector::{GraphContext, HybridSearch, LanceStore, MetadataValue, SearchType};
 use cortex_watcher::{ProjectRegistry, WatchSession};
 use rmcp::{
     ErrorData as McpError, ServerHandler, ServiceExt,
@@ -480,15 +482,30 @@ impl CortexHandler {
             }))
     }
 
+    /// Diagnostic and ctx_* tools return the full envelope. One-shot MCP clients
+    /// (semantic audit, `tools/call` without a follow-up session) cannot `ctx_peek`
+    /// a buffer that lives in a process that already exited.
+    fn skip_response_capture(tool_name: &str) -> bool {
+        matches!(
+            tool_name,
+            "ctx_stats"
+                | "ctx_grep"
+                | "ctx_slice"
+                | "ctx_peek"
+                | "index_status"
+                | "vector_index_status"
+                | "check_health"
+                | "explain_index_freshness"
+                | "diagnose"
+        )
+    }
+
     async fn capture_tool_response(
         &self,
         tool_name: &str,
         result: CallToolResult,
     ) -> CallToolResult {
-        if matches!(
-            tool_name,
-            "ctx_stats" | "ctx_grep" | "ctx_slice" | "ctx_peek"
-        ) {
+        if Self::skip_response_capture(tool_name) {
             return result;
         }
         if result.is_error == Some(true) {
@@ -640,11 +657,10 @@ impl CortexHandler {
         let mut issues = Vec::new();
         match self.graph_client().await {
             Ok(client) => {
-                let repo_query = format!(
-                    "MATCH (r:Repository {{path:'{}'}}) RETURN r.indexed_at as indexed_at",
-                    escape_cypher(repo_path)
-                );
-                if let Ok(results) = client.raw_query(&repo_query).await
+                let q = repository_index_query(repo_path);
+                if let Ok(results) = client
+                    .query_with_params(&q.cypher, q.params_for_graph())
+                    .await
                     && results.is_empty()
                 {
                     issues.push(json!({
@@ -1088,7 +1104,7 @@ impl CortexHandler {
     }
 
     #[tool(
-        description = "Find functions or symbols that are never called (dead code). Use when the user asks to find unused code, dead code, or candidates for removal. Returns symbols with no callers."
+        description = "Find unused function/method candidates (heuristic: no inbound CALLS). Trait/impl methods with IMPLEMENTS/OVERRIDES and typical callbacks are excluded. Public symbols with no in-repo callers are labeled unreferenced_export, not dead. Use when hunting removal candidates — not a proof of unused code."
     )]
     async fn find_dead_code(
         &self,
@@ -1137,34 +1153,9 @@ impl CortexHandler {
         let min_jaccard = req.min_jaccard.unwrap_or(0.85).clamp(0.5, 1.0);
         let client = self.graph_client().await?;
         let path_filter = req.path.clone().unwrap_or_default();
-        let query = if path_filter.is_empty() {
-            format!(
-                "MATCH (a:CodeNode)-[r:SIMILAR_TO]->(b:CodeNode) \
-                 WHERE a.repository_path = '{}' \
-                 RETURN a.id AS id_a, a.name AS name_a, a.path AS path_a, \
-                        b.id AS id_b, b.name AS name_b, b.path AS path_b, \
-                        r.properties AS properties \
-                 LIMIT {}",
-                escape_cypher(&repo_path),
-                limit
-            )
-        } else {
-            format!(
-                "MATCH (a:CodeNode)-[r:SIMILAR_TO]->(b:CodeNode) \
-                 WHERE a.repository_path = '{}' \
-                   AND (a.path CONTAINS '{}' OR b.path CONTAINS '{}') \
-                 RETURN a.id AS id_a, a.name AS name_a, a.path AS path_a, \
-                        b.id AS id_b, b.name AS name_b, b.path AS path_b, \
-                        r.properties AS properties \
-                 LIMIT {}",
-                escape_cypher(&repo_path),
-                escape_cypher(&path_filter),
-                escape_cypher(&path_filter),
-                limit
-            )
-        };
+        let query = find_clones_query(&repo_path, &path_filter, limit);
         let rows = client
-            .raw_query(&query)
+            .query_with_params(&query.cypher, query.params_for_graph())
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let mut clones = Vec::new();
@@ -1352,14 +1343,46 @@ impl CortexHandler {
         // Full extraction to handlers/impact pending completion of NavigationEngine usage.
         // For now keep working path here to avoid dead code.
         let started = Instant::now();
-        let (repo_scope, branch) =
-            self.resolve_navigation_scope(req.repo_path.as_deref(), None, req.branch.clone())?;
-        let _branch_nav = branch.clone();
-        let _resolver = self
-            .build_symbol_resolver(Some(&repo_scope), branch)
-            .await?;
-        // (nav construction and full extraction would live in handlers/impact)
-        Ok(EnvelopeBuilder::new(started).success(json!({ "usages": [] })))
+        let graph = self.graph_client().await?;
+        let (repo_path, branch) = self.resolve_navigation_scope(
+            req.repo_path.as_deref(),
+            req.from_file.as_deref(),
+            req.branch.clone(),
+        )?;
+        let nav = NavigationEngine::new(graph, repo_path, branch);
+        let kind_filter = parse_usage_kind_filter(req.kind.as_deref());
+        let usages = nav
+            .find_usages(&req.symbol, kind_filter)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let mut grouped: std::collections::BTreeMap<String, Vec<Value>> =
+            std::collections::BTreeMap::new();
+        for usage in &usages {
+            let kind = match usage.usage_kind {
+                UsageKind::Call => "call",
+                UsageKind::Import => "import",
+                UsageKind::TypeReference => "type_reference",
+                UsageKind::FieldAccess => "field_access",
+                UsageKind::Inheritance => "inheritance",
+                UsageKind::Implementation => "implementation",
+                UsageKind::Reference => "reference",
+            };
+            grouped
+                .entry(kind.to_string())
+                .or_default()
+                .push(json!(usage));
+        }
+        let groups: Vec<Value> = grouped
+            .into_iter()
+            .map(|(kind, items)| json!({ "kind": kind, "usages": items }))
+            .collect();
+        Ok(EnvelopeBuilder::new(started)
+            .audit_tool("find_all_usages")
+            .success(json!({
+                "symbol": req.symbol,
+                "usages": usages,
+                "groups": groups,
+            })))
     }
 
     #[tool(
@@ -2012,6 +2035,12 @@ impl CortexHandler {
             });
             results.truncate(k);
         }
+        if search_type == SearchType::Hybrid {
+            if let Ok(client) = self.graph_client().await {
+                self.attach_hybrid_graph_context(&client, &mut results)
+                    .await;
+            }
+        }
         let output: Vec<_> = results
             .into_iter()
             .map(|r| {
@@ -2037,7 +2066,7 @@ impl CortexHandler {
     }
 
     #[tool(
-        description = "Hybrid search over indexed code: combines semantic (vector) and structural (graph) signals. Use when the user wants 'code like X' with better precision than vector_search alone, or when filtering by path/repo/kind. Returns snippets with hybrid scores."
+        description = "Hybrid search over a vector index: fuses semantic similarity with lexical, intent, and freshness re-ranking (RRF). When FalkorDB is connected, each hit may include a bounded CALLS neighborhood in graph_context. Graph is optional enrichment, not required. Use for 'code like X' after vector_index_repository."
     )]
     async fn vector_search_hybrid(
         &self,
@@ -2048,6 +2077,71 @@ impl CortexHandler {
             ..req
         };
         self.vector_search(Parameters(req)).await
+    }
+
+    /// Bounded CALLS neighborhood for hybrid hits. Failures leave `graph_context` as None.
+    async fn attach_hybrid_graph_context(
+        &self,
+        client: &GraphClient,
+        results: &mut [cortex_vector::HybridResult],
+    ) {
+        let mut names: Vec<String> = results
+            .iter()
+            .filter_map(|r| match r.result.metadata.get("name") {
+                Some(MetadataValue::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return;
+        }
+        if names.len() > 32 {
+            names.truncate(32);
+        }
+        let mut params = HashMap::new();
+        params.insert(
+            "names".to_string(),
+            GraphParam::List(names.into_iter().map(GraphParam::String).collect()),
+        );
+        let cypher = concat!(
+            "UNWIND $names AS name ",
+            "MATCH (n) WHERE (n:Function OR n:Method) AND n.name = name ",
+            "OPTIONAL MATCH (c)-[:CALLS]->(n) ",
+            "OPTIONAL MATCH (n)-[:CALLS]->(d) ",
+            "WITH name, count(DISTINCT c) AS callers, count(DISTINCT d) AS callees ",
+            "RETURN name, callers, callees LIMIT 64"
+        );
+        let Ok(rows) = client.raw_query_with_param_map(cypher, params).await else {
+            return;
+        };
+        let mut by_name: HashMap<String, (usize, usize)> = HashMap::new();
+        for row in rows {
+            let Some(name) = row.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let callers = row.get("callers").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let callees = row.get("callees").and_then(Value::as_u64).unwrap_or(0) as usize;
+            by_name.insert(name.to_string(), (callers, callees));
+        }
+        for r in results.iter_mut() {
+            let Some(MetadataValue::String(name)) = r.result.metadata.get("name") else {
+                continue;
+            };
+            let Some((callers, callees)) = by_name.get(name) else {
+                continue;
+            };
+            r.graph_context = Some(GraphContext {
+                callers_count: *callers,
+                callees_count: *callees,
+                related_symbols: Vec::new(),
+                centrality: None,
+            });
+        }
     }
 
     #[tool(
@@ -2343,14 +2437,9 @@ impl CortexHandler {
         }
         let repo_path = resolve_repo_scope(req.repo_path.as_deref());
         let client = self.graph_client().await?;
-        let query = format!(
-            "MATCH (n) WHERE n.name CONTAINS '{}' AND n.path STARTS WITH '{}' \
-             RETURN n.name, n.path, n.kind, n.source, n.line_number, n.lang LIMIT 20",
-            escape_cypher(&req.symbol),
-            escape_cypher(&repo_path)
-        );
+        let query = api_contract_query(&req.symbol, &repo_path);
         let rows = client
-            .raw_query(&query)
+            .query_with_params(&query.cypher, query.params_for_graph())
             .await
             .map_err(|e| McpError::internal_error(format!("Graph query failed: {}", e), None))?;
         let mut contracts = Vec::new();
@@ -4759,28 +4848,20 @@ agents = [{}]
                 .rsplit("::")
                 .next()
                 .unwrap_or(edge.callee_fqn.as_str());
-            let q = format!(
-                "MATCH (a), (b)
-                 WHERE (a:Function OR a:Method) AND a.name='{}'
-                   AND (b:Function OR b:Method) AND b.name='{}'
-                   AND a.path STARTS WITH '{}' AND b.path STARTS WITH '{}'
-                 MERGE (a)-[r:CALLS]->(b)
-                 SET r.kind='Calls',
-                     r.source='lsp',
-                     r.confidence={},
-                     r.file='{}',
-                     r.line_number={},
-                     r.merge_mode='{}'",
-                escape_cypher(caller),
-                escape_cypher(callee),
-                escape_cypher(req.repo_path.as_str()),
-                escape_cypher(req.repo_path.as_str()),
+            let repo_scope = resolve_repo_scope(Some(req.repo_path.as_str()));
+            let q = submit_lsp_edge_query(
+                caller,
+                callee,
+                &repo_scope,
+                edge.file.as_str(),
+                merge_mode.as_str(),
                 edge.confidence.unwrap_or(0.5),
-                escape_cypher(edge.file.as_str()),
                 edge.line,
-                escape_cypher(merge_mode.as_str())
             );
-            match client.raw_query(q.as_str()).await {
+            match client
+                .query_with_params(&q.cypher, q.params_for_graph())
+                .await
+            {
                 Ok(_) => ingested += 1,
                 Err(_) => {
                     rejected += 1;
@@ -5061,15 +5142,11 @@ agents = [{}]
                 signatures.push(sig_json);
 
                 if include_related && signatures.len() < 20 {
-                    let related_query = format!(
-                        "MATCH (a:CodeNode {{name:'{}', repository_path:'{}'}})<-[:IMPLEMENTS|OVERRIDES]-(b:CodeNode) \
-                         WHERE b.repository_path = '{}' \
-                         RETURN b.name, b.path, b.kind, b.source, b.line_number, b.lang LIMIT 5",
-                        escape_cypher(&name),
-                        escape_cypher(&graph_scope),
-                        escape_cypher(&graph_scope)
-                    );
-                    if let Ok(related) = client.raw_query(&related_query).await {
+                    let related_query = related_implements_query(&name, &graph_scope);
+                    if let Ok(related) = client
+                        .query_with_params(&related_query.cypher, related_query.params_for_graph())
+                        .await
+                    {
                         for rel_row in related {
                             if let (
                                 Some(rname),
@@ -5666,15 +5743,12 @@ agents = [{}]
         let mut warnings = Vec::new();
         let mut safe_to_refactor = true;
 
-        let caller_query = format!(
-            "MATCH (caller)-[:CALLS]->(callee {{name:'{}'}}) \
-             WHERE caller.path STARTS WITH '{}' \
-             RETURN caller.name, caller.path, caller.kind",
-            escape_cypher(symbol),
-            escape_cypher(repo_path)
-        );
+        let caller_query = refactor_signature_callers_query(symbol, repo_path);
 
-        if let Ok(results) = client.raw_query(&caller_query).await {
+        if let Ok(results) = client
+            .query_with_params(&caller_query.cypher, caller_query.params_for_graph())
+            .await
+        {
             for row in results {
                 if let (Some(name), Some(path), kind) = (
                     row.get("caller.name").and_then(|v| v.as_str()),
@@ -5700,14 +5774,14 @@ agents = [{}]
             }
         }
 
-        let visibility_query = format!(
-            "MATCH (n {{name:'{}'}}) WHERE n.path STARTS WITH '{}' \
-             RETURN n.source",
-            escape_cypher(symbol),
-            escape_cypher(repo_path)
-        );
+        let visibility_query = refactor_visibility_query(symbol, repo_path);
 
-        if let Ok(results) = client.raw_query(&visibility_query).await
+        if let Ok(results) = client
+            .query_with_params(
+                &visibility_query.cypher,
+                visibility_query.params_for_graph(),
+            )
+            .await
             && let Some(row) = results.first()
             && let Some(source) = row.get("n.source").and_then(|v| v.as_str())
             && source.contains("pub ")
@@ -5736,15 +5810,12 @@ agents = [{}]
         let mut affected_tests = Vec::new();
         let mut warnings = Vec::new();
 
-        let ref_query = format!(
-            "MATCH (ref)-[r:CALLS|IMPORTS|REFERENCES]->(target {{name:'{}'}}) \
-             WHERE ref.path STARTS WITH '{}' \
-             RETURN ref.name, ref.path, type(r) as rel_type",
-            escape_cypher(symbol),
-            escape_cypher(repo_path)
-        );
+        let ref_query = refactor_rename_refs_query(symbol, repo_path);
 
-        if let Ok(results) = client.raw_query(&ref_query).await {
+        if let Ok(results) = client
+            .query_with_params(&ref_query.cypher, ref_query.params_for_graph())
+            .await
+        {
             for row in results {
                 if let (Some(name), Some(path)) = (
                     row.get("ref.name").and_then(|v| v.as_str()),
@@ -5781,15 +5852,12 @@ agents = [{}]
         let affected_tests = Vec::new();
         let mut warnings = Vec::new();
 
-        let caller_query = format!(
-            "MATCH (caller)-[:CALLS]->(callee {{name:'{}'}}) \
-             WHERE caller.path STARTS WITH '{}' \
-             RETURN caller.name, caller.path",
-            escape_cypher(symbol),
-            escape_cypher(repo_path)
-        );
+        let caller_query = refactor_deletion_callers_query(symbol, repo_path);
 
-        if let Ok(results) = client.raw_query(&caller_query).await {
+        if let Ok(results) = client
+            .query_with_params(&caller_query.cypher, caller_query.params_for_graph())
+            .await
+        {
             for row in results {
                 if let (Some(name), Some(path)) = (
                     row.get("caller.name").and_then(|v| v.as_str()),
@@ -5850,19 +5918,12 @@ agents = [{}]
     ) -> Vec<String> {
         let mut tests = Vec::new();
 
-        let test_query = format!(
-            "MATCH (t) \
-             WHERE (t:Function OR t:Method) \
-             AND (t.name CONTAINS 'test_' OR t.path CONTAINS 'test' OR coalesce(t.is_test,'') = 'true') \
-             AND t.path STARTS WITH '{}' \
-             AND (t.name CONTAINS '{}' OR t.source CONTAINS '{}') \
-             RETURN t.name LIMIT 10",
-            escape_cypher(repo_path),
-            escape_cypher(symbol),
-            escape_cypher(symbol)
-        );
+        let test_query = refactor_suggested_tests_query(symbol, repo_path);
 
-        if let Ok(results) = client.raw_query(&test_query).await {
+        if let Ok(results) = client
+            .query_with_params(&test_query.cypher, test_query.params_for_graph())
+            .await
+        {
             for row in results {
                 if let Some(name) = row.get("t.name").and_then(|v| v.as_str()) {
                     tests.push(name.to_string());
@@ -5929,12 +5990,11 @@ agents = [{}]
         if (check_type == "all" || check_type == "index_health")
             && let Ok(client) = self.graph_client().await
         {
-            let repo_query = format!(
-                "MATCH (r:Repository {{path:'{}'}}) RETURN r.indexed_at as indexed_at",
-                escape_cypher(&repo_path)
-            );
+            let repo_query = repository_index_query(&repo_path);
 
-            if let Ok(results) = client.raw_query(&repo_query).await
+            if let Ok(results) = client
+                .query_with_params(&repo_query.cypher, repo_query.params_for_graph())
+                .await
                 && results.is_empty()
             {
                 issues.push(json!({
@@ -6244,16 +6304,12 @@ agents = [{}]
         };
 
         for name_pattern in name_patterns {
-            let query = format!(
-                "MATCH (n) WHERE (n.name CONTAINS '{}' OR n.path CONTAINS '{}') \
-                 AND n.path STARTS WITH '{}' \
-                 RETURN n.name, n.path, n.kind, n.source LIMIT 20",
-                escape_cypher(name_pattern),
-                escape_cypher(name_pattern),
-                escape_cypher(repo_path)
-            );
+            let query = detect_pattern_name_query(name_pattern, repo_path);
 
-            if let Ok(results) = client.raw_query(&query).await {
+            if let Ok(results) = client
+                .query_with_params(&query.cypher, query.params_for_graph())
+                .await
+            {
                 for row in results {
                     if let (Some(name), Some(path), kind, source) = (
                         row.get("n.name").and_then(|v| v.as_str()),
@@ -7161,6 +7217,20 @@ pub async fn start_with_options(
     }
 }
 
+fn parse_usage_kind_filter(kind: Option<&str>) -> Option<UsageKind> {
+    let kind = kind?.trim().to_ascii_lowercase().replace('-', "_");
+    match kind.as_str() {
+        "call" => Some(UsageKind::Call),
+        "import" => Some(UsageKind::Import),
+        "type_reference" | "typereference" => Some(UsageKind::TypeReference),
+        "field_access" | "fieldaccess" => Some(UsageKind::FieldAccess),
+        "inheritance" | "inherits" => Some(UsageKind::Inheritance),
+        "implementation" | "implements" => Some(UsageKind::Implementation),
+        "reference" => Some(UsageKind::Reference),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod serve_options_tests {
     use super::*;
@@ -7199,6 +7269,246 @@ mod serve_options_tests {
         assert_eq!(opts.transport, McpTransport::Stdio);
         assert!(opts.listen.ip().is_loopback());
     }
+
+    #[test]
+    fn diagnostic_tools_skip_response_capture() {
+        for tool in [
+            "index_status",
+            "vector_index_status",
+            "check_health",
+            "explain_index_freshness",
+            "diagnose",
+            "ctx_peek",
+        ] {
+            assert!(
+                CortexHandler::skip_response_capture(tool),
+                "{tool} must return the full envelope (not a 1KiB buffer pointer); \
+                 otherwise freshness is None for one-shot MCP clients"
+            );
+        }
+        assert_eq!(crate::response_buffer::MIN_CAPTURE_BYTES, 1024);
+        assert!(!CortexHandler::skip_response_capture("find_code"));
+        assert!(!CortexHandler::skip_response_capture("get_impact_graph"));
+    }
+}
+
+/// Parameterized Cypher: `$name` placeholders plus bound string params.
+#[derive(Debug, Clone)]
+struct ParamQuery {
+    cypher: String,
+    params: Vec<(String, String)>,
+}
+
+impl ParamQuery {
+    fn new(cypher: impl Into<String>, params: Vec<(String, String)>) -> Self {
+        Self {
+            cypher: cypher.into(),
+            params,
+        }
+    }
+
+    fn params_for_graph(&self) -> Vec<(&str, String)> {
+        self.params
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect()
+    }
+}
+
+fn api_contract_query(symbol: &str, repo_path: &str) -> ParamQuery {
+    ParamQuery::new(
+        "MATCH (n) WHERE n.name CONTAINS $symbol AND n.repository_path = $repo \
+         RETURN n.name, n.path, n.kind, n.source, n.line_number, n.lang LIMIT 20",
+        vec![
+            ("symbol".into(), symbol.to_string()),
+            ("repo".into(), repo_path.to_string()),
+        ],
+    )
+}
+
+fn find_clones_query(repo_path: &str, path_filter: &str, limit: usize) -> ParamQuery {
+    let limit = limit.clamp(1, 1000);
+    let (path_pred, params) = if path_filter.is_empty() {
+        (String::new(), vec![("repo".into(), repo_path.to_string())])
+    } else {
+        (
+            " AND (a.path CONTAINS $path OR b.path CONTAINS $path)".to_string(),
+            vec![
+                ("repo".into(), repo_path.to_string()),
+                ("path".into(), path_filter.to_string()),
+            ],
+        )
+    };
+    ParamQuery::new(
+        format!(
+            "MATCH (a:CodeNode)-[r:SIMILAR_TO]->(b:CodeNode) \
+             WHERE a.repository_path = $repo{path_pred} \
+             RETURN a.id AS id_a, a.name AS name_a, a.path AS path_a, \
+                    b.id AS id_b, b.name AS name_b, b.path AS path_b, \
+                    r.properties AS properties \
+             LIMIT {limit}"
+        ),
+        params,
+    )
+}
+
+fn submit_lsp_edge_query(
+    caller: &str,
+    callee: &str,
+    repo_path: &str,
+    file: &str,
+    merge_mode: &str,
+    confidence: f64,
+    line: u64,
+) -> ParamQuery {
+    ParamQuery::new(
+        format!(
+            "MATCH (a), (b)
+             WHERE (a:Function OR a:Method) AND a.name=$caller
+               AND (b:Function OR b:Method) AND b.name=$callee
+               AND a.repository_path = $repo AND b.repository_path = $repo
+             MERGE (a)-[r:CALLS]->(b)
+             SET r.kind='Calls',
+                 r.source='lsp',
+                 r.confidence={confidence},
+                 r.file=$file,
+                 r.line_number={line},
+                 r.merge_mode=$merge_mode"
+        ),
+        vec![
+            ("caller".into(), caller.to_string()),
+            ("callee".into(), callee.to_string()),
+            ("repo".into(), repo_path.to_string()),
+            ("file".into(), file.to_string()),
+            ("merge_mode".into(), merge_mode.to_string()),
+        ],
+    )
+}
+
+fn lookup_code_nodes_query(
+    graph_scope: &str,
+    symbol: &str,
+    branch: Option<&str>,
+    limit: usize,
+) -> ParamQuery {
+    let limit = limit.max(1);
+    let mut params = vec![
+        ("repo".into(), graph_scope.to_string()),
+        ("symbol".into(), symbol.to_string()),
+    ];
+    let branch_clause = if let Some(b) = branch.filter(|b| !b.is_empty()) {
+        params.push(("branch".into(), b.to_string()));
+        " AND n.branch = $branch"
+    } else {
+        ""
+    };
+    ParamQuery::new(
+        format!(
+            "MATCH (n:CodeNode) WHERE n.repository_path = $repo AND n.name CONTAINS $symbol{branch_clause} \
+             RETURN n.name, n.path, n.kind, n.source, n.line_number, n.lang LIMIT {limit}"
+        ),
+        params,
+    )
+}
+
+fn refactor_signature_callers_query(symbol: &str, repo_path: &str) -> ParamQuery {
+    ParamQuery::new(
+        "MATCH (caller)-[:CALLS]->(callee {name: $symbol}) \
+         WHERE caller.repository_path = $repo \
+         RETURN caller.name, caller.path, caller.kind",
+        vec![
+            ("symbol".into(), symbol.to_string()),
+            ("repo".into(), repo_path.to_string()),
+        ],
+    )
+}
+
+fn refactor_visibility_query(symbol: &str, repo_path: &str) -> ParamQuery {
+    ParamQuery::new(
+        "MATCH (n {name: $symbol}) WHERE n.repository_path = $repo \
+         RETURN n.source",
+        vec![
+            ("symbol".into(), symbol.to_string()),
+            ("repo".into(), repo_path.to_string()),
+        ],
+    )
+}
+
+fn refactor_rename_refs_query(symbol: &str, repo_path: &str) -> ParamQuery {
+    ParamQuery::new(
+        "MATCH (ref)-[r:CALLS|IMPORTS|REFERENCES]->(target {name: $symbol}) \
+         WHERE ref.repository_path = $repo \
+         RETURN ref.name, ref.path, type(r) as rel_type",
+        vec![
+            ("symbol".into(), symbol.to_string()),
+            ("repo".into(), repo_path.to_string()),
+        ],
+    )
+}
+
+fn refactor_deletion_callers_query(symbol: &str, repo_path: &str) -> ParamQuery {
+    ParamQuery::new(
+        "MATCH (caller)-[:CALLS]->(callee {name: $symbol}) \
+         WHERE caller.repository_path = $repo \
+         RETURN caller.name, caller.path",
+        vec![
+            ("symbol".into(), symbol.to_string()),
+            ("repo".into(), repo_path.to_string()),
+        ],
+    )
+}
+
+fn refactor_suggested_tests_query(symbol: &str, repo_path: &str) -> ParamQuery {
+    ParamQuery::new(
+        "MATCH (t) \
+         WHERE (t:Function OR t:Method) \
+         AND (t.name CONTAINS 'test_' OR t.path CONTAINS 'test' OR coalesce(t.is_test,'') = 'true') \
+         AND t.repository_path = $repo \
+         AND (t.name CONTAINS $symbol OR t.source CONTAINS $symbol) \
+         RETURN t.name LIMIT 10",
+        vec![
+            ("repo".into(), repo_path.to_string()),
+            ("symbol".into(), symbol.to_string()),
+        ],
+    )
+}
+
+fn related_implements_query(name: &str, graph_scope: &str) -> ParamQuery {
+    ParamQuery::new(
+        "MATCH (a:CodeNode {name: $name, repository_path: $repo})<-[:IMPLEMENTS|OVERRIDES]-(b:CodeNode) \
+         WHERE b.repository_path = $repo \
+         RETURN b.name, b.path, b.kind, b.source, b.line_number, b.lang LIMIT 5",
+        vec![
+            ("name".into(), name.to_string()),
+            ("repo".into(), graph_scope.to_string()),
+        ],
+    )
+}
+
+fn repository_index_query(repo_path: &str) -> ParamQuery {
+    ParamQuery::new(
+        "MATCH (r:Repository {path: $repo}) RETURN r.indexed_at as indexed_at",
+        vec![("repo".into(), repo_path.to_string())],
+    )
+}
+
+fn detect_pattern_name_query(name_pattern: &str, repo_path: &str) -> ParamQuery {
+    ParamQuery::new(
+        "MATCH (n) WHERE (n.name CONTAINS $pattern OR n.path CONTAINS $pattern) \
+         AND n.repository_path = $repo \
+         RETURN n.name, n.path, n.kind, n.source LIMIT 20",
+        vec![
+            ("pattern".into(), name_pattern.to_string()),
+            ("repo".into(), repo_path.to_string()),
+        ],
+    )
+}
+
+fn lang_for_path_query(path: &str) -> ParamQuery {
+    ParamQuery::new(
+        "MATCH (n) WHERE n.path = $path RETURN n.lang AS lang LIMIT 1",
+        vec![("path".into(), path.to_string())],
+    )
 }
 
 async fn lookup_code_nodes_by_symbol(
@@ -7208,19 +7518,11 @@ async fn lookup_code_nodes_by_symbol(
     branch: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<Vec<Value>> {
-    let branch_clause = branch
-        .filter(|b| !b.is_empty())
-        .map(|b| format!("AND n.branch = '{}'", escape_cypher(b)))
-        .unwrap_or_default();
-    let query = format!(
-        "MATCH (n:CodeNode) WHERE n.repository_path = '{}' AND n.name CONTAINS '{}' {} \
-         RETURN n.name, n.path, n.kind, n.source, n.line_number, n.lang LIMIT {}",
-        escape_cypher(graph_scope),
-        escape_cypher(symbol),
-        branch_clause,
-        limit
-    );
-    client.raw_query(&query).await.map_err(Into::into)
+    let query = lookup_code_nodes_query(graph_scope, symbol, branch, limit);
+    client
+        .query_with_params(&query.cypher, query.params_for_graph())
+        .await
+        .map_err(Into::into)
 }
 
 pub(crate) fn build_analyze_filters(
@@ -7703,11 +8005,11 @@ impl CortexHandler {
         let client = self.graph_client().await?;
         let mut langs = HashMap::new();
         for path in paths {
-            let query = format!(
-                "MATCH (n) WHERE n.path = '{}' RETURN n.lang AS lang LIMIT 1",
-                escape_cypher(path)
-            );
-            if let Ok(rows) = client.raw_query(&query).await {
+            let query = lang_for_path_query(path);
+            if let Ok(rows) = client
+                .query_with_params(&query.cypher, query.params_for_graph())
+                .await
+            {
                 if let Some(lang) = rows
                     .first()
                     .and_then(|row| row.get("lang").and_then(Value::as_str))
@@ -7781,10 +8083,6 @@ fn synthesize_test_run_commands(tests: &[Value], langs: &HashMap<String, String>
         }
     }
     commands
-}
-
-fn escape_cypher(input: &str) -> String {
-    input.replace('\'', "\\'")
 }
 
 pub(crate) use crate::repo_scope::{default_repo_path, resolve_repo_scope};
@@ -8372,11 +8670,87 @@ mod tests {
         }
     }
 
+    const HOSTILE_CYPHER_PAYLOAD: &str = r#"O'Reilly\fn'"quote"#;
+
+    fn assert_param_query_holds_payload(q: &super::ParamQuery, payload: &str) {
+        assert!(
+            q.cypher.contains('$'),
+            "expected $params placeholders: {}",
+            q.cypher
+        );
+        assert!(
+            !q.cypher.contains(payload),
+            "user payload interpolated into Cypher: {}",
+            q.cypher
+        );
+        assert!(
+            q.params.iter().any(|(_, v)| v == payload),
+            "payload missing from query_with_params bindings: {:?}",
+            q.params
+        );
+    }
+
     #[test]
-    fn escape_cypher_escapes_quotes() {
-        assert_eq!(super::escape_cypher("hello"), "hello");
-        assert_eq!(super::escape_cypher("it's"), "it\\'s");
-        assert_eq!(super::escape_cypher("'quoted'"), "\\'quoted\\'");
+    fn get_api_contract_query_parameterizes_quotes_and_backslashes() {
+        let q = super::api_contract_query(HOSTILE_CYPHER_PAYLOAD, HOSTILE_CYPHER_PAYLOAD);
+        assert!(q.cypher.contains("$symbol"));
+        assert!(q.cypher.contains("$repo"));
+        assert_param_query_holds_payload(&q, HOSTILE_CYPHER_PAYLOAD);
+    }
+
+    #[test]
+    fn find_clones_query_parameterizes_quotes_and_backslashes() {
+        let q = super::find_clones_query(HOSTILE_CYPHER_PAYLOAD, HOSTILE_CYPHER_PAYLOAD, 10);
+        assert!(q.cypher.contains("$repo"));
+        assert!(q.cypher.contains("$path"));
+        assert_param_query_holds_payload(&q, HOSTILE_CYPHER_PAYLOAD);
+    }
+
+    #[test]
+    fn submit_lsp_edges_query_parameterizes_quotes_and_backslashes() {
+        let q = super::submit_lsp_edge_query(
+            HOSTILE_CYPHER_PAYLOAD,
+            HOSTILE_CYPHER_PAYLOAD,
+            HOSTILE_CYPHER_PAYLOAD,
+            HOSTILE_CYPHER_PAYLOAD,
+            HOSTILE_CYPHER_PAYLOAD,
+            0.5,
+            12,
+        );
+        assert!(q.cypher.contains("$caller"));
+        assert!(q.cypher.contains("$callee"));
+        assert!(q.cypher.contains("$repo"));
+        assert!(q.cypher.contains("$file"));
+        assert!(q.cypher.contains("$merge_mode"));
+        assert_param_query_holds_payload(&q, HOSTILE_CYPHER_PAYLOAD);
+    }
+
+    #[test]
+    fn lookup_code_nodes_query_parameterizes_quotes_and_backslashes() {
+        let q = super::lookup_code_nodes_query(
+            HOSTILE_CYPHER_PAYLOAD,
+            HOSTILE_CYPHER_PAYLOAD,
+            Some(HOSTILE_CYPHER_PAYLOAD),
+            5,
+        );
+        assert!(q.cypher.contains("$repo"));
+        assert!(q.cypher.contains("$symbol"));
+        assert!(q.cypher.contains("$branch"));
+        assert_param_query_holds_payload(&q, HOSTILE_CYPHER_PAYLOAD);
+    }
+
+    #[test]
+    fn analyze_refactoring_queries_parameterize_quotes_and_backslashes() {
+        for q in [
+            super::refactor_signature_callers_query(HOSTILE_CYPHER_PAYLOAD, HOSTILE_CYPHER_PAYLOAD),
+            super::refactor_visibility_query(HOSTILE_CYPHER_PAYLOAD, HOSTILE_CYPHER_PAYLOAD),
+            super::refactor_rename_refs_query(HOSTILE_CYPHER_PAYLOAD, HOSTILE_CYPHER_PAYLOAD),
+            super::refactor_deletion_callers_query(HOSTILE_CYPHER_PAYLOAD, HOSTILE_CYPHER_PAYLOAD),
+            super::refactor_suggested_tests_query(HOSTILE_CYPHER_PAYLOAD, HOSTILE_CYPHER_PAYLOAD),
+        ] {
+            assert!(q.cypher.contains("$symbol") || q.cypher.contains("$repo"));
+            assert_param_query_holds_payload(&q, HOSTILE_CYPHER_PAYLOAD);
+        }
     }
 
     #[test]

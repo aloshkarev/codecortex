@@ -502,8 +502,8 @@ impl SignatureExtractor {
         let parameters = Self::extract_params_go(full_source, true);
         let return_type = Self::extract_return_type_go(full_source);
 
-        let is_method = matches!(node.kind, cortex_core::EntityKind::Method)
-            || full_source.contains("func (");
+        let is_method =
+            matches!(node.kind, cortex_core::EntityKind::Method) || full_source.contains("func (");
         // Prefer header line for signature text
         let signature = full_source
             .lines()
@@ -742,10 +742,9 @@ impl SignatureExtractor {
                 return None;
             }
             // Drop storage-class / method qualifiers
-            while tokens
-                .first()
-                .is_some_and(|t| matches!(*t, "static" | "inline" | "extern" | "virtual" | "constexpr"))
-            {
+            while tokens.first().is_some_and(|t| {
+                matches!(*t, "static" | "inline" | "extern" | "virtual" | "constexpr")
+            }) {
                 tokens.remove(0);
             }
             if tokens.len() >= 2 {
@@ -753,7 +752,10 @@ impl SignatureExtractor {
                 let last = tokens[tokens.len() - 1];
                 let type_part = if last.starts_with('*') || last.starts_with('&') {
                     // name was glued like *foo — put stars on type
-                    let stars: String = last.chars().take_while(|c| *c == '*' || *c == '&').collect();
+                    let stars: String = last
+                        .chars()
+                        .take_while(|c| *c == '*' || *c == '&')
+                        .collect();
                     format!("{}{}", tokens[..tokens.len() - 1].join(" "), stars)
                 } else {
                     tokens[..tokens.len() - 1].join(" ")

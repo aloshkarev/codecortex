@@ -1844,24 +1844,17 @@ impl Indexer {
             }
 
             // Module placeholders for IMPORTS edges: edge UNWIND MATCHes both endpoints, so
-            // missing Module nodes silently drop every import relationship.
+            // missing Module nodes silently drop every import relationship. Stamp
+            // repository_path/branch like CallTargets so repo-scoped MATCH finds them.
             let module_targets = edge_spill.take_module_target_pairs();
             if !module_targets.is_empty() {
-                let mut module_nodes = Vec::with_capacity(module_targets.len());
-                for (id, name) in &module_targets {
-                    module_nodes.push(CodeNode {
-                        id: id.clone(),
-                        kind: EntityKind::Module,
-                        name: name.clone(),
-                        path: None,
-                        line_number: None,
-                        lang: None,
-                        source: None,
-                        docstring: None,
-                        properties: HashMap::new(),
-                    });
-                }
-                self.writer.write_nodes(&module_nodes).await?;
+                self.client
+                    .bulk_upsert_modules(
+                        &module_targets,
+                        Some(repository_path.as_str()),
+                        branch.as_deref(),
+                    )
+                    .await?;
                 info!(
                     target: "cortex_indexer::metrics",
                     phase = "module_targets",

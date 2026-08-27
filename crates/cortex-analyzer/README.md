@@ -16,7 +16,7 @@
 | --- | --- |
 | CLI | `cortex analyze architecture` (default `--top-n 0 --budget-tokens 0` = whole project) |
 | MCP | `analyze_architecture` (graph tier; freshness-gated — not a definitive health grade when stale/partial/unknown; pass `top_n: 0` + `budget_tokens: 0` for whole project) |
-| Library | `ArchitectureAnalyzer::from_context(...).analyze(paths, top_n, budget_tokens)` — `0` top_n or budget = unlimited |
+| Library | `ArchitectureAnalyzer::from_context(...).analyze(paths, top_n, budget_tokens)` — unlimited only when **both** `top_n` and `budget_tokens` are `0` |
 
 Report includes:
 

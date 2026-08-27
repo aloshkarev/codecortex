@@ -72,7 +72,7 @@ make mcp-audit-all REPO=/path/to/64-codecortex
 # PR + A2A chain
 make mcp-tool-audit-a2a REPO=/path/to/64-codecortex
 
-# Nightly 77/77 (fixture + long + dry-run destructive)
+# Nightly 96/96 exported tools (fixture + long + dry-run destructive)
 make mcp-nightly-audit
 
 # Rust integration (graph + A2A)
@@ -92,7 +92,7 @@ Registry: [`tests/mcp_semantic/oracles.json`](../tests/mcp_semantic/oracles.json
 | --- | --- | --- |
 | **PR (graph)** | 21 graph/navigation/context tools | `make mcp-semantic-pr REPO=...` |
 | **PR (vector)** | 5 vector tools on fixture | `make mcp-vector-semantic-pr` |
-| **Nightly** | 77 (incl. vector, A2A via `--a2a-chain`) | part of `make mcp-nightly-audit` |
+| **Nightly** | 96 exported tools (incl. vector, A2A via `--a2a-chain`) | part of `make mcp-nightly-audit` |
 
 ```bash
 make mcp-semantic-audit REPO=/path/to/64-codecortex PROFILE=pr

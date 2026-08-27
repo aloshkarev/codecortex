@@ -6,7 +6,7 @@
 
 | Component | Path |
 | --- | --- |
-| Oracle registry (77 tools) | `tests/mcp_semantic/oracles.json` |
+| Oracle registry (96 exported tools) | `tests/mcp_semantic/oracles.json` |
 | Semantic audit driver | `scripts/mcp_semantic_audit.py` |
 | L1 description contract | `crates/cortex-mcp/tests/mcp_semantic_description.rs` |
 | Live Rust gate | `crates/cortex-mcp/tests/mcp_semantic_audit.rs` |
@@ -37,7 +37,7 @@
 # PR gate (21 oracles)
 make mcp-semantic-pr REPO=/path/to/64-codecortex CORTEX_AUDIT_BIN=./target/release/cortex-cli
 
-# Nightly semantic (77 oracles, after vector-index in script)
+# Nightly semantic (exported-tool oracles, after vector-index in script)
 CORTEX_SEMANTIC_REPO=/path/to/64-codecortex make mcp-nightly-audit
 
 # Rust ignored test

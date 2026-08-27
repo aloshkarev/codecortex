@@ -1,9 +1,15 @@
 //! Token-bounded patch context (shared by get_patch_context and A2A patch planner).
 
 use super::filters::{ScopeFilters, path_matches_scope};
+use super::impact_trust::{
+    HighConfidenceClaims, HighConfidenceImpactGuard, annotate_relationship_payload,
+};
 use super::pack::{IntelligenceMeta, IntelligencePack, parse_freshness_label};
 use super::types::{detect_intent, redact_secrets};
-use super::{freshness::repo_envelope_freshness, tool_router};
+use super::{
+    freshness::{high_confidence_guard_for_scope, repo_envelope_freshness},
+    tool_router,
+};
 use cortex_analyzer::Analyzer;
 use cortex_core::SearchKind;
 use cortex_graph::GraphClient;
@@ -163,6 +169,39 @@ pub fn patch_context_json(data: &PatchContextData) -> Value {
     })
 }
 
+/// Stamp freshness trust. Stale withholds edit-oriented rows (same policy as
+/// `get_impact_graph` blast-radius). Partial/unknown/warming keep rows and disclose.
+pub fn apply_patch_freshness_policy(payload: &mut Value, guard: &HighConfidenceImpactGuard) {
+    annotate_relationship_payload(payload, guard);
+    if guard.claims != HighConfidenceClaims::Refused {
+        return;
+    }
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    obj.insert("targets".to_string(), json!([]));
+    obj.insert("contracts".to_string(), json!([]));
+    obj.insert("likely_tests".to_string(), json!([]));
+    let label = obj
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("patch context")
+        .to_string();
+    obj.insert(
+        "summary".to_string(),
+        json!(format!(
+            "high-confidence patch pack refused ({label}); repair index before using targets/contracts"
+        )),
+    );
+    let mut risks = obj
+        .get("risks")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    risks.push(json!("high_confidence_claims=refused"));
+    obj.insert("risks".to_string(), json!(risks));
+}
+
 pub async fn build_patch_pack(
     client: &GraphClient,
     analyzer: &Analyzer,
@@ -175,20 +214,24 @@ pub async fn build_patch_pack(
         repo_envelope_freshness(client, repo_path, &params.scope.include_paths)
             .await
             .unwrap_or_else(|_| ("unknown".to_string(), Vec::new()));
+    let guard = high_confidence_guard_for_scope(
+        client,
+        repo_path,
+        &params.scope.include_paths,
+        &freshness_label,
+        "get_patch_context",
+    )
+    .await;
     let mut warnings = envelope_warnings;
-    if freshness_label != "fresh" {
+    warnings.extend(guard.warnings.iter().cloned());
+    if freshness_label != "fresh" && guard.warnings.is_empty() {
         warnings.push(format!("index freshness is {freshness_label}"));
     }
-    let omitted = if data.estimated_tokens >= params.budget_tokens as usize {
+    if data.estimated_tokens >= params.budget_tokens as usize {
         warnings.push("budget_exhausted_before_all_candidates".to_string());
-        true
-    } else {
-        false
-    };
-    if omitted {
-        let _ = omitted;
     }
-    let json_data = patch_context_json(&data);
+    let mut json_data = patch_context_json(&data);
+    apply_patch_freshness_policy(&mut json_data, &guard);
     let mut pack = IntelligencePack::new(
         json_data,
         IntelligenceMeta {
@@ -196,6 +239,7 @@ pub async fn build_patch_pack(
             warnings,
             budget_tokens: params.budget_tokens,
             estimated_tokens: data.estimated_tokens,
+            partial_response: guard.partial,
             suggested_next_tools: tool_router::next_tools(
                 "get_patch_context",
                 &IntelligencePack::new(Value::Null, IntelligenceMeta::default()),
@@ -214,11 +258,82 @@ pub async fn build_patch_pack(
 
 #[cfg(test)]
 mod tests {
+    use super::{PatchContextData, apply_patch_freshness_policy, patch_context_json};
+    use crate::intelligence::apply_high_confidence_freshness_guard;
     use crate::intelligence::combine_graph_vector_labels;
+    use cortex_core::ParseCompleteness;
+    use serde_json::json;
 
     #[test]
     fn patch_pack_meta_fresh_graph_unknown_vector_is_partial() {
         let (label, _) = combine_graph_vector_labels("fresh", "unknown", "/repo");
         assert_eq!(label, "partial");
+    }
+
+    fn fully_parsed() -> ParseCompleteness {
+        ParseCompleteness::Known {
+            ratio: 1.0,
+            files_ok: 1,
+            files_in_scope: 1,
+            files_with_error: 0,
+            files_unreached: 0,
+            by_language: Vec::new(),
+        }
+    }
+
+    fn sample_payload() -> serde_json::Value {
+        patch_context_json(&PatchContextData {
+            mode: "feature".into(),
+            task: "audit MCP tools".into(),
+            targets: vec![json!({"name": "tool_names", "path": "crates/cortex-mcp/src/tools.rs"})],
+            contracts: vec![json!({"symbol": "tool_names"})],
+            likely_tests: vec![json!({"name": "oracles_cover_all_exported_tools"})],
+            estimated_tokens: 400,
+            budget_tokens: 4000,
+            capsule_uri: "codecortex://session/capsule/test".into(),
+            summary: "audit MCP tools (1 graph targets)".into(),
+            include_paths: vec!["crates/cortex-mcp".into()],
+        })
+    }
+
+    #[test]
+    fn stale_patch_pack_refuses_and_withholds_edit_rows() {
+        let guard =
+            apply_high_confidence_freshness_guard("stale", "get_patch_context", &fully_parsed());
+        let mut payload = sample_payload();
+        apply_patch_freshness_policy(&mut payload, &guard);
+        assert_eq!(payload["high_confidence_claims"], "refused");
+        assert_eq!(payload["targets"], json!([]));
+        assert_eq!(payload["contracts"], json!([]));
+        assert_eq!(payload["likely_tests"], json!([]));
+        assert_eq!(payload["task"], "audit MCP tools");
+        assert!(
+            payload["summary"]
+                .as_str()
+                .unwrap_or("")
+                .contains("refused"),
+            "summary={:?}",
+            payload["summary"]
+        );
+    }
+
+    #[test]
+    fn fresh_patch_pack_keeps_targets() {
+        let guard =
+            apply_high_confidence_freshness_guard("fresh", "get_patch_context", &fully_parsed());
+        let mut payload = sample_payload();
+        apply_patch_freshness_policy(&mut payload, &guard);
+        assert!(payload.get("high_confidence_claims").is_none());
+        assert_eq!(payload["targets"].as_array().map(|a| a.len()), Some(1));
+    }
+
+    #[test]
+    fn unknown_freshness_limits_without_dropping_rows() {
+        let guard =
+            apply_high_confidence_freshness_guard("unknown", "get_patch_context", &fully_parsed());
+        let mut payload = sample_payload();
+        apply_patch_freshness_policy(&mut payload, &guard);
+        assert_eq!(payload["high_confidence_claims"], "limited");
+        assert_eq!(payload["targets"].as_array().map(|a| a.len()), Some(1));
     }
 }

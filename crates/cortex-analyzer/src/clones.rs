@@ -212,7 +212,10 @@ mod tests {
             },
         ];
         let pairs = find_clone_pairs(&bodies, 1, 0.85);
-        assert!(pairs.is_empty(), "Self-clones with id_a == id_b should be filtered out");
+        assert!(
+            pairs.is_empty(),
+            "Self-clones with id_a == id_b should be filtered out"
+        );
     }
 
     #[test]
@@ -232,8 +235,11 @@ mod tests {
             },
         ];
         let pairs = find_clone_pairs(&bodies, 0, 0.0);
-        assert!(pairs.is_empty(), "Empty token bodies should not generate clone matches");
-        
+        assert!(
+            pairs.is_empty(),
+            "Empty token bodies should not generate clone matches"
+        );
+
         let sig_empty = minhash_signature(&[]);
         assert!(sig_empty.is_none());
     }

@@ -1,10 +1,13 @@
 //! Ruby language parser using Tree-sitter queries
 
-use super::common::{CallCaptures, DefCaptures, ImportCaptures, InheritCaptures, extract_all};
+use super::common::{
+    CallCaptures, DefCaptures, ImportCaptures, InheritCaptures, entity_id, extract_all,
+};
 use crate::parser_impl::ParseResult;
 use cortex_core::{EdgeKind, EntityKind, Language};
+use std::collections::HashMap;
 use std::path::Path;
-use tree_sitter::Query;
+use tree_sitter::{Node, Query, Tree};
 
 const DEF_QUERY: &str = r#"
 (class
@@ -14,10 +17,10 @@ const DEF_QUERY: &str = r#"
   name: (constant) @name) @module_entity
 
 (method
-  name: (identifier) @name) @method_entity
+  name: (identifier) @name) @func_entity
 
 (singleton_method
-  name: (identifier) @name) @singleton_method_entity
+  name: (identifier) @name) @method_entity
 "#;
 
 const CALL_QUERY: &str = r#"
@@ -65,18 +68,18 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
                 .capture_index_for_name("method_entity")
                 .unwrap_or(u32::MAX),
             name: def_q.capture_index_for_name("name").unwrap_or(1),
-            kind: EntityKind::Function,
+            kind: EntityKind::Method,
         },
         DefCaptures {
             entity: def_q
-                .capture_index_for_name("singleton_method_entity")
+                .capture_index_for_name("func_entity")
                 .unwrap_or(u32::MAX),
             name: def_q.capture_index_for_name("name").unwrap_or(1),
             kind: EntityKind::Function,
         },
     ];
 
-    extract_all(
+    let mut result = extract_all(
         source,
         path,
         Language::Ruby,
@@ -110,7 +113,71 @@ pub fn extract(source: &str, path: &Path, tree: &tree_sitter::Tree) -> ParseResu
         None,
         None,
         None,
-    )
+    );
+    promote_nested_ruby_methods(source, path, tree, &mut result);
+    result
+}
+
+fn ancestor_is_class_or_module(mut node: Node<'_>) -> bool {
+    while let Some(parent) = node.parent() {
+        if parent.kind() == "class" || parent.kind() == "module" {
+            return true;
+        }
+        node = parent;
+    }
+    false
+}
+
+/// Tree-sitter Ruby cannot nest `(class (method …))` in the def query; promote
+/// in-class / in-module `def` nodes to Method after extract.
+fn promote_nested_ruby_methods(source: &str, path: &Path, tree: &Tree, result: &mut ParseResult) {
+    let src = source.as_bytes();
+    let mut remap: HashMap<String, String> = HashMap::new();
+    fn walk(
+        node: Node<'_>,
+        src: &[u8],
+        path: &Path,
+        result: &mut ParseResult,
+        remap: &mut HashMap<String, String>,
+    ) {
+        if node.kind() == "method" && ancestor_is_class_or_module(node) {
+            let line = node.start_position().row as u32 + 1;
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| super::common::node_text(n, src).trim().to_string())
+                .unwrap_or_default();
+            if !name.is_empty() {
+                if let Some(n) = result
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.name == name && n.line_number == Some(line))
+                {
+                    if n.kind == EntityKind::Function {
+                        let new_id = entity_id(&EntityKind::Method, path, &name, line);
+                        remap.insert(n.id.clone(), new_id.clone());
+                        n.id = new_id;
+                        n.kind = EntityKind::Method;
+                    }
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            walk(child, src, path, result, remap);
+        }
+    }
+    walk(tree.root_node(), src, path, result, &mut remap);
+    if remap.is_empty() {
+        return;
+    }
+    for edge in result.edges.iter_mut() {
+        if let Some(new_id) = remap.get(&edge.from) {
+            edge.from = new_id.clone();
+        }
+        if let Some(new_id) = remap.get(&edge.to) {
+            edge.to = new_id.clone();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +227,28 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|n| n.name == "MyModule" && n.kind == EntityKind::Module)
+        );
+    }
+
+    #[test]
+    fn test_parse_class_method_is_method_kind() {
+        let source = r#"
+            class User
+              def greet(name)
+                "Hello"
+              end
+            end
+        "#;
+        let tree = parse_ruby(source);
+        let path = Path::new("user.rb");
+        let result = extract(source, path, &tree);
+        assert!(
+            result
+                .nodes
+                .iter()
+                .any(|n| n.name == "greet" && n.kind == EntityKind::Method),
+            "in-class Ruby methods must be Method; nodes={:?}",
+            result.nodes
         );
     }
 

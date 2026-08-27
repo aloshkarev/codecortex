@@ -1,4 +1,4 @@
-//! Optional live MCP audit gate (77 tools). Run with CORTEX_LIVE_MCP_AUDIT=1.
+//! Optional live MCP audit gate (96 exported tools). Run with CORTEX_LIVE_MCP_AUDIT=1.
 
 use std::process::Command;
 

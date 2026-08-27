@@ -84,29 +84,30 @@ use cortex_a2a::{A2aHub, SpawnSessionRequest, services::build_structured_a2a_pro
 #[cfg(feature = "rich-formats")]
 // comfy_table imports moved to output.rs (used only by table formatting)
 use cortex_analyzer::{
-    AnalyzePathFilters, Analyzer, ApiSurfaceComparison, ArchitectureAnalyzer, CodeSmell,
-    CrossProjectAnalyzer, NavigationEngine, ProjectAnalysisContext, RefactoringEngine,
-    RefactoringRecommendation, ReviewAnalyzer, ReviewFileInput, ReviewInput, ReviewLineRange,
-    Severity, SmellConfig, SmellDetector, UsageKind, detect_dead_code,
-    detect_dead_code_with_context, detect_duplicate_code, detect_duplicate_code_with_context,
-    detect_feature_envy, detect_feature_envy_with_context, detect_inappropriate_intimacy,
+    AnalyzePathFilters, Analyzer, ApiSurfaceComparison, ArchitectureAnalyzer, ArchitectureBaseline,
+    CodeSmell, CrossProjectAnalyzer, DriftVerdict, NavigationEngine, ProjectAnalysisContext,
+    RefactoringEngine, RefactoringRecommendation, ReviewAnalyzer, ReviewFileInput, ReviewInput,
+    ReviewLineRange, Severity, SmellConfig, SmellDetector, UsageKind, compare_architecture_drift,
+    crates_from_changed_paths, detect_dead_code, detect_dead_code_with_context,
+    detect_duplicate_code, detect_duplicate_code_with_context, detect_feature_envy,
+    detect_feature_envy_with_context, detect_inappropriate_intimacy,
     detect_inappropriate_intimacy_with_context, detect_shotgun_surgery,
-    detect_shotgun_surgery_with_context, ArchitectureBaseline, DriftVerdict,
-    compare_architecture_drift, crates_from_changed_paths, layer_constraint_query,
-    layer_hits_from_rows, snapshots_from_modules,
+    detect_shotgun_surgery_with_context, layer_constraint_query, layer_hits_from_rows,
+    snapshots_from_modules,
 };
-use cortex_core::{CortexConfig, FileChangeType, FileDiff, GitOperations, ParseCompleteness, SearchKind};
+use cortex_core::{
+    CortexConfig, FileChangeType, FileDiff, GitOperations, ParseCompleteness, SearchKind,
+};
 use cortex_graph::{
     BundleStore, CrossProjectQueryBuilder, GraphClient, get_branch_indexes, is_branch_index_current,
 };
 use cortex_indexer::{IndexChangePlan, Indexer};
 use cortex_mcp::intelligence::load_scoped_parse_completeness;
 use cortex_mcp::{
-    AgentPackInstallOptions, EditorConfigureMode, EditorConfigureOptions, configure_editors,
-    classify_pack_source, embedded_pack_status, extract_pack_force, install_agent_pack,
+    AgentPackInstallOptions, EditorConfigureMode, EditorConfigureOptions, classify_pack_source,
+    configure_editors, embedded_pack_status, extract_pack_force, install_agent_pack,
     load_savings_report, materialize_agent_pack, reset_savings, resolve_agent_pack,
-    resolve_or_materialize_agent_pack, tool_cards,
-    tool_names, workspace_editor_status,
+    resolve_or_materialize_agent_pack, tool_cards, tool_names, workspace_editor_status,
 };
 use cortex_watcher::WatchSession;
 use indicatif::{ProgressBar, ProgressStyle};
@@ -1362,8 +1363,8 @@ async fn run_workspace_command(
 fn run_workspace_pack(command: PackCommand, format: OutputFormat) -> anyhow::Result<()> {
     match command {
         PackCommand::Status { path } => {
-            let repo_path =
-                path.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let repo_path = path
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             let emb = embedded_pack_status();
             let resolved = resolve_agent_pack(&repo_path, None);
             let source = resolved
@@ -1429,8 +1430,8 @@ fn run_workspace_pack(command: PackCommand, format: OutputFormat) -> anyhow::Res
             path,
             no_materialize,
         } => {
-            let repo_path =
-                path.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let repo_path = path
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             let pack = if no_materialize {
                 resolve_agent_pack(&repo_path, None).ok_or_else(|| {
                     anyhow::anyhow!(
@@ -2115,7 +2116,10 @@ async fn run_mcp(
                 } else {
                     EditorConfigureMode::Install
                 };
-                if matches!(editor.as_str(), "cursor" | "hermes" | "claude" | "grok" | "codex" | "zed" | "gemini") {
+                if matches!(
+                    editor.as_str(),
+                    "cursor" | "hermes" | "claude" | "grok" | "codex" | "zed" | "gemini"
+                ) {
                     let cfg = configure_editors(EditorConfigureOptions {
                         repo_path: repo.clone(),
                         targets: vec![if editor == "claude" {
@@ -2138,10 +2142,7 @@ async fn run_mcp(
                     if editor == "hermes" {
                         // Print YAML shape for operators
                         if let Some(h) = &cfg.hermes {
-                            println!(
-                                "Hermes MCP: {} (command={})",
-                                h.config_path, h.command
-                            );
+                            println!("Hermes MCP: {} (command={})", h.config_path, h.command);
                         }
                     }
                 } else {
@@ -2753,7 +2754,11 @@ async fn run_watch(config: &CortexConfig, path: &str) -> anyhow::Result<()> {
         }
 
         let client = GraphClient::connect(config).await?;
-        let indexer = Indexer::from_cortex_config(client, config)?;
+        let indexer = cli_indexing::indexer_with_vector_eviction(
+            Indexer::from_cortex_config(client, config)?,
+            config,
+        )
+        .await;
         let session = WatchSession::new(config);
         session.watch(watch_path.as_path())?;
         println!(
@@ -2874,8 +2879,7 @@ async fn run_find(
         } => {
             // Prefer repository_path property scope over path CONTAINS — node.path may be
             // relative while repository_path is the absolute graph key.
-            analyzer =
-                analyzer.with_repository_scope(repository_path.clone(), branch.clone());
+            analyzer = analyzer.with_repository_scope(repository_path.clone(), branch.clone());
             let scoped_filters = AnalyzePathFilters {
                 include_paths: vec![repository_path.clone()],
                 include_files: Vec::new(),
@@ -2886,9 +2890,7 @@ async fn run_find(
             };
             let out = match command {
                 FindCommand::Name { name } => {
-                    analyzer
-                        .find_code(&name, SearchKind::Name, None)
-                        .await?
+                    analyzer.find_code(&name, SearchKind::Name, None).await?
                 }
                 FindCommand::Pattern { pattern } => {
                     analyzer
@@ -2896,9 +2898,7 @@ async fn run_find(
                         .await?
                 }
                 FindCommand::Type { kind } => {
-                    analyzer
-                        .find_code(&kind, SearchKind::Type, None)
-                        .await?
+                    analyzer.find_code(&kind, SearchKind::Type, None).await?
                 }
                 FindCommand::Content { query } => {
                     analyzer
@@ -3184,9 +3184,7 @@ async fn run_analyze(
         }
         AnalyzeCommand::Similar { symbol, min_repos } => {
             let cross = CrossProjectAnalyzer::new(graph.clone());
-            let rows = cross
-                .find_similar_symbols(Some(&symbol), min_repos)
-                .await?;
+            let rows = cross.find_similar_symbols(Some(&symbol), min_repos).await?;
             let mut out = serde_json::json!({
                 "symbol": symbol,
                 "min_repos": min_repos,
@@ -3198,17 +3196,15 @@ async fn run_analyze(
                 .unwrap_or(true)
             {
                 let repo_count = cross_project_repo_count(&graph).await.unwrap_or(0);
-                out["empty_reason"] = serde_json::json!(
-                    if repo_count < min_repos {
-                        format!(
-                            "Need symbols in at least {min_repos} repositories; graph has {repo_count} distinct repository_path value(s). Index additional projects into the same graph, or lower --min-repos."
-                        )
-                    } else {
-                        format!(
-                            "No function names matching '{symbol}' appear in >= {min_repos} repositories (graph has {repo_count} repository_path value(s))."
-                        )
-                    }
-                );
+                out["empty_reason"] = serde_json::json!(if repo_count < min_repos {
+                    format!(
+                        "Need symbols in at least {min_repos} repositories; graph has {repo_count} distinct repository_path value(s). Index additional projects into the same graph, or lower --min-repos."
+                    )
+                } else {
+                    format!(
+                        "No function names matching '{symbol}' appear in >= {min_repos} repositories (graph has {repo_count} repository_path value(s))."
+                    )
+                });
                 out["indexed_repository_count"] = serde_json::json!(repo_count);
             }
             out
@@ -8727,7 +8723,10 @@ mod tests {
             branch: Some("main".into()),
         };
         let merged = merge_filters_with_scope(filters, &scope);
-        assert_eq!(merged.include_paths, vec!["crates/cortex-analyzer".to_string()]);
+        assert_eq!(
+            merged.include_paths,
+            vec!["crates/cortex-analyzer".to_string()]
+        );
         // Empty user filters stay empty (do not inject repo root).
         let empty = merge_filters_with_scope(AnalyzePathFilters::default(), &scope);
         assert!(empty.is_empty());

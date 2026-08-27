@@ -71,7 +71,12 @@ fn push_marker(markers: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
-fn confidence_from_counts(project_n: usize, user_n: usize, env_boost: bool, path_boost: bool) -> f32 {
+fn confidence_from_counts(
+    project_n: usize,
+    user_n: usize,
+    env_boost: bool,
+    path_boost: bool,
+) -> f32 {
     let mut c = 0.0f32;
     c += (project_n as f32 * 0.35).min(0.7);
     c += (user_n as f32 * 0.4).min(0.8);
@@ -109,8 +114,13 @@ fn detect_cursor(repo: &Path, home: Option<&Path>) -> Option<DetectedEditor> {
         return None;
     }
     let conf = confidence_from_counts(project.len(), user.len(), false, false);
-    let mut actions = vec!["install_mcp".into(), "install_skills".into(), "install_rules".into()];
-    if project.iter().any(|p| p.ends_with("mcp.json")) || user.iter().any(|p| p.ends_with("mcp.json"))
+    let mut actions = vec![
+        "install_mcp".into(),
+        "install_skills".into(),
+        "install_rules".into(),
+    ];
+    if project.iter().any(|p| p.ends_with("mcp.json"))
+        || user.iter().any(|p| p.ends_with("mcp.json"))
     {
         actions.push("update_mcp".into());
     }
@@ -128,7 +138,10 @@ fn detect_hermes(repo: &Path, home: Option<&Path>) -> Option<DetectedEditor> {
     let mut project = Vec::new();
     let mut user = Vec::new();
     push_marker(&mut project, repo.join(".hermes"));
-    push_marker(&mut project, repo.join(".hermes/codecortex-mcp.snippet.yaml"));
+    push_marker(
+        &mut project,
+        repo.join(".hermes/codecortex-mcp.snippet.yaml"),
+    );
 
     let hermes_env = std::env::var_os("HERMES_CONFIG").is_some()
         || std::env::var_os("HERMES_MCP").is_some()
@@ -200,7 +213,8 @@ fn detect_codex(repo: &Path, home: Option<&Path>) -> Option<DetectedEditor> {
         push_marker(&mut user, h.join(".config/codex"));
         push_marker(&mut user, h.join(".config/codex/mcp.json"));
     }
-    let env_boost = std::env::var_os("CODEX_MCP").is_some() || std::env::var_os("CODEX_HOME").is_some();
+    let env_boost =
+        std::env::var_os("CODEX_MCP").is_some() || std::env::var_os("CODEX_HOME").is_some();
     if project.is_empty() && user.is_empty() && !env_boost && !has_agents {
         return None;
     }
@@ -314,9 +328,7 @@ mod tests {
         let found = detect_editors_with_home(tmp.path(), Some(empty_home.path()));
         if let Some(h) = found.iter().find(|e| e.id == "hermes") {
             assert!(
-                !h.project_markers
-                    .iter()
-                    .any(|p| p.ends_with("AGENTS.md")),
+                !h.project_markers.iter().any(|p| p.ends_with("AGENTS.md")),
                 "AGENTS.md must not be treated as a Hermes project marker"
             );
             assert!(
@@ -331,11 +343,7 @@ mod tests {
         let home = TempDir::new().unwrap();
         let repo = TempDir::new().unwrap();
         fs::create_dir_all(home.path().join(".hermes")).unwrap();
-        fs::write(
-            home.path().join(".hermes/config.yaml"),
-            "mcp_servers: {}\n",
-        )
-        .unwrap();
+        fs::write(home.path().join(".hermes/config.yaml"), "mcp_servers: {}\n").unwrap();
         let found = detect_editors_with_home(repo.path(), Some(home.path()));
         let h = found.iter().find(|e| e.id == "hermes").expect("hermes");
         assert!(h.confidence >= 0.4);

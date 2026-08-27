@@ -219,10 +219,7 @@ fn parse_cross_project_matches(rows: Vec<Value>) -> Vec<CrossProjectMatch> {
     rows.into_iter()
         .filter_map(|row| {
             let function_name = row.get("name")?.as_str()?.to_string();
-            let repositories = row
-                .get("repos")
-                .map(parse_string_list)
-                .unwrap_or_default();
+            let repositories = row.get("repos").map(parse_string_list).unwrap_or_default();
             let locations = row
                 .get("locations")
                 .and_then(|v| v.as_array())

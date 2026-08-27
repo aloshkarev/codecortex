@@ -231,6 +231,13 @@ pub fn degree_centrality(graph: &CentralityGraph) -> HashMap<NodeId, f64> {
     if n == 0 {
         return HashMap::new();
     }
+    if n == 1 {
+        return graph
+            .nodes()
+            .iter()
+            .map(|node| (node.clone(), 0.0))
+            .collect();
+    }
 
     let max_possible = (n - 1) as f64;
 
@@ -527,7 +534,7 @@ mod tests {
 
         let mut scorer = CentralityScorer::from_graph(graph);
         scorer.compute();
-        assert_eq!(scorer.score("a"), 0.15);
+        assert!((scorer.score("a") - 0.15).abs() < 1e-9);
         assert_eq!(scorer.score("unindexed_target"), 0.0);
     }
 

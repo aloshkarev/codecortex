@@ -15,7 +15,7 @@ Authoritative per-tool metadata lives in `codecortex://tools/catalog`, `get_tool
 | Telemetry | `find_span_emitters`, `list_telemetry_spans`, `check_span_coverage` | `graph` | span name → file/name/line; coverage reports `dynamic_span_sites` |
 | Implementer pack | `build_fix_task` | `graph` | one call: symbols + blast + tests + forbidden_paths; respect freshness |
 | Quality | `analyze_code_smells`, `find_dead_code`, `calculate_cyclomatic_complexity`, `analyze_refactoring` | `none`/`graph` | Smells scan source; dead-code needs graph |
-| Vector / hybrid | `vector_search_hybrid` | `graph_and_vector` | NL discovery |
+| Vector / hybrid | `vector_search_hybrid` | `vector` | NL discovery; graph_context is optional CALLS enrichment |
 | Agent context | `get_patch_context`, `get_delta_context`, `get_context_capsule` | `graph` or hybrid | Token budgets |
 | Workspace autoconfig | `manage_codecortex` actions: bootstrap, update, status, detect_editors | `none` | Cursor merge + Hermes `~/.hermes/config.yaml` |
 | Project / multi-repo | `list_projects`, cross-project tools | `project` / `graph` | Set project first |

@@ -5,7 +5,40 @@
 use crate::{ReviewAnalyzer, ReviewInput, ReviewReport};
 use cortex_core::{ProjectProfile, Result, SearchKind};
 use cortex_graph::GraphClient;
-use serde_json::Value;
+use serde_json::{Value, json};
+
+/// Max Function/Method nodes sharing a name before [`Analyzer::callees`] refuses
+/// a repo-wide dump (`new` / `from` / `clone` overloads).
+pub(crate) const CALLEE_OVERLOAD_FANOUT: usize = 8;
+
+fn resolved_callable_pred(alias: &str) -> String {
+    format!("({alias}:Function OR {alias}:Method)")
+}
+
+/// Stamp Function/Method vs residual CallTarget so they are not equal edges.
+fn stamp_call_edge_resolution(mut rows: Vec<Value>) -> Vec<Value> {
+    for row in &mut rows {
+        let Some(obj) = row.as_object_mut() else {
+            continue;
+        };
+        let kind = obj
+            .get("callee")
+            .and_then(|c| c.get("kind"))
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("callee_kind").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+        let is_call_target = kind.eq_ignore_ascii_case("CallTarget");
+        obj.insert(
+            "resolved".to_string(),
+            json!(!is_call_target && !kind.is_empty()),
+        );
+        if !kind.is_empty() {
+            obj.insert("callee_kind".to_string(), json!(kind));
+        }
+    }
+    rows
+}
 
 pub use cortex_core::AnalyzePathFilters;
 
@@ -61,6 +94,24 @@ impl Analyzer {
     }
 }
 
+fn find_importers_cypher(repo_where: &str) -> String {
+    format!(
+        "MATCH (f:File)-[:IMPORTS]->(target)
+                     WHERE (target:File OR target:Module OR target:CodeNode)
+                       AND (
+                         target.name = $name
+                         OR target.name STARTS WITH $prefix
+                         OR target.name CONTAINS $fragment
+                         OR coalesce(target.path, '') CONTAINS $fragment
+                         OR coalesce(target.path, '') CONTAINS $path_fragment
+                         OR coalesce(target.mod_file, '') CONTAINS $fragment
+                         OR coalesce(target.mod_file, '') CONTAINS $path_fragment
+                       ){repo_where}
+                     RETURN f, target AS m, f.path AS path,
+                            coalesce(target.name, target.path, '') AS module_name"
+    )
+}
+
 /// Inject a repository scope predicate after the first MATCH of a multi-line Cypher query.
 ///
 /// Previous naive inject always inserted `WHERE {filter}` after the first MATCH line, which
@@ -92,6 +143,10 @@ pub(crate) fn inject_repo_where(base: &str, filter: &str) -> String {
     }
 
     let mut out: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
+    if let Some(rewritten) = inject_where_before_return(&out[mi], filter) {
+        out[mi] = rewritten;
+        return out.join("\n");
+    }
     if let Some(ni) = next_nonempty {
         let trimmed = out[ni].trim_start();
         if let Some(rest) = trimmed
@@ -108,6 +163,19 @@ pub(crate) fn inject_repo_where(base: &str, filter: &str) -> String {
     // Insert WHERE immediately after the MATCH line (before OPTIONAL MATCH / WITH / etc.).
     out.insert(mi + 1, format!("WHERE {filter}"));
     out.join("\n")
+}
+
+/// Single-line `MATCH ... RETURN` queries must not append WHERE after RETURN.
+fn inject_where_before_return(match_line: &str, filter: &str) -> Option<String> {
+    let ret = match_line
+        .find(" RETURN ")
+        .or_else(|| match_line.find("\nRETURN "))?;
+    let (left, right) = match_line.split_at(ret);
+    if left.to_ascii_uppercase().contains(" WHERE ") {
+        Some(format!("{left} AND {filter}{right}"))
+    } else {
+        Some(format!("{left} WHERE {filter}{right}"))
+    }
 }
 
 fn is_path_field_key(key: &str) -> bool {
@@ -233,16 +301,20 @@ fn row_module_name(row: &Value) -> Option<&str> {
 
 impl Analyzer {
     fn callers_query_with_depth(depth: usize) -> String {
+        let callee_pred = resolved_callable_pred("callee");
         format!(
-            "MATCH p=(caller:CodeNode)-[:CALLS*1..{}]->(callee:CodeNode {{name: $name}})
+            "MATCH p=(caller:CodeNode)-[:CALLS*1..{}]->(callee)
+             WHERE {callee_pred} AND callee.name = $name
              RETURN p",
             depth.max(1)
         )
     }
 
     fn callees_query_with_depth(depth: usize) -> String {
+        let caller_pred = resolved_callable_pred("caller");
         format!(
             "MATCH p=(caller:CodeNode {{name: $name}})-[:CALLS*1..{}]->(callee)
+             WHERE {caller_pred}
              RETURN p",
             depth.max(1)
         )
@@ -308,25 +380,44 @@ impl Analyzer {
         }
         let (repo_filter, params) =
             self.merge_repo_params("caller", vec![("name", function_name.to_string())]);
-        // Parenthesize so repo scope applies to both Function and CallTarget matches.
-        let name_match = "coalesce(callee.name, r.callee_name) = $name".to_string();
-        let call_target_match =
-            "(callee:CallTarget AND coalesce(r.callee_name, callee.name) = $name)".to_string();
+        // High-confidence callers: resolved Function/Method only. Residual CallTarget
+        // name matches are not equal edges (unique-name placeholders lie for overloads).
+        let callee_pred = resolved_callable_pred("callee");
+        let name_match = format!("{callee_pred} AND coalesce(r.callee_name, callee.name) = $name");
         let cypher = if repo_filter.is_empty() {
             format!(
                 "MATCH (caller:CodeNode)-[r:CALLS]->(callee)
-                 WHERE {name_match} OR {call_target_match}
-                 RETURN caller, callee, r.callee_name AS callee_name"
+                 WHERE {name_match}
+                 RETURN caller, callee, r.callee_name AS callee_name, callee.kind AS callee_kind"
             )
         } else {
             format!(
                 "MATCH (caller:CodeNode)-[r:CALLS]->(callee)
-                 WHERE ({name_match} OR {call_target_match}) AND {repo_filter}
-                 RETURN caller, callee, r.callee_name AS callee_name"
+                 WHERE ({name_match}) AND {repo_filter}
+                 RETURN caller, callee, r.callee_name AS callee_name, callee.kind AS callee_kind"
             )
         };
         let rows = self.graph.query_with_params(&cypher, params).await?;
-        Ok(apply_row_filters(rows, filters))
+        Ok(stamp_call_edge_resolution(apply_row_filters(rows, filters)))
+    }
+
+    async fn callable_name_count(&self, function_name: &str) -> Result<usize> {
+        let (repo_filter, params) =
+            self.merge_repo_params("n", vec![("name", function_name.to_string())]);
+        let pred = resolved_callable_pred("n");
+        let where_clause = if repo_filter.is_empty() {
+            format!("WHERE {pred}")
+        } else {
+            format!("WHERE {pred} AND {repo_filter}")
+        };
+        let cypher =
+            format!("MATCH (n:CodeNode {{name: $name}}) {where_clause} RETURN count(n) AS n");
+        let rows = self.graph.query_with_params(&cypher, params).await?;
+        Ok(rows
+            .first()
+            .and_then(|row| row.get("n").or_else(|| row.get("count(n)")))
+            .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|i| i.max(0) as u64)))
+            .unwrap_or(0) as usize)
     }
 
     pub async fn callees(&self, function_name: &str) -> Result<Vec<Value>> {
@@ -341,23 +432,33 @@ impl Analyzer {
         if let Some(f) = filters {
             f.validate()?;
         }
+        let n = self.callable_name_count(function_name).await?;
+        if n == 0 || n > CALLEE_OVERLOAD_FANOUT {
+            // Unique Function/Method: proceed. Overloaded `new`/`clone` would dump
+            // every constructor body in the repo — refuse rather than mix.
+            return Ok(Vec::new());
+        }
         let (repo_filter, params) =
             self.merge_repo_params("caller", vec![("name", function_name.to_string())]);
-        let where_clause = if repo_filter.is_empty() {
-            String::new()
+        let caller_pred = resolved_callable_pred("caller");
+        let callee_where = if repo_filter.is_empty() {
+            format!("WHERE {caller_pred}")
         } else {
-            format!(" WHERE {repo_filter}")
+            format!("WHERE {caller_pred} AND {repo_filter}")
         };
         let cypher = format!(
-            "MATCH (caller:CodeNode {{name: $name}})-[:CALLS]->(callee){where_clause}
-             RETURN caller, callee"
+            "MATCH (caller:CodeNode {{name: $name}})-[r:CALLS]->(callee)
+             {callee_where}
+             RETURN caller, callee, r.callee_name AS callee_name, callee.kind AS callee_kind,
+                    CASE WHEN callee:CallTarget THEN false ELSE true END AS resolved"
         );
         let rows = self.graph.query_with_params(&cypher, params).await?;
-        Ok(apply_row_filters(rows, filters))
+        Ok(stamp_call_edge_resolution(apply_row_filters(rows, filters)))
     }
 
     fn all_callers_query() -> &'static str {
-        "MATCH p=(caller:CodeNode)-[:CALLS*1..20]->(callee:CodeNode {name: $name}) RETURN p"
+        "MATCH p=(caller:CodeNode)-[:CALLS*1..20]->(callee)
+             WHERE (callee:Function OR callee:Method) AND callee.name = $name RETURN p"
     }
 
     pub async fn all_callers(&self, function_name: &str) -> Result<Vec<Value>> {
@@ -378,8 +479,8 @@ impl Analyzer {
             Self::all_callers_query().to_string()
         } else {
             format!(
-                "MATCH p=(caller:CodeNode)-[:CALLS*1..20]->(callee:CodeNode {{name: $name}})
-                 WHERE {repo_filter}
+                "MATCH p=(caller:CodeNode)-[:CALLS*1..20]->(callee)
+                 WHERE (callee:Function OR callee:Method) AND callee.name = $name AND {repo_filter}
                  RETURN p"
             )
         };
@@ -388,7 +489,8 @@ impl Analyzer {
     }
 
     fn all_callees_query() -> &'static str {
-        "MATCH p=(caller:CodeNode {name: $name})-[:CALLS*1..20]->(callee) RETURN p"
+        "MATCH p=(caller:CodeNode {name: $name})-[:CALLS*1..20]->(callee)
+             WHERE (caller:Function OR caller:Method) RETURN p"
     }
 
     pub async fn all_callees(&self, function_name: &str) -> Result<Vec<Value>> {
@@ -403,6 +505,10 @@ impl Analyzer {
         if let Some(f) = filters {
             f.validate()?;
         }
+        let n = self.callable_name_count(function_name).await?;
+        if n == 0 || n > CALLEE_OVERLOAD_FANOUT {
+            return Ok(Vec::new());
+        }
         let (repo_filter, params) =
             self.merge_repo_params("caller", vec![("name", function_name.to_string())]);
         let cypher = if repo_filter.is_empty() {
@@ -410,7 +516,7 @@ impl Analyzer {
         } else {
             format!(
                 "MATCH p=(caller:CodeNode {{name: $name}})-[:CALLS*1..20]->(callee)
-                 WHERE {repo_filter}
+                 WHERE (caller:Function OR caller:Method) AND {repo_filter}
                  RETURN p"
             )
         };
@@ -516,6 +622,51 @@ impl Analyzer {
         self.dead_code_with_filters(None).await
     }
 
+    fn dead_code_query() -> String {
+        format!(
+            "MATCH (f)
+                 WHERE (f:Function OR f:Method)
+                 OPTIONAL MATCH (caller)-[:CALLS]->(f)
+                 WITH f, count(caller) AS incoming_calls
+                 OPTIONAL MATCH (f)-[:CALLS]->(callee)
+                 WITH f, incoming_calls, count(callee) AS outgoing_calls
+                 OPTIONAL MATCH (f)-[io:IMPLEMENTS|OVERRIDES]-()
+                 WITH f, incoming_calls, outgoing_calls, count(io) AS impl_edges
+                 WHERE incoming_calls = 0
+                   AND impl_edges = 0
+                   AND NOT f.name IN ['main', 'wmain', '_tmain', 'WinMain', 'DllMain', 'app_main', '__init__', '__main__', 'new', 'default', 'drop']
+                   AND NOT (f.name STARTS WITH 'on_' OR f.name ENDS WITH '_callback' OR f.name ENDS WITH '_handler')
+                   AND NOT {}
+                   AND NOT {}
+                 WITH f, incoming_calls, outgoing_calls,
+                      CASE
+                        WHEN coalesce(f.visibility, '') IN ['pub', 'public', 'Public']
+                          OR coalesce(f.signature, '') STARTS WITH 'pub '
+                          OR coalesce(f.signature, '') STARTS WITH 'pub('
+                        THEN 'unreferenced_export'
+                        ELSE 'dead'
+                      END AS kind
+                 RETURN f,
+                        f.name AS function,
+                        f.name AS name,
+                        f.path AS path,
+                        f.line_number AS line,
+                        coalesce(f.lang, '') AS language,
+                        incoming_calls,
+                        outgoing_calls,
+                        kind,
+                        CASE WHEN kind = 'unreferenced_export' THEN 0.45 ELSE 0.7 END AS confidence,
+                        CASE WHEN kind = 'unreferenced_export'
+                          THEN 'exported with no in-repo CALLS (heuristic)'
+                          ELSE 'no incoming CALLS (heuristic)'
+                        END AS reason
+                 ORDER BY kind, outgoing_calls DESC, f.path, f.name
+                 LIMIT 500",
+            crate::test_symbols::cypher_is_test(),
+            crate::test_symbols::cypher_is_prototype_alias("f"),
+        )
+    }
+
     pub async fn dead_code_with_filters(
         &self,
         filters: Option<&AnalyzePathFilters>,
@@ -523,35 +674,7 @@ impl Analyzer {
         if let Some(f) = filters {
             f.validate()?;
         }
-        let rows = self
-            .raw_query_scoped(
-                &format!(
-                    "MATCH (f)
-                 WHERE (f:Function OR f:Method)
-                 OPTIONAL MATCH (caller)-[:CALLS]->(f)
-                 WITH f, count(caller) AS incoming_calls
-                 OPTIONAL MATCH (f)-[:CALLS]->(callee)
-                 WITH f, incoming_calls, count(callee) AS outgoing_calls
-                 WHERE incoming_calls = 0
-                   AND NOT f.name IN ['main', 'wmain', '_tmain', 'WinMain', 'DllMain', 'app_main', '__init__', '__main__', 'new', 'default', 'drop']
-                   AND NOT {}
-                   AND NOT {}
-                 RETURN f,
-                        f.name AS function,
-                        f.path AS path,
-                        f.line_number AS line,
-                        coalesce(f.lang, '') AS language,
-                        incoming_calls,
-                        outgoing_calls,
-                        'no incoming calls' AS reason
-                 ORDER BY outgoing_calls DESC, f.path, f.name
-                 LIMIT 500",
-                    crate::test_symbols::cypher_is_test(),
-                    crate::test_symbols::cypher_is_prototype_alias("f"),
-                ),
-                "f",
-            )
-            .await?;
+        let rows = self.raw_query_scoped(&Self::dead_code_query(), "f").await?;
         Ok(apply_row_filters(rows, filters))
     }
 
@@ -571,7 +694,8 @@ impl Analyzer {
         // Prefer Function nodes. Shell completion scripts (e.g. completions/_cortex)
         // are labeled Function but dominate rankings with synthetic branch counts;
         // exclude them so top-N surfaces real source languages.
-        let mut preds = vec![
+        let mut preds =
+            vec![
             "NOT coalesce(n.lang, '') IN ['shell', 'bash', 'zsh', 'fish', 'elvish', 'powershell']"
                 .to_string(),
             "NOT n.path CONTAINS '/completions/'".to_string(),
@@ -676,7 +800,10 @@ impl Analyzer {
                     'overrides' AS relation",
             where_and = where_and
         );
-        let rows_ov = self.graph.query_with_params(&cypher_ov, params.clone()).await?;
+        let rows_ov = self
+            .graph
+            .query_with_params(&cypher_ov, params.clone())
+            .await?;
         let filtered_ov = apply_row_filters(rows_ov, filters);
         if !filtered_ov.is_empty() {
             return Ok(filtered_ov);
@@ -749,26 +876,10 @@ impl Analyzer {
         };
         // Prefer File→File IMPORTS (Rust mod/use resolve rewrites module: to file:).
         // Also match File→Module (unresolved placeholders) and Module.mod_file prop.
+        // Repo scope is on File (`f`), so File-IMPORTS stay visible with_repository_scope.
         let rows = self
             .graph
-            .query_with_params(
-                &format!(
-                    "MATCH (f:File)-[:IMPORTS]->(target)
-                     WHERE (target:File OR target:Module OR target:CodeNode)
-                       AND (
-                         target.name = $name
-                         OR target.name STARTS WITH $prefix
-                         OR target.name CONTAINS $fragment
-                         OR coalesce(target.path, '') CONTAINS $fragment
-                         OR coalesce(target.path, '') CONTAINS $path_fragment
-                         OR coalesce(target.mod_file, '') CONTAINS $fragment
-                         OR coalesce(target.mod_file, '') CONTAINS $path_fragment
-                       ){repo_where}
-                     RETURN f, target AS m, f.path AS path,
-                            coalesce(target.name, target.path, '') AS module_name"
-                ),
-                params.clone(),
-            )
+            .query_with_params(&find_importers_cypher(&repo_where), params.clone())
             .await?;
         let matched = rows
             .into_iter()
@@ -1183,8 +1294,7 @@ impl Analyzer {
 
     /// Find similar function/method names (fuzzy match)
     pub async fn find_similar(&self, name: &str, limit: usize) -> Result<Vec<Value>> {
-        let (repo_filter, params) =
-            self.merge_repo_params("n", vec![("name", name.to_string())]);
+        let (repo_filter, params) = self.merge_repo_params("n", vec![("name", name.to_string())]);
         let where_clause = if repo_filter.is_empty() {
             "WHERE n.name CONTAINS $name".to_string()
         } else {
@@ -1202,7 +1312,9 @@ impl Analyzer {
         self.graph.query_with_params(&cypher, params).await
     }
 
-    /// Get entry points (functions/methods that are not called by any other)
+    /// Library-only: functions/methods with no inbound CALLS that look like entrypoints.
+    ///
+    /// Not exposed as CLI/MCP. Heuristic name list plus test-symbol exclusion.
     pub async fn entry_points(&self) -> Result<Vec<Value>> {
         self.raw_query_scoped(
             &format!(
@@ -1297,8 +1409,8 @@ impl Analyzer {
                 Self::callers_query_with_depth(depth)
             } else {
                 format!(
-                    "MATCH p=(caller:CodeNode)-[:CALLS*1..{}]->(callee:CodeNode {{name: $name}})
-                     WHERE {repo_filter}
+                    "MATCH p=(caller:CodeNode)-[:CALLS*1..{}]->(callee)
+                     WHERE (callee:Function OR callee:Method) AND callee.name = $name AND {repo_filter}
                      RETURN p",
                     depth.max(1)
                 )
@@ -1324,7 +1436,7 @@ impl Analyzer {
             } else {
                 format!(
                     "MATCH p=(caller:CodeNode {{name: $name}})-[:CALLS*1..{}]->(callee)
-                     WHERE {repo_filter}
+                     WHERE (caller:Function OR caller:Method) AND {repo_filter}
                      RETURN p",
                     depth.max(1)
                 )
@@ -1377,10 +1489,8 @@ impl Analyzer {
             .await
     }
 
-    /// Find unused imports
-    pub async fn unused_imports(&self) -> Result<Vec<Value>> {
-        self.raw_query_scoped(
-            "MATCH (f:File)-[:IMPORTS]->(m:Module)
+    fn unused_imports_query() -> &'static str {
+        "MATCH (f:File)-[:IMPORTS]->(m:Module)
              OPTIONAL MATCH (f)-[:CONTAINS]->(n)
              WITH f, m,
                   sum(CASE
@@ -1389,10 +1499,17 @@ impl Analyzer {
                       END) AS usage_count
              WHERE usage_count = 0
              RETURN f.path AS file, m.name AS import
-             LIMIT 200",
-            "f",
-        )
-        .await
+             LIMIT 200"
+    }
+
+    /// Library-only unused-import heuristic (`source CONTAINS module.name`).
+    ///
+    /// Not exposed as CLI/MCP. Prefer `find_importers` for graph-backed import edges.
+    pub async fn unused_imports(&self) -> Result<Vec<Value>> {
+        // Scope on File (`f`), not Module — File-IMPORTS remain visible after
+        // with_repository_scope even when Module.repository_path was historically empty.
+        self.raw_query_scoped(Self::unused_imports_query(), "f")
+            .await
     }
 
     /// Get dependency graph for visualization
@@ -1439,11 +1556,39 @@ mod tests {
     }
 
     #[test]
+    fn inject_repo_where_single_line_match_return_inserts_before_return() {
+        let base =
+            "MATCH (s:TelemetrySpan) RETURN DISTINCT s.name AS name ORDER BY s.name LIMIT 5000";
+        let out = inject_repo_where(base, "s.repository_path = $repo");
+        assert!(
+            out.contains("MATCH (s:TelemetrySpan) WHERE s.repository_path = $repo RETURN DISTINCT"),
+            "WHERE must precede RETURN, got:\n{out}"
+        );
+        assert!(
+            !out.contains("LIMIT 5000\nWHERE"),
+            "must not append WHERE after RETURN:\n{out}"
+        );
+    }
+
+    #[test]
+    fn dead_code_query_excludes_implements_and_classifies_exports() {
+        let q = Analyzer::dead_code_query();
+        assert!(q.contains("IMPLEMENTS|OVERRIDES"), "{q}");
+        assert!(q.contains("unreferenced_export"), "{q}");
+        assert!(q.contains("confidence"), "{q}");
+        assert!(q.contains("heuristic"), "{q}");
+        assert!(q.contains("_callback"), "{q}");
+        assert!(q.contains("f.name AS name"), "{q}");
+    }
+
+    #[test]
     fn inject_repo_where_inserts_before_optional_match() {
         let base = "MATCH (f:Function)\n             OPTIONAL MATCH (caller:Function)-[:CALLS]->(f)\n             WITH f, count(caller) AS incoming_calls\n             WHERE incoming_calls = 0\n             RETURN f";
         let out = inject_repo_where(base, "f.repository_path = $repo");
         let match_pos = out.find("MATCH (f:Function)").expect("match");
-        let where_pos = out.find("WHERE f.repository_path = $repo").expect("scope where");
+        let where_pos = out
+            .find("WHERE f.repository_path = $repo")
+            .expect("scope where");
         let opt_pos = out.find("OPTIONAL MATCH").expect("optional");
         assert!(match_pos < where_pos && where_pos < opt_pos);
         // Post-aggregation WHERE must remain.
@@ -1474,12 +1619,77 @@ mod tests {
     }
 
     #[test]
-    fn callers_query_structure() {
-        let cypher = "MATCH (caller:Function)-[r:CALLS]->(callee)
-                 WHERE coalesce(callee.name, r.callee_name) = $name
-                 RETURN caller, callee, r.callee_name AS callee_name";
+    fn unused_imports_scoped_keeps_file_imports() {
+        let out = inject_repo_where(
+            Analyzer::unused_imports_query(),
+            "f.repository_path = $repo",
+        );
+        assert!(
+            out.contains("(f:File)-[:IMPORTS]->(m:Module)"),
+            "unused_imports must keep File-IMPORTS: {out}"
+        );
+        assert!(
+            out.contains("f.repository_path = $repo"),
+            "scope injects on File alias f: {out}"
+        );
+        assert!(
+            !out.contains("m.repository_path = $repo"),
+            "must not require Module.repository_path for File-IMPORTS: {out}"
+        );
+    }
+
+    #[test]
+    fn find_importers_scoped_keeps_file_imports() {
+        let cypher = super::find_importers_cypher(" AND f.repository_path = $repo");
+        assert!(cypher.contains("(f:File)-[:IMPORTS]->(target)"));
+        assert!(cypher.contains("target:Module"));
         assert!(cypher.contains("$name"));
-        assert!(cypher.contains("coalesce(callee.name, r.callee_name)"));
+        assert!(cypher.contains("f.repository_path = $repo"));
+        assert!(
+            !cypher.contains("target.repository_path = $repo"),
+            "find_importers scopes File, not the Module placeholder: {cypher}"
+        );
+    }
+
+    #[test]
+    fn callers_query_structure() {
+        let callee_pred = super::resolved_callable_pred("callee");
+        let cypher = format!(
+            "MATCH (caller:CodeNode)-[r:CALLS]->(callee)
+                 WHERE {callee_pred} AND coalesce(r.callee_name, callee.name) = $name
+                 RETURN caller, callee, r.callee_name AS callee_name, callee.kind AS callee_kind"
+        );
+        assert!(cypher.contains("$name"));
+        assert!(cypher.contains("callee:Function OR callee:Method"));
+        assert!(
+            !cypher.contains("callee:CallTarget"),
+            "CallTarget must not mix as an equal caller edge: {cypher}"
+        );
+        assert!(cypher.contains("callee.kind"));
+    }
+
+    #[test]
+    fn callees_refuses_overload_fanout() {
+        assert!(super::CALLEE_OVERLOAD_FANOUT >= 1);
+        assert!(
+            super::CALLEE_OVERLOAD_FANOUT < 50,
+            "fanout cap must stay well below a repo-wide `new` dump"
+        );
+    }
+
+    #[test]
+    fn stamp_call_edge_distinguishes_call_target() {
+        let rows = super::stamp_call_edge_resolution(vec![
+            json!({"callee": {"kind": "Function", "name": "find_code"}}),
+            json!({"callee": {"kind": "CallTarget", "name": "new"}}),
+        ]);
+        assert_eq!(rows[0].get("resolved"), Some(&json!(true)));
+        assert_eq!(rows[1].get("resolved"), Some(&json!(false)));
+        assert_ne!(
+            rows[0].get("resolved"),
+            rows[1].get("resolved"),
+            "Function/Method and CallTarget must not be equal edges"
+        );
     }
 
     #[test]
