@@ -7243,6 +7243,7 @@ mod serve_options_tests {
             token: None,
             allow_remote: false,
             max_clients: 32,
+            feature_flags: crate::flags::FeatureFlags::default(),
             idle_timeout_secs: 60,
             feature_flags: FeatureFlags::from_env(),
         };
@@ -7257,6 +7258,7 @@ mod serve_options_tests {
             token: Some("secret".to_string()),
             allow_remote: true,
             max_clients: 32,
+            feature_flags: crate::flags::FeatureFlags::default(),
             idle_timeout_secs: 60,
             feature_flags: FeatureFlags::from_env(),
         };
